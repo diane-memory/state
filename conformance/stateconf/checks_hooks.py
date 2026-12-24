@@ -91,6 +91,41 @@ def the_life_of_a_session(srv):
     expect(not [c for c in s["claims"].values() if c["resource"] == res], "an ended agent's claim is still held")
 
 
+@check("ID-9", "HOOK-4")
+def a_teammate_is_a_party_of_its_own(srv):
+    lead = srv.agent("claude")
+
+    def field(a, k):
+        return srv.snapshot()["state"]["agents"][a.id].get(k)
+
+    # by its id, which has its name in it
+    name = srv.uniq("ann").replace("_", "-")
+    ann = srv.agent(parent=lead, sub=f"a{name}-0123456789abcdef", role=name)
+    bob = srv.agent(parent=lead, sub=srv.uniq("bob"))
+    expect(field(ann, "teammate") is True and not field(bob, "teammate"), "a teammate is not known by its id, or a subagent is taken for one")
+    # by what the tool that started it answered
+    lead.hook("PostToolUse", tool_name="Agent", tool_input={"prompt": "work"}, tool_response={"status": "teammate_spawned", "agent_id": bob.sub, "is_splitpane": False})
+    bob.hook("PostToolUse", tool_name="Read", tool_input={}, tool_response={})
+    expect(field(bob, "teammate") is True, "a teammate is not known by the answer of the Agent tool")
+    sub = srv.agent(parent=lead, sub="a0123456789abcdef")
+    expect(not field(sub, "teammate"), "a subagent was taken for a teammate")
+    # what one says to all reaches the lead and the other teammate, not a subagent; it is idle between turns
+    ann.hook("SubagentStop")
+    expect(field(ann, "status") == "idle", "SubagentStop did not leave a teammate idle")
+    word = srv.uniq("everyone")
+    srv.ok("note.send", {"to": "all", "text": word}, bob)
+    got = {n["agent"] for n in srv.snapshot()["state"]["notifications"].values() if word in n["text"]}
+    expect({lead.id, ann.id} <= got and not {bob.id, sub.id} & got, f"who heard it: {got}")
+    # one family still: what one locked keeps no other of them out
+    res = srv.uniq("db:team")
+    expect(ann.claim(res)["granted"] and bob.claim(res)["granted"], "teammates kept each other out")
+    # it ends when it agreed to shut down, and when its lead stops it
+    bob.hook("PostToolUse", tool_name="SendMessage", tool_input={"to": "team-lead", "message": {"type": "shutdown_response", "approve": True}}, tool_response={"success": True})
+    bob.hook("SubagentStop")
+    lead.hook("PostToolUse", tool_name="TaskStop", tool_input={"task_id": name}, tool_response={"task_type": "in_process_teammate"})
+    expect((field(bob, "status"), field(ann, "status")) == ("ended", "ended"), f"shut down, and stopped: {field(bob, 'status')}, {field(ann, 'status')}")
+
+
 @check("HOOK-1")
 def hooks_always_answer(srv):
     tok = None

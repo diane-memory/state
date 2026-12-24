@@ -370,7 +370,8 @@ Result `{ok: true, text}`. Appends one `note` per recipient (`to: null` for ever
 work is looked for first, then one that ended, which the result's `text` says); `to` matches
 several and `all_matching` is not set. A name that fits a session means that session, not its
 subagents, whose names have its name in them: a subagent is meant by its id, or by a name that fits no
-session.
+session. A teammate ([ID-9]) is meant by the name its lead gave it, in its own team before any session, for
+others when no session fits.
 - **[M-NOTE-1]** A note to one agent makes a `directive` notification for that agent only,
   severity `high`.
 - **[M-NOTE-2]** An agent's note carries the agent's own label as `from`, and the step's actor is

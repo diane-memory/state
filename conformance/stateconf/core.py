@@ -251,11 +251,11 @@ class Server:
         expect(r.ok, f"token.create {role} failed: {r!r}")
         return r.result["token"], r.result["name"]
 
-    def agent(self, kind="codex", session=None, cwd=None, machine=None, sub=None, parent=None):
-        """A session known through a SessionStart hook ([HOOK-3]); with `parent` and `sub`, its subagent."""
+    def agent(self, kind="codex", session=None, cwd=None, machine=None, sub=None, parent=None, role=None):
+        """A session known through a SessionStart hook ([HOOK-3]); with `parent` and `sub`, its subagent (`role`: its agent_type)."""
         if parent is not None:
             kind, session, cwd, machine = parent.kind, parent.parent_session, cwd or parent.cwd, parent.machine
-        return Agent.start(self, kind, session or self.uniq("sess"), cwd or f"/conformance/{self.run}", machine=machine, sub=sub)
+        return Agent.start(self, kind, session or self.uniq("sess"), cwd or f"/conformance/{self.run}", machine=machine, sub=sub, role=role)
 
     def operator(self):
         return Operator(self)
@@ -312,7 +312,7 @@ class Agent:
         self.id = hook_agent_id(kind, session)
 
     @classmethod
-    def start(cls, srv, kind, session, cwd, machine=None, sub=None):
+    def start(cls, srv, kind, session, cwd, machine=None, sub=None, role=None):
         token = name = None
         if srv.profile == "cloud":
             if machine is None:
@@ -322,13 +322,13 @@ class Agent:
         full = session
         if sub:
             payload["agent_id"] = sub
-            payload["agent_type"] = "Explore"
+            payload["agent_type"] = role or "Explore"
             full = f"{session}/{sub}"
         a = cls(srv, kind, full, cwd, token, name)
         r = srv.hook(kind, payload, token)
         expect(r.status == 200, f"SessionStart hook for {kind} failed: {r!r}")
         a.parent_session = session
-        a.sub = sub
+        a.sub, a.role = sub, role or "Explore"
         return a
 
     @property
@@ -350,7 +350,7 @@ class Agent:
         payload = {"hook_event_name": event, "session_id": self.parent_session, "cwd": self.cwd}
         if self.sub:
             payload["agent_id"] = self.sub
-            payload["agent_type"] = "Explore"
+            payload["agent_type"] = self.role
         payload.update(fields)
         r = self.srv.hook(self.kind, payload, self.token)
         expect(r.status == 200, f"{event} hook failed: {r!r}")

@@ -145,6 +145,15 @@ An agent is identified by an **agent id**, a string. An agent record (see `agent
   claims (section 4.3): a session, its subagents and its parent never lock each other out. A claim
   a subagent asks for is recorded as its top-level session's, if the server knows that one; a wait
   (`claim_blocked`) is recorded as the subagent's own, which is told when the lock frees.
+- **[ID-9]** A **teammate** is a member of an agent team of Claude Code that runs in its lead's
+  process. Its hooks look like a subagent's, and so do its session (ID-3) and its family (ID-4). A
+  server MUST take a subagent of kind `claude` for a teammate (`agent_seen.teammate`) when the lead's
+  `Agent` tool answered `status: "teammate_spawned"` with its `agent_id` and without
+  `is_splitpane: true`, or when its `agent_id` is `a<agent_type>-<16 hexadecimal digits>`; an agent
+  once taken for one stays one. Where neither holds it is a subagent. Of one family, a teammate and its
+  lead, and two teammates, are **apart**: they share claims, tasks and a pause as ID-4 says, and are
+  told of each other's changes as two sessions are. A subagent that is no teammate is apart from
+  nobody in its family, also one that a teammate started: the hooks do not say whose it is.
 
 ### 3.3 Operators and reserved identities
 
@@ -623,7 +632,7 @@ The native format is Claude Code's and Codex's. Fields State reads:
 | `hook_event_name` | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `Stop`, `SubagentStart`, `SubagentStop`, `SessionEnd`, `Notify` |
 | `session_id` | The session. A payload with an empty session, or one starting with `/`, is ignored (empty answer) |
 | `cwd` | The agent's working directory |
-| `agent_id`, `agent_type` | Set inside a subagent: its id and role. Its session becomes `<session_id>/<agent_id>` |
+| `agent_id`, `agent_type` | Set inside a subagent: its id and role (a teammate's: the name its lead gave it, ID-9). Its session becomes `<session_id>/<agent_id>` |
 | `tool_name`, `tool_input`, `tool_response`, `tool_use_id` | The tool call (`PreToolUse`, `PostToolUse`) |
 | `prompt` | The user's prompt (`UserPromptSubmit`) |
 | `transcript_path` | The transcript (`Stop`) |
@@ -634,7 +643,10 @@ The native format is Claude Code's and Codex's. Fields State reads:
   Only `SessionStart` and `UserPromptSubmit` may move a known agent to another worktree.
 - **[HOOK-4]** `SessionEnd` MUST mark the agent `ended` (`agent_state`); `Stop` marks it `idle`;
   `SubagentStop`, and a subagent's `PostToolUse` of the tool `SubagentHandback`, mark the
-  subagent `ended`. `SubagentStart` SHOULD be answered with the decisions in force and who else is
+  subagent `ended`. A teammate's (ID-9) `SubagentStop` marks it `idle`: its next `SubagentStart` is its
+  next turn, and SHOULD be answered with the news that waited. It is `ended` when that turn's
+  `SendMessage` approved a `shutdown_response`, when its lead's `TaskStop` answered with the `task_type`
+  `in_process_teammate`, or with its session. `SubagentStart` SHOULD be answered with the decisions in force and who else is
   at work, briefly: a subagent knows only what its lead told it.
 - **[HOOK-5]** Every hook but `SessionEnd` is a sign of life that MAY renew the family's leases
   (LOCK-8).
@@ -873,7 +885,8 @@ copy or in one without that export: its code may use it. A change that was stash
 
 - **[G-ROUTE-1]** When `contract_changed` is appended, the server MUST notify an agent exactly when
   all of these hold: it is not the author, nor a member of its session family unless the two work
-  in different worktrees (a subagent with a worktree of its own); it is a live session (not
+  in different worktrees (a subagent with a worktree of its own) or are apart (ID-9; what a teammate
+  claimed, in its lead's name, is the teammate's link and not the lead's); it is a live session (not
   `ended`) or an operator identity; there is news of the change for it that asks something of it
   (G-ROUTE-4); and it is linked to
   the change: it reads or edits (within two hours), holds a live claim on, or plans to change (an

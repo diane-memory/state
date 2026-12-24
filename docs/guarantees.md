@@ -72,7 +72,7 @@ real table, some of them claims written past the usual check, are checked after 
 
 When a session changes a file's exports or routes, State tells each live session linked to that
 file (it edits, claims or plans to change it, or read it in the same copy) or to a file that depends
-on it directly, except the author and its own subagents, if the change asks something of it: an
+on it directly, except the author and its own subagents (the members of an agent team are not each other's), if the change asks something of it: an
 addition, or a change of what its files do not use, is told once a file of its own uses it. A claim links while it lives, a plan (what
 it said it will change, or a task it claimed that names the file) while its session is active or
 waits for its subagents, and reads and edits for two hours. What is proved runs in State: how a session's work

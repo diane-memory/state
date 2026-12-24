@@ -64,7 +64,7 @@ changes its list one step at a time (Claude Code's `TaskCreate` and `TaskUpdate`
 
 | Kind | Fields | Apply | Who appends it |
 |---|---|---|---|
-| `agent_seen` | `agent, kind, name, session, cwd, repo (opt), worktree (opt), branch (opt)` | Insert the agent if new (`first_seen = ts`, status `active`); set kind, name, session, cwd, repo, worktree, branch; sign of life; status `active` unless `ended`. If `worktree` names a known worktree, its `agent` becomes this agent | Hooks, first MCP/RPC contact, edges |
+| `agent_seen` | `agent, kind, name, session, cwd, repo (opt), worktree (opt), branch (opt), teammate (opt false)` | Insert the agent if new (`first_seen = ts`, status `active`); set kind, name, session, cwd, repo, worktree, branch; a `teammate` ([ID-9]) stays one; sign of life; status `active` unless `ended`. If `worktree` names a known worktree, its `agent` becomes this agent | Hooks, first MCP/RPC contact, edges |
 | `agent_state` | `agent, status` | Set the status (`active`, `idle`, `ended`); `last_seen = max(last_seen, ts)` | Hooks (`Stop`, `SessionEnd`), `mcp.closed`, tick, edges |
 | `agent_owner` | `agent, owner, owner_name` | Add `owner` to the workspace's owners; set the agent's owner and owner name | Cloud, from the token an agent came through |
 | `agent_control` | `agent, paused, by, reason` | `paused`: the agent's `paused = {by, reason, ts}`; else clear it | `agent.control` |
@@ -131,7 +131,7 @@ The reactor ([LOG-5]) derives many events; most are informative (section "Scope"
 - `claim_blocked` → `lock_wanted` (severity `high`) to a live non-operator holder of another family.
 - `note` → `notified` of kind `directive` to its recipient (`to`), or to every active agent but the
   sender when `to` is null (an agent's note to everyone: not to a subagent whose session is known, which
-  hears it for both; an operator's: to subagents too); severity `high` for a note to one agent or from an operator.
+  hears it for both, unless it is a teammate, [ID-9]; an operator's: to subagents too); severity `high` for a note to one agent or from an operator.
 - `memory_stored` → `notified` of kind `memory`, severity `info`, to each live, non-operator agent
   outside the author's family that works on an anchor of the note: it read or edited it lately,
   holds a claim on it, or declared it in an intention.

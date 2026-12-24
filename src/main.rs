@@ -144,6 +144,8 @@ mod credit_test;
 #[cfg(test)]
 mod company_test;
 #[cfg(test)]
+mod teams_test;
+#[cfg(test)]
 mod contracts_test;
 #[cfg(test)]
 mod e2e_test;
