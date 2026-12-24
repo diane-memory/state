@@ -121,7 +121,7 @@ On the single VM, from any machine with Docker and `gcloud`, in a checkout of th
 (`--platform` matters on a Mac: the VM runs x86-64):
 
 ```bash
-IMAGE=europe-west4-docker.pkg.dev/PROJECT/state/state:v0.4.0
+IMAGE=europe-west4-docker.pkg.dev/PROJECT/state/state:v0.5.0
 mkdir -p dist && docker build --platform linux/amd64 -t "$IMAGE" . && docker push "$IMAGE"
 gcloud compute instances add-metadata INSTANCE --zone ZONE --project PROJECT --metadata state-image="$IMAGE"
 gcloud compute instances reset INSTANCE --zone ZONE --project PROJECT
