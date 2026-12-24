@@ -101,9 +101,11 @@ fn changed(engine: &Engine, other: &Worktree, rel: &str) -> bool {
     }
     engine.read(|s| {
         // (a rebase gives the commit another name, and nobody tells of it again)
-        let told = s.commits.iter().any(|c| c.sha == other.head || c.worktree == other.path && c.subject == other.subject);
+        let named = |c: &CommitRec| c.worktree == other.path && c.subject == other.subject;
+        let told = s.commits.iter().position(|c| c.sha == other.head).or_else(|| s.commits.iter().position(named));
         let on_file = |c: &CommitRec| c.worktree == other.path && now_ms() - c.ts < LATELY && c.files.iter().any(|f| f == rel);
-        !told || s.commits.iter().any(on_file)
+        // (the newest are first: one made after the commit that is there is told of already, and not there yet)
+        told.is_none_or(|at| s.commits.iter().skip(at).any(on_file))
     })
 }
 

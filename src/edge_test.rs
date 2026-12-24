@@ -560,6 +560,41 @@ fn a_task_is_handed_over_between_machines() {
     assert!(!no.contains("Yours:") && team.read(|s| s.claims.values().count()) == 1, "{no}");
 }
 
+/// The commit is told a moment before what it makes of the branch: until that says so too, it is not
+/// there to pull, and the push before it was not the one.
+#[test]
+fn a_commit_that_is_not_pushed_yet_is_not_the_push_somebody_waits_for() {
+    let (url, c) = cloud("early");
+    let ((a, _), (b, _)) = (edge(&url, &c, "laptop"), edge(&url, &c, "desk"));
+    let (seed, dir) = (repo(tmp("early-seed")), tmp("early-clones"));
+    let at = |d: &str| dir.join(d).to_string_lossy().to_string();
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap().status.success(), "{args:?}");
+    git(&["clone", "-q", "--bare", &seed, &at("origin.git")]);
+    let (here, there) = (at("here"), at("there"));
+    [&here, &there].iter().for_each(|d| git(&["clone", "-q", &at("origin.git"), d]));
+    let (mut mine, mut theirs) = (crate::scan::TestScanner::new(), crate::scan::TestScanner::new());
+    hook_of(&a, "ana", &here, "SessionStart", json!({}));
+    hook_of(&b, "ben", &there, "SessionStart", json!({}));
+    mine.scan(&a, &here);
+    theirs.scan(&b, &there);
+    std::fs::write(format!("{there}/other.ts"), "export const other = 1;\n").unwrap();
+    git(&["-C", &there, "add", "."]);
+    git(&["-C", &there, "commit", "-qm", "something else"]);
+    git(&["-C", &there, "push", "-q", "origin", "HEAD"]);
+    theirs.scan(&b, &there);
+    let row = |e: &Engine| e.read(|s| s.worktrees.values().find(|w| w.path.ends_with("/there")).cloned());
+    until("the push to be known", || row(&a).is_some_and(|w| w.subject == "something else" && w.unpushed == 0));
+    let me = a.read(|s| s.agents.values().find(|x| x.cwd.ends_with("/here")).map(|x| x.id.clone())).unwrap();
+    let w = row(&a).unwrap();
+    let day = [crate::index::file_res(&w.repo, "day.ts")];
+    let landed = || crate::landed::landed(&a, &me, &day, Some(&[])).news;
+    assert_eq!(landed(), Vec::<String>::new());
+    let commit = crate::model::CommitRec { sha: "5".repeat(40), repo: w.repo.clone(), worktree: b.ns(&there), branch: w.branch.clone(), subject: "days start at six".into(), author: "t".into(), ts: crate::model::now_ms(), files: vec!["day.ts".into()], agent: None };
+    b.commit("git", None, vec![Body::Commit { commit }]).unwrap();
+    until("the commit to be known", || a.read(|s| s.commits.iter().any(|c| c.subject == "days start at six")));
+    assert_eq!(landed(), Vec::<String>::new(), "it is committed and not pushed");
+}
+
 /// An agent waits on one machine for a file that an agent on another pushes.
 #[test]
 fn a_push_from_another_machine_ends_a_wait() {
