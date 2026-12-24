@@ -242,6 +242,7 @@ fn say(s: &State, now: Ms, me: &str, res: &str, mut uses: Vec<Use>, out: &mut Ve
         few(&names),
         short(res),
     );
+    let what = if first.place.detached() { "commit" } else { "branch" };
     if breaks {
         // (a changed declaration may take all that the old one took: State does not compile the two)
         let (did, comes) = match first.all(|p| &p.gone).len() {
@@ -252,6 +253,10 @@ fn say(s: &State, now: Ms, me: &str, res: &str, mut uses: Vec<Use>, out: &mut Ve
         text += &if first.parts.iter().any(|p| p.not_mine) { format!(", {did} in your copy: merged, the two {comes}.") } else { format!(", which you {did}: merged, the two {comes}.") };
     } else {
         text += ". If you change what that is or does, the two must still fit when they are merged.";
+        // (who finds that they do not, and that nobody is there, would only report it)
+        if !there {
+            text += &format!(" {OVER} So bring that {what} into yours then, and adapt it.");
+        }
     }
     match how_to_see(first.place, mine, path_of(files[0]), false) {
         Some(see) => text += &format!(" See it: {see}."),
@@ -261,7 +266,6 @@ fn say(s: &State, now: Ms, me: &str, res: &str, mut uses: Vec<Use>, out: &mut Ve
         // (whoever has not worked on it for hours is not linked to it any more, and hears of no change)
         let told = || files.iter().any(|f| agents_on(s, f, now - OVERLAP_WINDOW, now).contains_key(first.by));
         let they = if !there { OVER } else if told() { "They will be told." } else { "They are not told of it: tell them with state_tell." };
-        let what = if first.place.detached() { "commit" } else { "branch" };
         text += &format!(" {they} Keep what it uses, bring that {what} into yours and adapt it, or say in your answer that the two must be fitted.");
     }
     if uses.len() > 1 {

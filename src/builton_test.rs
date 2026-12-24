@@ -62,7 +62,7 @@ fn whoever_reads_a_file_to_change_it_hears_what_is_built_on_it() {
     leaves(&s, "ana", "w1", "src/sum.js", SUM);
     asks(&s, "ben", "w2", "Rename `count.total` to `count.size`. Remove the old name completely.");
     let said = s.reads("ben", "w2", "src/count.js");
-    assert!(said.contains("[fyi] codex · w1, which has finished, committed src/sum.js on w1, not merged into your copy. It uses `total` of src/count.js.") && said.contains("`git show w1:src/sum.js`"), "{said}");
+    assert!(said.contains("[fyi] codex · w1, which has finished, committed src/sum.js on w1, not merged into your copy. It uses `total` of src/count.js.") && said.contains("`git show w1:src/sum.js`") && said.contains("nobody will change it there. So bring that branch into yours"), "{said}");
     // it knows, and is not told again when it does what it was asked to
     let more = write(&s, "ben", "w2", "src/count.js", &TWO.replace("total", "size")) + &s.sh("ben", "w2", "git commit -qam rename");
     s.scan("w2");
