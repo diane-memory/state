@@ -57,7 +57,7 @@ fn a_locked_log_is_an_error_and_not_a_wait() {
 
 fn seen(i: usize) -> Body {
     let w = format!("/w{i}");
-    Body::AgentSeen { agent: format!("claude-{i}"), kind: "claude".into(), name: format!("claude · w{i}"), session: format!("s{i}"), cwd: w.clone(), repo: Some("shop~1".into()), worktree: Some(w), branch: Some(format!("b{i}")) }
+    Body::AgentSeen { agent: format!("claude-{i}"), kind: "claude".into(), name: format!("claude · w{i}"), session: format!("s{i}"), cwd: w.clone(), repo: Some("shop~1".into()), worktree: Some(w), branch: Some(format!("b{i}")), teammate: false }
 }
 
 fn touch(i: usize, file: &str, action: &str) -> Body {
@@ -399,7 +399,7 @@ fn labels_come_from_the_names() {
     let d = Dir::new("labels");
     let e = d.engine();
     let named = |i: usize, name: &str, session: &str| match seen(i) {
-        Body::AgentSeen { agent, kind, cwd, repo, worktree, branch, .. } => Body::AgentSeen { agent, kind, name: name.into(), session: session.into(), cwd, repo, worktree, branch },
+        Body::AgentSeen { agent, kind, cwd, repo, worktree, branch, .. } => Body::AgentSeen { agent, kind, name: name.into(), session: session.into(), cwd, repo, worktree, branch, teammate: false },
         _ => unreachable!(),
     };
     e.commit("x", None, vec![named(3, "claude · a", "s3"), named(1, "claude · a", "s1"), named(2, "claude · b", "s2")]).unwrap();

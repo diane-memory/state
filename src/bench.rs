@@ -81,7 +81,7 @@ fn claims(engine: &Arc<Engine>) {
     const N: usize = 5000;
     let take = |kind: &str| {
         let id = format!("{kind}-bench");
-        engine.commit(&id, None, vec![Body::AgentSeen { agent: id.clone(), kind: kind.into(), name: kind.into(), session: id.clone(), cwd: "/bench".into(), repo: None, worktree: None, branch: None }]).unwrap();
+        engine.commit(&id, None, vec![Body::AgentSeen { agent: id.clone(), kind: kind.into(), name: kind.into(), session: id.clone(), cwd: "/bench".into(), repo: None, worktree: None, branch: None, teammate: false }]).unwrap();
         let mut granted = 0;
         let us = timed(N, |i| {
             let r = call(engine, "claim.acquire", &json!({"agent": id, "resources": [format!("doc:spec/{i}")], "ttl_s": 60})).unwrap();

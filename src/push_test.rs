@@ -70,7 +70,7 @@ fn workspace() -> std::sync::Arc<Engine> {
     let dir = crate::scratch::dir("push-rule");
     let engine = Engine::open(&dir).unwrap();
     for (id, cwd) in [("claude-a", "m1:/r"), ("codex-b", "m1:/r/b"), ("claude-c", "m2:/r"), ("codex-d", "/r")] {
-        engine.commit(id, None, vec![Body::AgentSeen { agent: id.into(), kind: "claude".into(), name: id.into(), session: id.into(), cwd: cwd.into(), repo: Some("/r".into()), worktree: None, branch: None }]).unwrap();
+        engine.commit(id, None, vec![Body::AgentSeen { agent: id.into(), kind: "claude".into(), name: id.into(), session: id.into(), cwd: cwd.into(), repo: Some("/r".into()), worktree: None, branch: None, teammate: false }]).unwrap();
     }
     for (id, agent) in [("c1", "claude-a"), ("c2", "claude-c")] {
         let claim = Claim { id: id.into(), agent: agent.into(), resource: "db:x".into(), mode: "exclusive".into(), reason: String::new(), created: 0, expires: i64::MAX / 2, lease_ms: 0, waiters: Default::default(), asker: None };
@@ -90,7 +90,7 @@ fn random_body(r: &mut impl FnMut(u64) -> u64) -> Body {
     let wt = if r(3) == 0 { None } else { Some(pick(r, &paths)) };
     let maybe_agent = if r(3) == 0 { None } else { Some(agent.clone()) };
     match r(15) {
-        0 => Body::AgentSeen { agent, kind: "claude".into(), name: "x".into(), session: "s".into(), cwd: path, repo: None, worktree: wt, branch: None },
+        0 => Body::AgentSeen { agent, kind: "claude".into(), name: "x".into(), session: "s".into(), cwd: path, repo: None, worktree: wt, branch: None, teammate: false },
         1 => Body::AgentState { agent, status: "active".into() },
         2 => Body::Intention { agent, text: "t".into(), resources: vec![], source: "tool".into(), plan: vec![] },
         3 => Body::Acked { agent, ids: vec![] },

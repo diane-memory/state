@@ -898,7 +898,7 @@ fn a_frozen_file_is_not_called_free() {
 fn an_agent_is_found_by_its_branch_before_the_first_scan() {
     let s = shop("early-branch");
     s.start("ben", "w2");
-    s.engine.commit("test", None, vec![crate::model::Body::AgentSeen { agent: "codex-early".into(), kind: "codex".into(), name: "early".into(), session: "early".into(), cwd: "/elsewhere/copy".into(), worktree: Some("/elsewhere/copy".into()), repo: None, branch: Some("feature/pages".into()) }]).unwrap();
+    s.engine.commit("test", None, vec![crate::model::Body::AgentSeen { agent: "codex-early".into(), kind: "codex".into(), name: "early".into(), session: "early".into(), cwd: "/elsewhere/copy".into(), worktree: Some("/elsewhere/copy".into()), repo: None, branch: Some("feature/pages".into()), teammate: false }]).unwrap();
     assert_eq!(crate::rpc::resolve_agents(&s.engine, "feature/pages"), ["codex-early"]);
 }
 

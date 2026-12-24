@@ -114,7 +114,7 @@ fn a_cycle_of_three_is_told_and_a_bystander_is_not() {
     let e = Engine::open(&dir).unwrap();
     let agents = ["claude-a", "claude-b", "claude-c", "claude-d"];
     for (i, id) in agents.iter().enumerate() {
-        e.commit(id, None, vec![Body::AgentSeen { agent: id.to_string(), kind: "claude".into(), name: id.to_string(), session: format!("s{i}"), cwd: "/r".into(), repo: None, worktree: None, branch: None }]).unwrap();
+        e.commit(id, None, vec![Body::AgentSeen { agent: id.to_string(), kind: "claude".into(), name: id.to_string(), session: format!("s{i}"), cwd: "/r".into(), repo: None, worktree: None, branch: None, teammate: false }]).unwrap();
         let claim = Claim { id: format!("c{i}"), agent: id.to_string(), resource: format!("db:{i}"), mode: "exclusive".into(), reason: String::new(), created: 0, expires: i64::MAX / 2, lease_ms: 0, waiters: Default::default(), asker: None };
         e.commit(id, None, vec![Body::ClaimAcquired { claim }]).unwrap();
     }

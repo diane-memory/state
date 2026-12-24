@@ -104,6 +104,8 @@ pub enum Body {
         worktree: Option<String>,
         #[serde(default)]
         branch: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        teammate: bool,
     },
     AgentState {
         agent: String,
@@ -392,17 +394,33 @@ pub struct Agent {
     pub owner: Option<String>,
     #[serde(default)]
     pub owner_name: Option<String>,
+    /// a member of an agent team that runs in its lead's process: its session looks like a subagent's,
+    /// but it goes on from turn to turn and works beside the lead and the others (`State::apart`)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub teammate: bool,
 }
 
 impl Agent {
     /// The event that introduces it as it is.
     pub fn seen(self) -> Body {
-        Body::AgentSeen { agent: self.id, kind: self.kind, name: self.name, session: self.session, cwd: self.cwd, repo: self.repo, worktree: self.worktree, branch: self.branch }
+        Body::AgentSeen { agent: self.id, kind: self.kind, name: self.name, session: self.session, cwd: self.cwd, repo: self.repo, worktree: self.worktree, branch: self.branch, teammate: self.teammate }
     }
 
     /// A subagent's session is "<parent session>/<subagent id>".
     pub fn is_subagent(&self) -> bool {
         self.session.contains('/')
+    }
+
+    /// Whether it counts by itself: a session, or a teammate. An ordinary subagent is part of who
+    /// started it.
+    pub fn stands_alone(&self) -> bool {
+        !self.is_subagent() || self.teammate
+    }
+
+    /// The name its lead gave a teammate.
+    pub fn teammate_name(&self) -> Option<&str> {
+        let id = self.session.split_once('/').filter(|_| self.teammate)?.1;
+        crate::sessions::name_in_id(id).or(self.name.rsplit(" · ").next())
     }
 
     /// Whether news comes to it with its steps. One known only by its calls (`mcp…`, over remote MCP
@@ -1098,7 +1116,7 @@ impl State {
             self.indexed = true;
         }
         match &ev.body {
-            Body::AgentSeen { agent, kind, name, session, cwd, repo, worktree, branch } => {
+            Body::AgentSeen { agent, kind, name, session, cwd, repo, worktree, branch, teammate } => {
                 let before = self.agents.get(agent).map(|a| (a.name.clone(), a.first_seen));
                 let a = self.agents.entry(agent.clone()).or_insert_with(|| Agent {
                     id: agent.clone(),
@@ -1113,6 +1131,7 @@ impl State {
                 a.repo = repo.clone();
                 a.worktree = worktree.clone();
                 a.branch = branch.clone();
+                a.teammate |= teammate;
                 a.last_seen = ts;
                 if a.status != "ended" {
                     a.status = "active".into();
@@ -1531,6 +1550,19 @@ impl State {
     /// are one family exactly when their family keys are equal.
     pub fn same_family(&self, a: &str, b: &str) -> bool {
         a == b || self.family_key(a) == self.family_key(b)
+    }
+
+    /// Whether two of one session family are two parties all the same: a teammate and its lead, or two
+    /// teammates. They share locks, tasks and a pause like any family, and hear of each other's work as
+    /// two sessions do. Whose helper an ordinary subagent is, the hooks do not say: it is apart from nobody.
+    pub fn apart(&self, a: &str, b: &str) -> bool {
+        let alone = |x: &str| self.agents.get(x).is_some_and(|x| x.stands_alone());
+        a != b && alone(a) && alone(b) && self.same_family(a, b)
+    }
+
+    /// Whether what one of them does is the other's own work, and so no news to it.
+    pub fn same_party(&self, a: &str, b: &str) -> bool {
+        self.same_family(a, b) && !self.apart(a, b)
     }
 
     /// The session family `agent` is in, as one string (`families`): a known agent's holds its kind

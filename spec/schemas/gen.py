@@ -92,7 +92,7 @@ DEFS = {
 OPERATOR = {"type": "string", "pattern": "^(human$|human |supervisor)"}
 
 BODIES = {
-    "agent_seen": ({"agent": S, "kind": S, "name": S, "session": S, "cwd": S}, {"repo": opt(S), "worktree": opt(S), "branch": opt(S)}),
+    "agent_seen": ({"agent": S, "kind": S, "name": S, "session": S, "cwd": S}, {"repo": opt(S), "worktree": opt(S), "branch": opt(S), "teammate": B}),
     "agent_state": ({"agent": S, "status": S}, {}),
     "intention": ({"agent": S, "text": S, "source": S}, {"resources": arr(), "plan": arr(ref("PlanItem"))}),
     "asked": ({"agent": S, "text": S}, {}),

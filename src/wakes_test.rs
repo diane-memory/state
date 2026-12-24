@@ -51,7 +51,7 @@ fn an_edge_starts_a_cli_only_on_a_persons_request() {
     let dir = crate::scratch::dir("wakes");
     let e = Engine::open(&dir).unwrap();
     for (id, cwd) in [("claude-a", "m1:/r"), ("codex-b", "m1:/r/b"), ("claude-c", "m2:/r"), ("claude-d", "/r"), ("claude-e", "m10:/r")] {
-        e.commit(id, None, vec![Body::AgentSeen { agent: id.into(), kind: "claude".into(), name: id.into(), session: id.into(), cwd: cwd.into(), repo: None, worktree: None, branch: None }]).unwrap();
+        e.commit(id, None, vec![Body::AgentSeen { agent: id.into(), kind: "claude".into(), name: id.into(), session: id.into(), cwd: cwd.into(), repo: None, worktree: None, branch: None, teammate: false }]).unwrap();
     }
     let mut seed: u64 = 0x3a7e_0f_0b;
     let mut r = move |n: usize| {
@@ -122,7 +122,7 @@ fn a_request_and_a_start_name_an_operator_by_type() {
 fn agent_wake_asks_for_an_operator() {
     let dir = crate::scratch::dir("wake-call");
     let e = Engine::open_cfg(&dir, &crate::store::StoreCfg::Sqlite, true).unwrap();
-    e.commit("claude-a", None, vec![Body::AgentSeen { agent: "claude-a".into(), kind: "claude".into(), name: "a".into(), session: "s".into(), cwd: "m1:/r".into(), repo: None, worktree: None, branch: None }]).unwrap();
+    e.commit("claude-a", None, vec![Body::AgentSeen { agent: "claude-a".into(), kind: "claude".into(), name: "a".into(), session: "s".into(), cwd: "m1:/r".into(), repo: None, worktree: None, branch: None, teammate: false }]).unwrap();
     for by in ["claude-a", "humane", "Human", "supervisr"] {
         let before = e.read(|s| s.version);
         let r = crate::rpc::call(&e, "agent.wake", &serde_json::json!({"id": "claude-a", "text": "go", "by": by}));

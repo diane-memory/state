@@ -46,7 +46,7 @@ fn stress(rounds: usize) -> (Vec<Event>, std::sync::Arc<crate::engine::Engine>) 
         for k in 0..7 {
             let session = format!("r{round}-s{k}");
             let id = crate::sessions::agent_id("claude", &session);
-            engine.commit(&id, None, vec![Body::AgentSeen { agent: id.clone(), kind: "claude".into(), name: "claude".into(), session, cwd: "/r".into(), repo: Some("/r".into()), worktree: (k % 2 == 0).then(|| format!("/w/{round}-{k}")), branch: None }]).unwrap();
+            engine.commit(&id, None, vec![Body::AgentSeen { agent: id.clone(), kind: "claude".into(), name: "claude".into(), session, cwd: "/r".into(), repo: Some("/r".into()), worktree: (k % 2 == 0).then(|| format!("/w/{round}-{k}")), branch: None, teammate: false }]).unwrap();
             agents.push(id);
         }
         let res = format!("file:/r/c{round}.ts");
@@ -168,7 +168,7 @@ fn built_on_profile() {
         for (f, info) in &infos {
             idx.put(file_res("shop", f), &wt(i), info.clone());
         }
-        step(&mut s, &idx, Body::AgentSeen { agent: who(i), kind: "claude".into(), name: "claude".into(), session: if i == 0 { "me".into() } else { format!("s{i}") }, cwd: wt(i), repo: Some("shop".into()), worktree: Some(wt(i)), branch: Some(format!("b{i}")) }, false);
+        step(&mut s, &idx, Body::AgentSeen { agent: who(i), kind: "claude".into(), name: "claude".into(), session: if i == 0 { "me".into() } else { format!("s{i}") }, cwd: wt(i), repo: Some("shop".into()), worktree: Some(wt(i)), branch: Some(format!("b{i}")), teammate: false }, false);
         step(&mut s, &idx, Body::WorktreeState { wt: Worktree { path: wt(i), repo: "shop".into(), name: format!("{i}"), branch: format!("b{i}"), base: "main".into(), ahead: 6, updated: now_ms(), ..Default::default() } }, false);
     }
     for c in 0..300 {

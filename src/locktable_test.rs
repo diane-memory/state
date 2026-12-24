@@ -81,7 +81,7 @@ fn states_table_keeps_the_invariant() {
     let mut agents = Vec::new();
     for (kind, session) in [("claude", "s1"), ("claude", "s1/sub9"), ("claude", "s2"), ("codex", "s1"), ("codex", "s3")] {
         let id = crate::sessions::agent_id(kind, session);
-        engine.commit(&id, None, vec![Body::AgentSeen { agent: id.clone(), kind: kind.into(), name: kind.into(), session: session.into(), cwd: "/r".into(), repo: Some("/r".into()), worktree: None, branch: None }]).unwrap();
+        engine.commit(&id, None, vec![Body::AgentSeen { agent: id.clone(), kind: kind.into(), name: kind.into(), session: session.into(), cwd: "/r".into(), repo: Some("/r".into()), worktree: None, branch: None, teammate: false }]).unwrap();
         agents.push(id);
     }
     agents.extend(["human".to_string(), "supervisor".to_string(), "stranger".to_string()]);
@@ -218,7 +218,7 @@ fn a_table_the_steps_could_not_build_is_not_taken() {
     let engine = crate::engine::Engine::open(&dir).unwrap();
     let (a, b) = (crate::sessions::agent_id("claude", "s1"), crate::sessions::agent_id("claude", "s2"));
     for (id, session) in [(&a, "s1"), (&b, "s2")] {
-        engine.commit(id, None, vec![Body::AgentSeen { agent: id.clone(), kind: "claude".into(), name: "claude".into(), session: session.into(), cwd: "/r".into(), repo: Some("/r".into()), worktree: None, branch: None }]).unwrap();
+        engine.commit(id, None, vec![Body::AgentSeen { agent: id.clone(), kind: "claude".into(), name: "claude".into(), session: session.into(), cwd: "/r".into(), repo: Some("/r".into()), worktree: None, branch: None, teammate: false }]).unwrap();
     }
     let migration = "file:/r/server/migrations/0001.sql";
     let claim = |id: &str, agent: &str| crate::model::Claim { id: id.into(), agent: agent.into(), resource: migration.into(), mode: "exclusive".into(), reason: String::new(), created: now, expires: now + 60_000, lease_ms: 0, waiters: Default::default(), asker: None };

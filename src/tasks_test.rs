@@ -25,7 +25,7 @@ fn engine(name: &str) -> Arc<Engine> {
     let e = Engine::open(&dir).unwrap();
     // a session and its subagent (one family), and two other sessions
     for (id, kind, session) in [("claude-a", "claude", "sa"), ("claude-a2", "claude", "sa/sub1"), ("codex-b", "codex", "sb"), ("claude-c", "claude", "sc")] {
-        e.commit(id, None, vec![Body::AgentSeen { agent: id.into(), kind: kind.into(), name: id.into(), session: session.into(), cwd: "/r".into(), repo: None, worktree: None, branch: None }]).unwrap();
+        e.commit(id, None, vec![Body::AgentSeen { agent: id.into(), kind: kind.into(), name: id.into(), session: session.into(), cwd: "/r".into(), repo: None, worktree: None, branch: None, teammate: false }]).unwrap();
     }
     assert!(e.read(|s| s.same_family("claude-a", "claude-a2") && !s.same_family("claude-a", "claude-c")));
     e

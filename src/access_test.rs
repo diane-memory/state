@@ -292,7 +292,7 @@ fn authorize_decides_as_before() {
     let c = crate::cloud::Cloud::open(tmp.clone()).unwrap();
     let (ws, _) = c.accounts.lock().unwrap().create_workspace("team").unwrap();
     let e = c.engine(&ws).unwrap();
-    let seen = |agent: &str, kind: &str, cwd: &str| Body::AgentSeen { agent: agent.into(), kind: kind.into(), name: agent.into(), session: format!("s-{agent}"), cwd: cwd.into(), repo: None, worktree: None, branch: None };
+    let seen = |agent: &str, kind: &str, cwd: &str| Body::AgentSeen { agent: agent.into(), kind: kind.into(), name: agent.into(), session: format!("s-{agent}"), cwd: cwd.into(), repo: None, worktree: None, branch: None, teammate: false };
     let agents = [("claude-1", "claude", "mac-a:/repo"), ("codex-2", "codex", "mac-b:/repo"), ("claude-3", "claude", "/tmp/x"), ("codex-4", "codex", ":/odd"), ("claude-5", "claude", "a/b:/c")];
     for (a, k, cwd) in agents {
         e.commit(a, None, vec![seen(a, k, cwd)]).unwrap();
@@ -404,7 +404,7 @@ fn a_pause_acts_on_the_agents_that_were_checked() {
         let mut p = json!({"id": id, "paused": true, "text": "go"});
         assert!(c.authorize(&e, &ws, &artem, method, &mut p).is_ok());
         // between the check and the pause, someone else's agent of that name appears
-        e.commit(&id, None, vec![Body::AgentSeen { agent: id.clone(), kind: "claude".into(), name: "claude".into(), session: format!("s-{method}"), cwd: "mac-d:/repo".into(), repo: None, worktree: None, branch: None }]).unwrap();
+        e.commit(&id, None, vec![Body::AgentSeen { agent: id.clone(), kind: "claude".into(), name: "claude".into(), session: format!("s-{method}"), cwd: "mac-d:/repo".into(), repo: None, worktree: None, branch: None, teammate: false }]).unwrap();
         e.commit("system", None, vec![Body::AgentOwner { agent: id.clone(), owner: "u-dana".into(), owner_name: "dana".into() }]).unwrap();
         let r = crate::rpc::call(&e, method, &p);
         assert!(r.is_err(), "{method} acted on an agent nobody checked: {r:?}");
@@ -513,7 +513,7 @@ fn an_empty_agent_is_nobody_else() {
     let c = crate::cloud::Cloud::open(crate::scratch::dir("access-empty")).unwrap();
     let (ws, _) = c.accounts.lock().unwrap().create_workspace("team").unwrap();
     let e = c.engine(&ws).unwrap();
-    e.commit("claude-1", None, vec![Body::AgentSeen { agent: "claude-1".into(), kind: "claude".into(), name: "claude".into(), session: "s-1".into(), cwd: "laptop:/repo".into(), repo: None, worktree: None, branch: None }]).unwrap();
+    e.commit("claude-1", None, vec![Body::AgentSeen { agent: "claude-1".into(), kind: "claude".into(), name: "claude".into(), session: "s-1".into(), cwd: "laptop:/repo".into(), repo: None, worktree: None, branch: None, teammate: false }]).unwrap();
     let ci = TokenInfo { workspace: ws.clone(), name: "ci".into(), role: "agent".into(), owner: None, owner_name: None };
     let mut spoke = vec![];
     for mut p in [json!({"agent": ""}), json!({"agent": "", "kind": "claude", "cwd": "laptop:/repo"})] {
@@ -556,7 +556,7 @@ fn an_operator_signs_with_their_own_token() {
     }
     // in any spelling, and by a bare name or a kind too; and what they write is a person's word
     let reader = "claude-reader".to_string();
-    e.commit(&reader, None, vec![Body::AgentSeen { agent: reader.clone(), kind: "claude".into(), name: "claude".into(), session: "s-r".into(), cwd: "/r".into(), repo: None, worktree: None, branch: None }]).unwrap();
+    e.commit(&reader, None, vec![Body::AgentSeen { agent: reader.clone(), kind: "claude".into(), name: "claude".into(), session: "s-r".into(), cwd: "/r".into(), repo: None, worktree: None, branch: None, teammate: false }]).unwrap();
     for (i, mut p) in [json!({"by": "Human via alice"}), json!({"by": "alice"}), json!({"agent": "HUMAN via alice"}), json!({"from": "The human (via alice)"}), json!({"kind": "the human (via alice)"}), json!({"by": "human\u{a0}via alice"})].into_iter().enumerate() {
         let (given, text) = (p.to_string(), format!("word {i}"));
         p["text"] = json!(text);

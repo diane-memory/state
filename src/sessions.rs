@@ -14,6 +14,24 @@ pub fn agent_id(kind: &str, session: &str) -> String {
     format!("{}-{}", crate::families::kept(kind), &crate::index::hash_hex(session.as_bytes())[..10])
 }
 
+/// The name in a teammate's id, `a<name>-<16 hex digits>`. An ordinary subagent's is `a<16 hex digits>`.
+pub fn name_in_id(id: &str) -> Option<&str> {
+    let (name, digits) = id.strip_prefix('a')?.rsplit_once('-')?;
+    (!name.is_empty() && digits.len() == 16 && digits.bytes().all(|b| b.is_ascii_hexdigit())).then_some(name)
+}
+
+/// Whether a session `<lead>/<id>` is a teammate that runs in its lead's process, not a subagent. The
+/// tool that started it said so (hooks.rs), or its id has its name in it, which its hooks give as its
+/// `role`. Where neither is so it is a subagent, and nothing is said of it to its family.
+pub fn is_teammate(engine: &Engine, kind: &str, session: &str, role: Option<&str>) -> bool {
+    let Some((_, id)) = session.split_once('/').filter(|_| kind == "claude") else { return false };
+    if role.is_some() && name_in_id(id) == role {
+        return true;
+    }
+    let said = engine.live.lock().unwrap().teammates.contains(session);
+    said || engine.read(|s| s.agents.get(&agent_id(kind, session)).is_some_and(|a| a.teammate))
+}
+
 /// The name a session goes by on this machine. A session the workspace knows on another machine
 /// (resumed here, or this machine joined again under a new name) is an agent of its own here,
 /// `<session>@<machine>`: an edge speaks only for its machine, so under the other one's name nothing
@@ -76,6 +94,7 @@ pub fn ensure_agent_as(engine: &Engine, kind: &str, session: &str, cwd: &str, ro
     let wt = info.as_ref().map(|i| i.toplevel.clone());
     let branch = info.as_ref().map(|i| i.branch.clone());
     let called = called(kind, wt.as_deref().unwrap_or(cwd), role);
+    let teammate = is_teammate(engine, kind, session, role);
     let mut bodies = Vec::new();
     if let Some(f) = engine.follower.lock().unwrap().clone() {
         if let Some(i) = info.as_ref() {
@@ -87,11 +106,11 @@ pub fn ensure_agent_as(engine: &Engine, kind: &str, session: &str, cwd: &str, ro
     }
     let (known, status, seen) = engine.read(|st| match st.agents.get(&id) {
         // (no repository here says nothing against the one its files are in: `works_on`)
-        Some(a) => (a.cwd == *cwd && a.worktree == wt && a.branch == branch && info.as_ref().is_none_or(|i| a.repo.as_ref() == Some(&i.repo)), a.status.clone(), a.last_seen),
+        Some(a) => (a.cwd == *cwd && a.teammate == teammate && a.worktree == wt && a.branch == branch && info.as_ref().is_none_or(|i| a.repo.as_ref() == Some(&i.repo)), a.status.clone(), a.last_seen),
         None => (false, String::new(), 0),
     });
     if !known {
-        bodies.push(Body::AgentSeen { agent: id.clone(), kind: kind.into(), name: called, session: session.into(), cwd: cwd.into(), repo: info.as_ref().map(|i| i.repo.clone()), worktree: wt, branch });
+        bodies.push(Body::AgentSeen { agent: id.clone(), kind: kind.into(), name: called, session: session.into(), cwd: cwd.into(), repo: info.as_ref().map(|i| i.repo.clone()), worktree: wt, branch, teammate });
     } else {
         bodies.extend(sign_of_life(&id, &status, seen));
     }
@@ -140,7 +159,7 @@ fn sign_of_life(id: &str, status: &str, seen: Ms) -> Vec<Body> {
 pub fn first_met(engine: &Engine, bodies: &[Body]) -> Option<Agent> {
     engine.follower.lock().unwrap().as_ref()?;
     bodies.iter().find_map(|b| match b {
-        Body::AgentSeen { agent, kind, name, session, cwd, repo, worktree, branch } => Some(Agent { id: agent.clone(), kind: kind.clone(), name: name.clone(), session: session.clone(), cwd: cwd.clone(), repo: repo.clone(), worktree: worktree.clone(), branch: branch.clone(), ..Default::default() }),
+        Body::AgentSeen { agent, kind, name, session, cwd, repo, worktree, branch, teammate } => Some(Agent { id: agent.clone(), kind: kind.clone(), name: name.clone(), session: session.clone(), cwd: cwd.clone(), repo: repo.clone(), worktree: worktree.clone(), branch: branch.clone(), teammate: *teammate, ..Default::default() }),
         _ => None,
     })
 }

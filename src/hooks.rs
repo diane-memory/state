@@ -14,7 +14,7 @@ use crate::observe::{held, observe, unsee, Held};
 use crate::params::ps;
 use crate::reactor::{because, clip};
 use crate::shell::{self, commands_in, runs_code, Reach};
-use crate::sessions::{agent_id, ensure_agent_as, first_met, renewals, session_here};
+use crate::sessions::{agent_id, ensure_agent_as, first_met, is_teammate, renewals, session_here};
 use crate::words::name;
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering::Relaxed;
@@ -75,6 +75,9 @@ struct Step<'a> {
     session: String,
     agent: String,
     is_sub: bool,
+    /// a member of an agent team in its lead's process: a subagent by its session, but it goes on from
+    /// turn to turn
+    teammate: bool,
     cwd: &'a str,
     /// the worktree the agent works in
     place: Option<GitInfo>,
@@ -136,7 +139,8 @@ pub fn take_step(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
     }
 
     let (tool, input) = (text(v, "tool_name"), &v["tool_input"]);
-    let step = Step { engine, payload: v, kind, session, agent, is_sub: sub.is_some(), cwd, place, hook, tool, input, command: shell_command(input), paths: tool_paths(tool, input), response, failure: tool_failed(response), hold: v["hold_news"] == true };
+    let teammate = is_teammate(engine, kind, &session, role);
+    let step = Step { engine, payload: v, kind, session, agent, is_sub: sub.is_some(), teammate, cwd, place, hook, tool, input, command: shell_command(input), paths: tool_paths(tool, input), response, failure: tool_failed(response), hold: v["hold_news"] == true };
     step.trace(raw_len);
     let first = step.is_first(&bodies);
 
@@ -155,6 +159,8 @@ pub fn take_step(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
         "PostToolUse" => Ok(step.after_tool(bodies, failed_call)),
         "Stop" | "SubagentStop" => Ok(step.turn_ends(bodies)),
         "SessionEnd" => Ok(step.session_ends(bodies)),
+        // a teammate's next turn: a message came, and with it the news that waited
+        "SubagentStart" if step.teammate && engine.read(|s| s.agents.contains_key(&step.agent)) => Ok(step.prompt(bodies)),
         "SubagentStart" => {
             let met = first_met(engine, &bodies);
             step.record(bodies);
@@ -281,9 +287,12 @@ impl Step<'_> {
             bodies.push(Body::Intention { agent: self.agent.clone(), text: String::new(), resources: vec![], source: "plan".into(), plan });
         }
         // a subagent handing its result back is done (Claude Code sends no SubagentStop for it)
-        if self.is_sub && self.tool == "SubagentHandback" {
+        if self.is_sub && !self.teammate && self.tool == "SubagentHandback" {
             crate::company::briefed(engine, &self.agent, false);
             bodies.push(self.turns("ended"));
+        }
+        if self.failure.is_none() && !failed_call {
+            bodies.extend(self.team());
         }
         if std::env::var("STATE_DEBUG").is_ok() {
             eprintln!("hook {} {} {} paths={:?} info={} bodies={}", self.kind, self.hook, self.tool, self.paths, self.place.is_some(), bodies.iter().map(|b| b.kind()).collect::<Vec<_>>().join(","));
@@ -299,10 +308,44 @@ impl Step<'_> {
         if self.hold { String::new() } else { self.news_after(checked.as_ref()) }
     }
 
+    /// Who joins the lead's agent team or leaves it with this call, as the tool answered. (A teammate in
+    /// a pane of its own is a session of its own.)
+    fn team(&self) -> Option<Body> {
+        let (input, answer) = (self.input, self.response);
+        match self.tool {
+            "Agent" if answer["status"] == "teammate_spawned" && answer["is_splitpane"] != true => {
+                let mut live = self.engine.live.lock().unwrap();
+                if live.teammates.len() > 1_000 {
+                    live.teammates.clear();
+                }
+                live.teammates.insert(format!("{}/{}", self.session, ps(answer, "agent_id")?));
+                None
+            }
+            // it agreed to shut down, and is gone when this turn is over
+            "SendMessage" if self.teammate && input["message"]["type"] == "shutdown_response" && input["message"]["approve"] == true && answer["success"] == true => {
+                self.engine.live.lock().unwrap().leaving.insert(self.agent.clone());
+                None
+            }
+            // stopped from outside, by its name or its id: no hook of its own says so
+            "TaskStop" if answer["task_type"] == "in_process_teammate" => {
+                let named = ps(input, "task_id")?.split('@').next()?;
+                let is_it = |a: &&Agent| a.teammate_name() == Some(named) || a.session.ends_with(&format!("/{named}"));
+                self.engine.read(|s| {
+                    let team = s.active_agents().filter(|a| s.apart(&self.agent, &a.id));
+                    team.filter(is_it).max_by_key(|a| a.last_seen).map(|a| Body::AgentState { agent: a.id.clone(), status: "ended".into() })
+                })
+            }
+            _ => None,
+        }
+    }
+
     fn turn_ends(&self, mut bodies: Vec<Body>) -> String {
         self.engine.live.lock().unwrap().ran.close(&self.agent, now_ms());
         if self.hook == "Stop" {
             bodies.extend(decision_nudge(self.engine, &self.agent));
+            bodies.push(self.turns("idle"));
+        } else if self.teammate && !self.engine.live.lock().unwrap().leaving.remove(&self.agent) {
+            // it waits for the next message, and news for it waits too
             bodies.push(self.turns("idle"));
         } else if self.is_sub {
             // the subagent finished its job: it will not act again

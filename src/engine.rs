@@ -178,6 +178,9 @@ pub struct Live {
     pub reach: HashMap<String, (Ms, HashMap<String, bool>)>,
     /// agent -> notices this machine gives it itself, connected to a cloud (which takes none from it)
     pub aside: HashMap<String, Vec<Notification>>,
+    /// sessions of teammates, as the Agent tool named them or once they agreed to shut down (hooks.rs)
+    pub teammates: HashSet<String>,
+    pub leaving: HashSet<String>,
     /// agents that were told they work alone, and not yet that others came (see company.rs)
     pub alone: HashSet<String>,
     /// machine -> when its edge last asked for news (cloud)

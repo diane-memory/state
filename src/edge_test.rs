@@ -1751,7 +1751,7 @@ fn profile_ten_machines_come_back() {
     let file = |i: usize| FileInfo { hash: format!("h{i}"), contract: Some(format!("t2:{i}")), exports: [format!("const f{i}: number"), format!("function g{i}(a: string)")].into(), imports: [rel(i / 2), rel(i / 3), rel(i % 50)].into(), uses: [(rel(i / 2), [format!("f{}", i / 2)].into()), (rel(i % 50), [format!("f{}", i % 50)].into())].into(), ..Default::default() };
     for m in 0..10 {
         let (me, wt) = (format!("claude-{m}"), format!("m{m}:/shop"));
-        let mut bodies = vec![Body::AgentSeen { agent: me.clone(), kind: "claude".into(), name: me.clone(), session: format!("s{m}"), cwd: wt.clone(), repo: Some("shop~1".into()), worktree: Some(wt.clone()), branch: Some("main".into()) }];
+        let mut bodies = vec![Body::AgentSeen { agent: me.clone(), kind: "claude".into(), name: me.clone(), session: format!("s{m}"), cwd: wt.clone(), repo: Some("shop~1".into()), worktree: Some(wt.clone()), branch: Some("main".into()), teammate: false }];
         for i in 0..400 {
             let n = (i * 37 + m * 1000) % FILES;
             bodies.push(Body::Touched { agent: me.clone(), resource: format!("file:shop~1/{}", rel(n)), action: if i % 4 == 0 { "write" } else { "read" }.into(), file: None, worktree: Some(wt.clone()), via: String::new() });
@@ -2001,7 +2001,7 @@ fn an_introduction_goes_first_after_a_restart_too() {
     });
     let e = Engine::open_edge(&d, "laptop").unwrap();
     let mut known = crate::model::State::default();
-    let seen = Body::AgentSeen { agent: "claude-1".into(), kind: "claude".into(), name: "c".into(), session: "s".into(), cwd: "laptop:/x".into(), repo: None, worktree: None, branch: None };
+    let seen = Body::AgentSeen { agent: "claude-1".into(), kind: "claude".into(), name: "c".into(), session: "s".into(), cwd: "laptop:/x".into(), repo: None, worktree: None, branch: None, teammate: false };
     known.apply(&crate::model::Event { seq: 1, ts: 1, v: 1, actor: "claude-1".into(), idem: None, cause: None, body: seen });
     e.replace_state(known);
     let f = Follower::new(&url, "t", "laptop");

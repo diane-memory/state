@@ -89,7 +89,7 @@ fn every_way_of_rebuilding_the_state_gives_the_same_state() {
         let session = if k == 4 { "s0/sub1".to_string() } else { format!("s{k}") };
         let id = crate::sessions::agent_id(kind, &session);
         let worktree = (k % 2 == 0).then(|| format!("/w/{k}"));
-        engine.commit(&id, None, vec![Body::AgentSeen { agent: id.clone(), kind: kind.to_string(), name: kind.to_string(), session, cwd: "/r".into(), repo: Some("/r".into()), worktree, branch: Some(format!("b{k}")) }]).unwrap();
+        engine.commit(&id, None, vec![Body::AgentSeen { agent: id.clone(), kind: kind.to_string(), name: kind.to_string(), session, cwd: "/r".into(), repo: Some("/r".into()), worktree, branch: Some(format!("b{k}")), teammate: false }]).unwrap();
         agents.push(id);
     }
     let files = ["file:/r/server/auth.ts", "file:/r/web/login.tsx", "file:/r/server/migrations/0001.sql", "file:/r/web/package-lock.json", "file:/r/lib/api.ts", "db:test"];
@@ -365,7 +365,7 @@ fn record_the_replay_log() {
         let session = if k == 3 { "s0/sub1".to_string() } else { format!("s{k}") };
         let id = crate::sessions::agent_id(kind, &session);
         let worktree = Some(format!("/w/{k}"));
-        engine.commit(&id, None, vec![Body::AgentSeen { agent: id.clone(), kind: kind.to_string(), name: kind.to_string(), session, cwd: "/r".into(), repo: Some("/r".into()), worktree, branch: Some(format!("b{k}")) }]).unwrap();
+        engine.commit(&id, None, vec![Body::AgentSeen { agent: id.clone(), kind: kind.to_string(), name: kind.to_string(), session, cwd: "/r".into(), repo: Some("/r".into()), worktree, branch: Some(format!("b{k}")), teammate: false }]).unwrap();
         agents.push(id);
     }
     let files = ["file:/r/server/auth.ts", "file:/r/web/login.tsx", "file:/r/server/migrations/0001.sql", "file:/r/lib/api.ts", "db:test"];
