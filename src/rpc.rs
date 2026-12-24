@@ -602,9 +602,17 @@ fn recipients(engine: &Engine, p: &Value, from: &str) -> Result<Vec<Option<Strin
     if ["human", "the human", "user", "the user", "operator"].contains(&to.to_lowercase().as_str()) {
         return Ok(vec![Some("human".into())]);
     }
-    // a name that fits an agent fits its subagents, and mostly the agent is meant: a subagent gets what
-    // is sent to its id, or by a name that fits no session (but the one that writes to its own)
-    let mut found = resolve_among(engine, to, &|a| !a.is_subagent());
+    // a teammate goes by the name its lead gave it: in its own team before all else, for others when no
+    // session has that name. For the rest, a name that fits an agent fits its subagents, and mostly the
+    // agent is meant: a subagent gets what is sent to its id, or by a name that fits no session (but the
+    // one that writes to its own)
+    let mut found = teammates(engine, to, &|s, a| s.same_family(from, &a.id));
+    if found.is_empty() {
+        found = resolve_among(engine, to, &|a| !a.is_subagent());
+    }
+    if found.iter().all(|a| a == from) {
+        found = teammates(engine, to, &|_, _| true);
+    }
     if found.iter().all(|a| a == from) {
         found = resolve_agents(engine, to);
     }
@@ -794,6 +802,12 @@ fn resolve_among(engine: &Engine, q: &str, may: &dyn Fn(&crate::model::Agent) ->
         let named = || at_work().filter(|a| spoken(&s.agent_label(&a.id)).contains(&q)).map(|a| a.id.clone()).collect();
         some(exact).or_else(|| some(on(&|b| b == q))).or_else(|| some(named())).unwrap_or_else(|| on(&|b| b.contains(&q)))
     })
+}
+
+/// The teammates at work that were given this very name, of those that `may` be meant.
+fn teammates(engine: &Engine, q: &str, may: &dyn Fn(&State, &crate::model::Agent) -> bool) -> Vec<String> {
+    let q = q.trim_start_matches('@').to_lowercase();
+    engine.read(|s| s.active_agents().filter(|a| a.teammate_name().is_some_and(|n| n.to_lowercase() == q) && may(s, a)).map(|a| a.id.clone()).collect())
 }
 
 /// The agent that a question is about: by id, by the name of one at work, or of one that ended.
