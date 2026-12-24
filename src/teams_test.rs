@@ -243,6 +243,8 @@ fn a_teammate_is_written_to_by_its_name() {
     // for one outside the team a session comes first
     t.tell("claude-9", "api-tests", "from outside").unwrap();
     assert!(got(&t.id(&tests), "from outside"));
+    t.tell("claude-9", "api", "not to myself").unwrap();
+    assert!(got(&t.id(&api), "not to myself") && !got(&t.id(&tests), "not to myself"));
     // the lead's name is in all their names, and still means the lead
     t.tell(&t.id(&api), "claude · shop", "to the lead").unwrap();
     assert!(got(&lead, "to the lead") && !got(&t.id(&tests), "to the lead"));
@@ -342,6 +344,16 @@ fn a_change_nobody_reported_is_not_put_down_to_the_lead() {
     let lead = agent_id("claude", LEAD);
     t.0.scan("shop");
     assert!(!t.0.engine.read(|s| s.touches.values().any(|by| by.contains_key(&lead))));
+    // and when no command ran, it is whose who changed the file last by a tool
+    let t = Team::new("whose-file");
+    t.starts(&alpha);
+    t.adds(&alpha, "src/list.js", "// alpha");
+    // (a file is dated by a clock that ticks every few milliseconds: this is after the edit)
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    std::fs::write(format!("{}/src/list.js", t.0.dir("shop")), "export const list = [1];\n").unwrap();
+    let place = t.0.engine.place(&t.0.dir("shop")).unwrap();
+    let who = crate::credit::writer(&t.0.engine, &place.toplevel, &place.root, "src/list.js", &crate::index::file_res(&place.repo, "src/list.js"), Some(&lead));
+    assert_eq!(who, Some(t.id(&alpha)));
 }
 
 /// A log from before says nothing of teammates, and one without any is as short as it was.
