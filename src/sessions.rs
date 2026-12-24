@@ -3,7 +3,9 @@
 
 use crate::engine::Engine;
 use crate::git::GitInfo;
+use crate::index::parts_of;
 use crate::model::*;
+use crate::params::{projects_at_work, projects_with};
 use crate::words::{line, name};
 
 pub fn agent_id(kind: &str, session: &str) -> String {
@@ -26,6 +28,25 @@ pub fn session_here(engine: &Engine, kind: &str, session: &str) -> String {
     }
 }
 
+/// How an agent is called: its kind, the folder it works in, and a subagent's role. (A folder's name
+/// is someone's words too, and a role's.)
+pub fn called(kind: &str, place: &str, role: Option<&str>) -> String {
+    let place = std::path::Path::new(place).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let mut called = line(kind, 40);
+    for part in [(place.as_str(), 90), (role.unwrap_or(""), 32)].into_iter().filter(|(p, _)| !p.is_empty()) {
+        called = format!("{called} · {}", name(part.0, part.1));
+    }
+    called
+}
+
+/// Whether an agent can be called `name`, which another machine gave it: parts such as `called`
+/// makes, each one word or in quotes, and not the human's or the supervisor's name.
+pub fn is_name(name: &str) -> bool {
+    let outside_quotes = name.split('"').step_by(2).flat_map(|s| s.split(" · "));
+    let quotes_close = name.matches('"').count() % 2 == 0;
+    !crate::identities::reserved(name) && quotes_close && line(name, 200) == name && outside_quotes.into_iter().all(|w| crate::words::one_word(w.as_bytes()))
+}
+
 /// Ensure the agent exists and is current; returns its id and git context.
 pub fn ensure_agent(engine: &Engine, kind: &str, session: &str, cwd: &str) -> (String, Option<GitInfo>, Vec<Body>) {
     ensure_agent_as(engine, kind, session, cwd, None, true)
@@ -38,37 +59,35 @@ pub fn ensure_agent(engine: &Engine, kind: &str, session: &str, cwd: &str) -> (S
 /// was given) still works where it started.
 pub fn ensure_agent_as(engine: &Engine, kind: &str, session: &str, cwd: &str, role: Option<&str>, may_move: bool) -> (String, Option<GitInfo>, Vec<Body>) {
     let id = agent_id(kind, session);
-    let info = if cwd.is_empty() { None } else { engine.git_info(cwd) };
-    if !may_move {
+    let info = if cwd.is_empty() { None } else { engine.place(cwd) };
+    // (a session stays in its workspace: what it visits elsewhere is not told there)
+    let elsewhere = || !cwd.is_empty() && engine.git_info(cwd).is_some_and(|i| engine.kept_elsewhere(&i).is_some());
+    if !may_move || info.is_none() && elsewhere() {
         let home = engine.read(|st| st.agents.get(&id).and_then(|a| a.worktree.clone().map(|w| (w, a.cwd.clone(), a.status.clone(), a.last_seen))));
         // a home on another machine says nothing about the file here: the call's own folder counts
         if let Some((w, home_cwd, status, seen)) = home.filter(|(w, ..)| engine.here(w)) {
             if info.as_ref().map(|i| i.toplevel != w).unwrap_or(true) {
                 let bodies = sign_of_life(&id, &status, seen);
-                return (id, engine.git_info(&engine.real(&home_cwd)), bodies);
+                return (id, engine.place(&engine.real(&home_cwd)), bodies);
             }
         }
     }
     let cwd = &engine.ns(cwd);
     let wt = info.as_ref().map(|i| i.toplevel.clone());
     let branch = info.as_ref().map(|i| i.branch.clone());
-    let place = wt.as_deref().or(Some(cwd)).and_then(|p| std::path::Path::new(p).file_name()).map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-    // (a folder's name is someone's words too, and a role's)
-    let mut called = line(kind, 40);
-    for part in [(place.as_str(), 90), (role.unwrap_or(""), 32)].into_iter().filter(|(p, _)| !p.is_empty()) {
-        called = format!("{called} · {}", name(part.0, part.1));
-    }
+    let called = called(kind, wt.as_deref().unwrap_or(cwd), role);
     let mut bodies = Vec::new();
     if let Some(f) = engine.follower.lock().unwrap().clone() {
         if let Some(i) = info.as_ref() {
             f.note_git(cwd, i);
         }
         if !session.starts_with("mcp") {
-            f.local_agents.lock().unwrap().insert((kind.to_string(), cwd.to_string()), id.clone());
+            f.local_agents.lock().unwrap().insert((kind.to_string(), cwd.to_string()), (id.clone(), engine.now()));
         }
     }
     let (known, status, seen) = engine.read(|st| match st.agents.get(&id) {
-        Some(a) => (a.cwd == *cwd && a.worktree == wt && a.branch == branch, a.status.clone(), a.last_seen),
+        // (no repository here says nothing against the one its files are in: `works_on`)
+        Some(a) => (a.cwd == *cwd && a.worktree == wt && a.branch == branch && info.as_ref().is_none_or(|i| a.repo.as_ref() == Some(&i.repo)), a.status.clone(), a.last_seen),
         None => (false, String::new(), 0),
     });
     if !known {
@@ -77,6 +96,30 @@ pub fn ensure_agent_as(engine: &Engine, kind: &str, session: &str, cwd: &str, ro
         bodies.extend(sign_of_life(&id, &status, seen));
     }
     (id, info, bodies)
+}
+
+/// An agent on no machine (remote MCP, or hooks that go straight to a server) says which files it is
+/// on, and nothing else says where it works: in their repository, until it names files of another one.
+/// Else it would be nobody to those who work there, and they to it. `named`: as it wrote them, where a
+/// path that several projects have says nothing.
+pub fn works_on(engine: &Engine, agent: &str, named: &[String], resources: &[String]) {
+    if !engine.remote {
+        return;
+    }
+    // (what costs little first: the files of all projects are gone through for `sure`)
+    let Some(a) = engine.read(|s| s.agents.get(agent).filter(|a| a.worktree.is_none() && crate::identities::edge_of(&a.cwd).is_none()).cloned()) else { return };
+    let sure = |repo: &str, rel: &str| {
+        let mut in_ = projects_with(engine, |path| path == rel);
+        if in_.is_empty() {
+            in_ = projects_at_work(engine);
+        }
+        in_.len() == 1 && in_.contains(repo)
+    };
+    let theirs = |(n, r): (&String, &String)| parts_of(r).filter(|(repo, rel)| !repo.is_empty() && (n.starts_with("file:") || sure(repo, rel))).map(|(repo, _)| repo.to_string());
+    let Some(repo) = named.iter().zip(resources).find_map(theirs) else { return };
+    if a.repo.as_ref() != Some(&repo) && projects_at_work(engine).contains(&repo) {
+        let _ = engine.commit(agent, None, vec![Agent { repo: Some(repo), branch: None, ..a }.seen()]);
+    }
 }
 
 /// A known session takes a step: it is active. One whose steps record nothing (it runs tests, it
@@ -109,10 +152,9 @@ pub fn renewals(engine: &Engine, agent: &str, kind: &str, session: &str) -> Vec<
     let family = session.split('/').next().unwrap_or(session);
     // a lock someone is waiting for is not renewed: it runs out unless its holder releases it first;
     // nor is one that ran out (`locktable::renews`)
-    let waited = |c: &crate::model::Claim| c.waiters.values().any(|t| now - *t < 10 * 60_000);
     let lease = crate::engine::lease_ms();
     let due: Vec<(String, Ms)> = engine.read(|st| {
-        let mut due: Vec<(String, Ms)> = st.claims.values().filter(|c| st.in_family(&c.agent, kind, family) && crate::locktable::renews(c.lease_ms, c.expires, now, waited(c))).map(|c| (c.id.clone(), c.lease_ms)).collect();
+        let mut due: Vec<(String, Ms)> = st.claims.values().filter(|c| st.in_family(&c.agent, kind, family) && crate::locktable::renews(c.lease_ms, c.expires, now, crate::claims::waited_for(st, c))).map(|c| (c.id.clone(), c.lease_ms)).collect();
         // a task is held on a lease too, which runs from the last thing its session did that the
         // log knows of: a step that leaves no other mark there (a test run, a file read again)
         // renews it like a lock

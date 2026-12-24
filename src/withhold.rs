@@ -56,6 +56,8 @@ impl Withhold {
                     *v = v.iter().map(|l| crate::analyze::api_line(l)).collect();
                 }
             }
+            // (it names functions and what they take)
+            Body::ConflictChecked { evidence, .. } if self.api => *evidence = "(what it says is kept on its machine)".into(),
             _ => {}
         }
     }

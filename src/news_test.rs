@@ -1301,3 +1301,41 @@ fn a_word_like_a_type_is_no_use_of_it() {
     edit(&f, "ua", &f.u, "src/set.ts", "import { Settings } from './types';\nexport const now: Settings = { sound: true, theme: 'dark' };\n");
     assert!(told(&f, "ua").iter().any(|(_, t)| t.contains("width")), "{:?}", told(&f, "ua"));
 }
+
+/// A worktree on no branch (`git worktree add --detach`, as some tools make them for their agents): the command State shows
+/// works, and nobody is told to wait for `HEAD (no branch)` to be merged.
+#[test]
+fn a_change_on_no_branch_can_be_looked_at() {
+    let f = shop("detached");
+    sh(Path::new(&f.a), &["checkout", "-q", "--detach"]);
+    f.engine.git_cache.lock().unwrap().clear();
+    let mut scan = crate::scan::TestScanner::new();
+    scan.scan(&f.engine, &f.a);
+    scan.scan(&f.engine, &f.u);
+    edit(&f, "ua", &f.u, "src/use.ts", "import { login } from './api';\nlogin(2);\n");
+    edit(&f, "ab", &f.a, "src/api.ts", "export function login(a, b) {}\nexport function list() {}\n");
+    commit(&f.a, "login takes b");
+    scan.scan(&f.engine, &f.a);
+    let n = news(&f, "ua");
+    let shown = n[0].1.split("See it: `").nth(1).and_then(|r| r.split('`').next()).unwrap_or_else(|| panic!("no command: {n:?}"));
+    let ran = std::process::Command::new("sh").args(["-c", shown]).current_dir(&f.u).output().unwrap();
+    assert!(ran.status.success(), "`{shown}`: {}", String::from_utf8_lossy(&ran.stderr));
+    assert!(!n[0].1.contains("(no branch)\" is merged"), "{n:?}");
+}
+
+/// Agents edit and commit in one command, and one scan finds both.
+#[test]
+fn a_change_committed_at_once_is_told_as_committed() {
+    let f = shop("at-once");
+    let mut scan = crate::scan::TestScanner::new();
+    scan.scan(&f.engine, &f.a);
+    scan.scan(&f.engine, &f.u);
+    edit(&f, "ua", &f.u, "src/use.ts", "import { login } from './api';\nlogin(2);\n");
+    std::fs::write(Path::new(&f.a).join("src/api.ts"), "export function login(a, b) {}\nexport function list() {}\n").unwrap();
+    commit(&f.a, "login takes b");
+    for _ in 0..3 {
+        scan.scan(&f.engine, &f.a);
+    }
+    let n = news(&f, "ua");
+    assert!(n.len() == 1 && n[0].1.contains("See it: `git show a:src/api.ts`"), "{n:?}");
+}

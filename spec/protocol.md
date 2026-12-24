@@ -133,7 +133,9 @@ An agent is identified by an **agent id**, a string. An agent record (see `agent
   workspace knows it on another machine (resumed there, or the machine has a new name) is there
   the session `<session>@<edge>`, an agent of its own. A remote MCP agent's
   session is `remote:<token name>`. A call with a kind but neither an agent nor a working
-  directory acts as `<kind>-anon` (or `human` when it gives no kind either).
+  directory acts as `<kind>-anon`, and as `agent-anon` when it gives no kind either (an empty name
+  or kind is none). Only with the operator key or an operator token is a call that names nobody the
+  human's own.
 
 ### 3.2 Session families
 
@@ -168,7 +170,8 @@ An agent is identified by an **agent id**, a string. An agent record (see `agent
   agent whose `cwd` has the form `<edge>:/…` lives on that machine.
 - A resource is about a repository, not a worktree: `file:<repo>/<path>` names the same file in
   every worktree of `<repo>` (section 4.1). `<repo>` is the project's identifier: the name of the
-  repository's common git directory, or an id derived from its remote.
+  repository's common git directory, or an id derived from its remote. It may get another one once
+  (EDGE-9).
 
 ### 3.5 Agent status
 
@@ -204,8 +207,13 @@ HTTP route a file serves, and any other scheme for things that are not files (`d
   two prefixes `p*` and `q*` when one of `p`, `q` starts with the other.
 - In RPC parameters a resource MAY be given as a path. The server resolves a path against the
   caller's worktree (a path in full: against the worktree it is in) into `file:<repo>/<path>`; a
-  string that contains `:` and does not start with `/` is taken as a resource id unchanged; a
-  trailing `*` is kept.
+  string that contains `:` and does not start with `/` is taken as a resource id; a trailing `*`
+  is kept. An edge resolves the paths of a call it forwards: a cloud sees no folders.
+- **[RES-6]** A name in a list of resources that stands for a folder is a pattern for all that is
+  in it: `file:<repo>/x/`, `file:<repo>/x/**` and `file:<repo>/x/*` are all `file:<repo>/x/*`, and
+  so is `file:<repo>/x` where the server knows `x` to be a folder. Empty and `.` parts of a path are
+  dropped. A claim or a freeze on a `file:` pattern with a `*` before its end would cover nothing
+  (RES-1): it MUST be refused.
 
 ### 4.2 Serial resources and binding locks
 
@@ -234,7 +242,7 @@ there. What git cannot merge is **serial**.
 
 ### 4.3 Claims
 
-A **claim** (lock) is `{id, agent, resource, mode, reason, created, expires, lease_ms, waiters}`.
+A **claim** (lock) is `{id, agent, resource, mode, reason, created, expires, lease_ms, waiters, asker}`.
 `resource` is a pattern; `mode` is `exclusive` or `shared`.
 
 - **[LOCK-1]** A held claim `h` **blocks** a new claim on resource `r` in mode `m` by agent `a`
@@ -251,10 +259,12 @@ A **claim** (lock) is `{id, agent, resource, mode, reason, created, expires, lea
   force, on purpose: the freeze is granted and older claims stay beside it.
 - **[LOCK-4]** A claim on a resource the claimant itself already holds (same agent, same
   pattern) replaces it: the server appends `claim_released` (reason `renewed`) for the old claim,
-  then `claim_acquired`. Claims of other members of its family stay beside it.
+  then `claim_acquired`. While somebody waits for the old claim (LOCK-8) the new one keeps its
+  `waiters` and, if it is a lease that still lives, expires no later. Claims of other members of its family stay beside it.
 - **[LOCK-5]** When a claim is refused, the server appends `claim_blocked {agent, claim, resource}`
   for each blocking claim (unless the call carries `retry`), so the holder is told someone waits
-  and the waiter is told when it frees.
+  and the waiter is told when it frees. If another claim keeps the waiter out by then (a freeze
+  set over it), it waits for that one: `claim_blocked` is appended for it.
 - **[LOCK-6]** An agent's edit of a resource is refused (hook `PreToolUse`, section 9.3) while a
   live exclusive claim of another family binds it, held by an operator identity or by an agent
   that is known and not ended (LOCK-11 makes these every holder in the table). A server
@@ -269,6 +279,13 @@ A **claim** (lock) is `{id, agent, resource, mode, reason, created, expires, lea
   step that ends an agent MUST release its claims (`claim_released`, reason `session ended`).
   A server MAY ignore holders that are not live in LOCK-1 as well; State need not, since its
   table holds none.
+- **[LOCK-12]** With `others`, a caller that is not an operator identity and gives no `by` (so it
+  speaks as an agent, whatever key or token the call carries) MUST NOT release a claim that an
+  operator identity holds. On a cloud server it MUST NOT release a claim of an agent that works on
+  another machine than the call comes from either (ID-7: the machine of `cwd`, which an edge gives in
+  every `claim.release` it forwards, else of the caller; a caller on no machine releases only its own
+  family's). If the call names such a claim it is refused and releases nothing, and the refusal says
+  who can lift it.
 
 ### 4.4 Leases and expiry
 
@@ -278,8 +295,9 @@ A **claim** (lock) is `{id, agent, resource, mode, reason, created, expires, lea
   fixed expiry (default 4 h).
 - **[LOCK-8]** A lease MAY be renewed by its family's activity (State renews on hooks and tool calls), by
   appending `claim_renewed {id, agent, expires}`. A renewal MUST only happen while the lease
-  still lives (`expires` after now), past half its time, and while nobody waits for it (a waiter
-  within the last 10 minutes); a lease that ran out MUST NOT be renewed. (`locktable::renews`,
+  still lives (`expires` after now), past half its time, and while nobody waits for it (nobody among
+  its `waiters` of another family is live: a waiter was told that it hears when the lock is free, and
+  need not ask again); a lease that ran out MUST NOT be renewed. (`locktable::renews`,
   proved in Rattle.)
 - **[LOCK-9]** A claim whose `expires` has passed keeps nobody out (LOCK-1). The server MUST
   remove it from the table by appending `claim_released` with `by: "system"` within a bounded
@@ -340,10 +358,12 @@ starting with `-`.
 - **[HTTP-6]** `GET <base>/v1/health` answers 200 with `{"ok": true, "protocol": "0.1",
   "version": <seq>, "skipped_events": <n>}` in both profiles, where `version` is the workspace's
   durable version (LOG-10) and `skipped_events` counts events the server could not decode at
-  start (LOG-3). It MAY add `failed_steps`: steps it could not record since it started (LOG-4).
+  start (LOG-3). It MAY add `failed_steps`: steps it could not record since it started (LOG-4), and
+  `problems`: what is lost or damaged and what to do about it, as sentences for a person.
   *(local)* It needs no credential and adds `workspaces` (how many it serves).
   *(local)* It MAY also say which daemon this is, for tools on the same machine: `build` (a string
-  that differs between builds), `pid`, `data` (an opaque name of its data folder), `started_by`.
+  that differs between builds), `pid`, `data` (an opaque name of its data folder), `started_by`, `connections` (an opaque name of
+  the workspaces and tokens that were saved when it started).
   *(cloud)* It needs a token of the workspace (401 without one, as for RPC). The cloud's
   server-wide `GET /healthz` (`{"ok": true, "protocol", "workspaces_open", "skipped_events",
   "storage"}`) stays for the server's operators and is *deprecated* as the protocol's health: a
@@ -381,7 +401,8 @@ the dashboard and an operator's MCP server present it; agents do not have it.
   `agent.control`, `agent.wake`, `lock.freeze`, `attention.snooze`, `decision.status`,
   `token.create`, `token.list` and `token.revoke`.
 - **[AUTH-L3]** Without the key, the server MUST refuse with 403 a call whose `params.kind`,
-  `params.agent`, `params.by` or `params.from` is a reserved or operator identity (ID-5, ID-6).
+  `params.agent`, `params.by` or `params.from` is a reserved or operator identity (ID-5, ID-6), and
+  MUST NOT take a call that names nobody for an operator's (section 3.1).
 - **[AUTH-L4]** Without the key, the server MUST remove `force` and `by` from `params`, and `from`
   from a `note.send`, before the method sees them.
 - **[AUTH-L5]** A request from a browser (it carries `Sec-Fetch-Site` or `Origin`) without the key MUST get
@@ -401,8 +422,13 @@ the dashboard and an operator's MCP server present it; agents do not have it.
   (`/v1/hook/<kind>`), 403 for a call's `params.kind` (except where `kind` is the note's or the
   problem's own).
 
+- **[AUTH-L10]** *(edge)* Without the key, a call that the cloud decides (the edge forwards it with
+  the machine's token) MUST be refused with 403 when its `params.agent` lives elsewhere than on
+  this machine (ID-7).
+
 In the local profile an agent names itself (`agent`, or `kind` and `cwd`): every process of the
-machine's user is trusted to say which session it is. Only the operator's powers are guarded.
+machine's user is trusted to say which session of this machine it is. Only the operator's powers are
+guarded.
 
 ### 6.2 Cloud profile: tokens and roles
 
@@ -419,7 +445,7 @@ accepted in query strings. Each token belongs to one workspace and has a **name*
   `token.list`, `token.revoke`, `hook` and `mcp.closed`.
 - **[AUTH-C3]** An agent token MUST be refused (403) when the call's `kind` or the agent it speaks
   as is reserved (ID-6).
-- **[AUTH-C4]** An agent token speaks as `params.agent` if given, else as
+- **[AUTH-C4]** An agent token speaks as `params.agent` if given (an empty one is not), else as
   `<slug(kind)>-<slug(token name)>` (slug: lowercase, ASCII letters and digits kept, anything
   else `-`, at most 32 characters). It may speak for an agent that lives on an edge only if the
   edge is this token (by name); for any other agent, only if no token spoke for it before or this
@@ -437,7 +463,10 @@ accepted in query strings. Each token belongs to one workspace and has a **name*
   M-NOTE-2), and set `params.agent` to the agent it speaks as. Other methods' `from` (such as
   `edge.add`'s source resource) stays.
 - **[AUTH-C6]** An operator token's call acts as `human via <token name>` unless it names an agent
-  or a non-human kind. An operator (not an admin) MAY pause or wake only agents whose owner is the
+  or a non-human kind. A person that `agent`, `kind` or a note's `from` names (ID-6, but not the
+  supervisor), and any `by` but `supervisor…`, is replaced by it: nobody signs as another token's
+  person. (`agent.wake` refuses a `by` that is no operator id, M-WAKE-1; and a `kind` that is the
+  note's or the problem's own stays.) An operator (not an admin) MAY pause or wake only agents whose owner is the
   token's owner (or agents with no owner when the token has none); the pause then acts on exactly
   the agents that were checked.
 - **[AUTH-C7]** Only an admin token may call `token.list` and `token.revoke`, and only an admin may
@@ -521,6 +550,11 @@ endpoint `POST /w/<ws>/mcp` (stateless JSON-RPC 2.0 over HTTP, one message per r
   error `-32001`.
 - **[MCP-5]** Remote MCP identifies the agent as the session `remote:<token name>` of kind
   `X-State-Kind` (default `agent`); an operator token's session acts as `human via <token>`.
+- **[MCP-10]** An agent that lives on no machine (remote MCP, or hooks sent straight to a cloud server)
+  works in the repository of the files it names in `intent.set` or `claim.acquire`, if the workspace
+  knows that repository and no other one that the name could mean: the server appends an `agent_seen` with that `repo`, and again when the agent
+  names files of another one. It counts there as any other agent does (`alone`, decisions without a
+  scope, broadcast notes).
 - **[MCP-6]** A tool MUST NOT route an agent to an operator-only method. `state_resolve` with a
   decision id from an agent answers, without calling any method, a tool error saying that the
   human changes decisions and that `state_tell` reaches them.
@@ -577,7 +611,8 @@ process in the header `X-State-Process` (RPC-6).
   empty or starts with `/`, speaks for no agent: it binds no agent to the token (AUTH-C4) and gets
   the default answer whatever token sends it.
 - **[HOOK-2]** The hook command MUST never block or fail the agent: if the server cannot be
-  reached, it prints the default answer.
+  reached, or refuses the hook itself (an answer that is not 2xx), it prints the default answer. A server
+  SHOULD take payloads of 16 MB: they hold a file's old text and its new one.
 
 ### 9.2 Native payload
 
@@ -620,8 +655,12 @@ agent news, or, for `PreToolUse`,
 - **[HOOK-7]** `PreToolUse` MUST be refused for a write to a resource that a claim of another
   family binds (LOCK-6), and the server appends `claim_blocked` for the claim it waits for. The
   writes of a shell command are the files it visibly writes (a redirection, `tee`, `sed -i`, `mv`,
-  `cp`, `rm`…), named from the folder it has gone to (`cd db && rm x`; a `cd` in brackets ends with them);
-  what stands in quotes is text, also a `>`.
+  `cp`, `rm`…), named from the folder it has gone to (`cd db && rm x`; a `cd` in brackets ends with them),
+  and the claimed files in a folder it removes or moves (`rm -r db`); what stands in quotes, in a comment
+  or in a here-document is text, also a `>`. A file is named by the repository it lies in, also when the
+  session began in another worktree of it, or in no repository. A server that keeps several
+  workspaces on one machine MUST ask the one that keeps the repository, and MUST NOT tell the session's workspace of it. A server MUST NOT refuse the removal of a whole
+  worktree for what is claimed in the project.
 - **[HOOK-8]** `PreToolUse` MUST be refused for a shell command or a file path that reaches for
   the operator key (the key file, the cookie, `state open`, starting an operator MCP server, or
   unmasking the variables that mark an agent's shell). What counts is the program a command runs:
@@ -670,6 +709,11 @@ when the export surface changed, `contract_changed`. This needs the server to se
 file system: a local server does; a cloud server does not, and gets these facts from edges
 (section 10). A server without access to agents' files MAY skip this part.
 
+- **[HOOK-20]** A hook may come to a cloud server from a folder that is on no edge. The server knows
+  nothing of the folder but its name, and MUST NOT take it for a repository of that name (`app` may be
+  a folder of one and the name of another). No claim is checked there, and the answer to
+  `SessionStart` MUST say so. Pauses bind as anywhere ([HOOK-6]).
+
 What a shell command or a script changed is found by scanning the worktree, and several sessions
 may work in one. `PreToolUse` and `PostToolUse` say when a session's command ran:
 
@@ -709,7 +753,7 @@ An edge connects to a cloud workspace with a token whose name is the edge's name
 what happens on its machine.
 
 - `POST /w/<ws>/v1/edge/push` with `{"batches": [{"seq", "actor", "idem"?, "late_ms"?, "bodies": [<body>…],
-  "index": […], "git": […]}]}` appends each batch as one step with the idempotency key
+  "knows"?, "index": […], "git": […]}]}` appends each batch as one step with the idempotency key
   `edge:<edge>:<seq>` and answers `{"need_index": [<worktree>…], "refused": <n>, "seen": [<agent>…]}`.
 - `manifest` and `files` keep the cloud's index of the edge's worktrees in step (content hashes,
   then the analysis of missing files).
@@ -723,7 +767,12 @@ what happens on its machine.
   about worktrees under `<edge>:/`; git facts, index entries, `manifest` and `files` MUST be about
   worktrees under `<edge>:/`. A path under `<edge>:/` is on the edge's machine (ID-7), and one
   under `<edge>:` but not `<edge>:/` is not. A `claim_renewed` MUST be for a claim of the agent's
-  own family.
+  own family. A git fact's `cwd` MUST be under `<edge>:/` like the worktree it gives.
+- **[EDGE-8]** An `agent_seen` MUST have an `agent` of 1 to 64 ASCII letters, digits, `-` and `_` and a
+  `kind` as in AUTH-C9, and an `agent_state` a status of section 3.5; else it is refused. A `name`
+  that is reserved (ID-6), or is not made of parts joined by ` · ` that are each one word or stand in
+  double quotes (HOOK-10), MUST NOT be shown: the server puts one made of the kind and the folder in
+  its place. Whose words a note is follows from the step's actor, not from `from`.
 - **[EDGE-3]** A batch's `actor` is kept only if it is `git` or an agent the edge speaks for; else
   the step's actor is `<edge> (edge)`.
 - **[EDGE-4]** A push whose `batches` is a list MUST NOT be refused as a whole: a body the server
@@ -734,6 +783,13 @@ what happens on its machine.
   bodies count in `refused`.
 - **[EDGE-7]** A batch may carry `late_ms`, how long it waited at the edge. If that is more than 5
   seconds, the step's `ts` is that much before the server's time, but not before the last event's.
+- **[EDGE-10]** A server restored from a backup goes on with a shorter log and gives the same `seq`, and
+  the ids made of them, to other events. A batch may carry `knows: {"seq", "ts"}`, the last event of the
+  server's log the edge had when it made the batch. If the log ends before that `seq`, or has an event
+  of another `ts` there, the server MUST answer 409 (`conflict`) and append nothing of the push. The
+  edge then takes a snapshot, introduces those of its sessions that are not in it, and sends the
+  batches again without the bodies that name an id (`acked`, `claim_renewed`, `claim_blocked`,
+  `conflict_checked`).
 - **[EDGE-5]** `POST /w/<ws>/v1/edge/continue` with `{"token": <the machine's token before>}`, sent
   with its new token, gives a machine that joined again its name back and answers `{"name"}`: the
   new token takes the old one's name, and the old one stops working. The server MUST refuse it (400)
@@ -742,6 +798,13 @@ what happens on its machine.
 - **[EDGE-6]** A `worktree_state` with `wt.gone` says that a worktree was removed: the server MUST
   drop its row and its entries of the index, and MUST NOT ask for its index in `need_index`. A worktree
   reported later under the same path is a new one.
+- **[EDGE-9]** A project's identifier changes when its repository gets its first commit or a remote. A
+  `worktree_state` with `wt.was` says so: the project known as `wt.was` is `wt.repo` from then on. The
+  server MUST carry over what it holds under the old identifier (agents' and worktrees' `repo`, and every
+  resource `file:<was>/…`: claims, tasks, decisions, memories, touches), so that a lock taken before binds
+  after, and it keeps what it already had under the new one: of two claims that exclude each other the older
+  one there stays. `was` naming a project nobody works in changes nothing, and the server MUST pass over one in which
+  nobody of that machine works. The row in the state has no `was`.
 
 ## 11. Guarantees
 
@@ -835,8 +898,14 @@ copy or in one without that export: its code may use it. A change that was stash
   that the edited file uses already is told as `info`: its later versions are news then.
 - **[G-ROUTE-4]** A change **asks nothing** when code that worked with the old API works with the
   new one as it is: exports, routes and members were only added, a type gained only optional
-  fields, a function takes all it took (its new parameters are optional or have a default), or, in Rust,
-  a type is written with or without the path of its module (`serde_json::Value`, `Value`). A
+  fields, a function takes all it took (its new parameters are optional or have a default, one that was
+  there is of a wider type) and gives all it gave, or, in Rust,
+  a type is written with or without the path of its module (`serde_json::Value`, `Value`). So does one
+  that leaves what it takes away where its users find it: another file of a Go package declares it,
+  another file serves the route at the same path, or another file has the place of the old one
+  (`user/index.ts` for `user.ts`); when the old one goes first, news of it that still waits is withdrawn
+  and the problem it opened is resolved once the other is there. Another variant of an enum asks
+  something only of a file that names all the variants there were. A
   member that whoever builds or implements a type must now give (a field of a struct whose fields
   are all public, a field of a record without a default, a function of a trait or an abstract
   method without a body, an argument of a constructor) asks something, and so does everything
@@ -875,14 +944,17 @@ copy or in one without that export: its code may use it. A change that was stash
   imported name exported again, a name a Python module imported, `pub use`) depends directly
   on the file that defines the name, however many re-exporting files are in between. It MUST NOT
   be linked through them to a file that defines none of the names it takes. An import counts from
-  when the file it names is there, also when it was written first. A Go file depends directly on the
+  when the file it names is there, also when it was written first, and leads to the file it names in
+  that worktree now, also when that is another one than before or than on another branch. A Go file depends directly on the
   files of a package it imports, and of its own, that declare a name it takes or a type such a name
   leads to (a parameter, a result, a field), and on no other file of the package.
 - **[G-ROUTE-10]** Lines of the export surface about an HTTP route are news for the files of the
   same repository that call that route, the other lines for the files that import `res` (but for a type
   that a route speaks, G-ROUTE-13): a change MUST link only the
   dependents its removed and added lines are about. A file that calls a route the change removed
-  is linked although nobody serves the route any more. The route of a router that another file mounts
+  is linked although nobody serves the route any more. When other methods of the path are served still, a
+  change of one is news only for the files that call the path with that method, or with one that their
+  code does not say. The route of a router that another file mounts
   is called by its whole path: a caller of `/api/users/list` depends on the file that serves
   `/list` and, for that line, on the one that mounts it at `/api/users`
   (`route MOUNT /api/users/** = <name> from <file>`), and on no other router. Another router in its
@@ -932,7 +1004,8 @@ copy or in one without that export: its code may use it. A change that was stash
   (Tested in `src/replay_test.rs`: five ways of rebuilding, a log recorded by an earlier build,
   and a check of `apply`'s source; not proved.)
 - **[G-REPLAY-2]** An event the server cannot decode on start MUST be counted and reported
-  (`skipped_events` in the health check), never silently dropped.
+  (`skipped_events` in the health check), never silently dropped, and at every later start too, for
+  as long as the state lacks it.
 
 ## 12. Security considerations
 

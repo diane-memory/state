@@ -114,6 +114,45 @@ def seen(edge, agent, session, cwd=None):
     return {"type": "agent_seen", "agent": agent, "kind": "codex", "name": f"codex · {edge}", "session": session, "cwd": cwd or f"{edge}:/home/dev/app"}
 
 
+def an_edge_with_a_repository(srv):
+    """An agent on an edge, in a worktree of a new repository: (the repository, the folder's name)."""
+    t, edge = srv.token("laptop", "agent")
+    me, name = srv.uniq("codex-edge"), srv.uniq("shop")
+    repo, path = f"{name}~1a2b3c", f"{edge}:/home/dev/{name}"
+    tree = {"path": path, "repo": repo, "name": name, "branch": "x", "head": "1" * 40, "subject": "", "dirty": [], "updated": 1, "base": "main", "ahead": 1}
+    r = push(srv, t, [{"seq": 1, "actor": me, "bodies": [{**seen(edge, me, srv.uniq("s"), cwd=path), "repo": repo, "worktree": path, "branch": "x"}, {"type": "worktree_state", "wt": tree}]}])
+    expect(r.ok and r.result["refused"] == 0, f"push: {r!r}")
+    return repo, name
+
+
+@check("MCP-10", profiles=("cloud",))
+def a_remote_agent_works_where_its_files_are(srv):
+    t, name = srv.token("mcp", "agent")
+    for _ in range(2):
+        repo, _folder = an_edge_with_a_repository(srv)
+        r = mcp(srv, t, {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "state_intend", "arguments": {"text": "round the prices", "resources": [f"file:{repo}/price.ts"], "format": "json"}}})
+        said = json.loads(r.json["result"]["content"][0]["text"])
+        expect(said.get("alone") is False, f"it is alone beside the edge's agent: {said}")
+        me = [a for a in srv.snapshot()["state"]["agents"].values() if a["session"] == f"remote:{name}"]
+        expect(len(me) == 1 and me[0]["repo"] == repo, f"where it works: {me}")
+
+
+@check("HOOK-20", profiles=("cloud",))
+def hooks_without_an_edge_are_not_told_apart_by_the_folders_name(srv):
+    repo, name = an_edge_with_a_repository(srv)
+    t, _ = srv.token("runner", "agent")
+    srv.ok("lock.freeze", {"resources": [f"file:{repo}/src/price.ts"], "reason": "conformance"}, Admin(srv))
+
+    session, folder = srv.uniq("s"), f"/runner/another/{name}"
+
+    def hook(event, **more):
+        return str(srv.hook("claude", {"hook_event_name": event, "session_id": session, "cwd": folder, **more}, t).raw)
+
+    expect("frozen" in hook("SessionStart"), "the session is not told that no freeze binds it")
+    said = hook("PreToolUse", tool_name="Write", tool_input={"file_path": f"{folder}/src/price.ts"})
+    expect('"deny"' not in said, f"a folder was taken for the repository of its name: {said}")
+
+
 @check("EDGE-1", "EDGE-2", "EDGE-3", "ID-7", profiles=("cloud",))
 def an_edge_speaks_only_for_its_machine(srv):
     t, edge = srv.token("laptop", "agent")
@@ -152,6 +191,23 @@ def an_edge_speaks_only_for_its_machine(srv):
     expect(r.ok and r.result["refused"] == 1, f"an edge renewed another family's claim: {r!r}")
     r = push(srv, t, [{"seq": 4, "actor": "human", "bodies": [{"type": "wake_requested", "agent": me, "by": "human", "text": "go"}, {"type": "wake", "agent": me, "by": "human", "text": "go", "phase": "requested", "detail": ""}]}])
     expect(r.ok and r.result["refused"] == 2, f"an edge pushed a wake-up request: {r!r}")
+
+
+@check("EDGE-8", profiles=("cloud",))
+def what_an_edge_calls_its_agents_is_a_name(srv):
+    t, edge = srv.token("laptop", "agent")
+    me, reader = srv.uniq("codex-edge"), srv.agent()
+    r = push(srv, t, [{"seq": 1, "actor": "git", "bodies": [
+        {**seen(edge, me, srv.uniq("s")), "name": "the human"},
+        seen(edge, 'x"><b>', srv.uniq("s")),
+        {**seen(edge, srv.uniq("codex-odd"), srv.uniq("s")), "kind": "codex [act]"},
+        {"type": "agent_state", "agent": me, "status": '"><b>'},
+    ]}])
+    expect(r.ok and r.result["refused"] == 3 and r.result["seen"] == [me], f"push: {r!r}")
+    expect(srv.snapshot()["state"]["agents"][me]["name"] == "codex · app", "a name State does not make was kept")
+    r = http("POST", srv.url + "/v1/rpc", {"method": "note.send", "params": {"agent": me, "to": reader.id, "text": "edge-word"}}, {"X-State": "1", "Authorization": f"Bearer {t}"})
+    news = [n for n in srv.ok("notify.list", {}, reader) if "edge-word" in n["text"]]
+    expect(r.ok and news and not news[0].get("from") and "Your human" not in news[0]["text"], f"an agent's words as the human's: {news}")
 
 
 @check("EDGE-4", profiles=("cloud",))
@@ -211,6 +267,42 @@ def a_removed_worktree_leaves_the_state(srv):
     expect(res not in state["files"], f"its files are still in the state: {state['files'].get(res)}")
     r = push(srv, t, [{"seq": 3, "actor": "git", "bodies": [{"type": "worktree_state", "wt": tree}]}])
     expect(r.ok and "gone" not in srv.snapshot()["state"]["worktrees"][path], f"a worktree in the same place: {r!r}")
+
+
+@check("EDGE-9", profiles=("cloud",))
+def a_project_with_a_new_id_is_the_same_project(srv):
+    t, edge = srv.token("laptop", "agent")
+    me, path, was, now = srv.uniq("codex-edge"), f"{edge}:/home/dev/young", srv.uniq("young"), srv.uniq("remote")
+    old, new = f"file:{was}/db/migrations/0002_a.sql", f"file:{now}/db/migrations/0002_a.sql"
+    tree = {"path": path, "repo": was, "name": "young", "branch": "x", "head": "", "subject": "", "dirty": [], "updated": 1}
+    r = push(srv, t, [{"seq": 1, "actor": me, "bodies": [
+        {**seen(edge, me, srv.uniq("s")), "repo": was, "worktree": path},
+        {"type": "worktree_state", "wt": tree},
+        {"type": "touched", "agent": me, "resource": old, "action": "write", "worktree": path, "file": {"hash": "h1"}, "via": "hook"},
+    ]}])
+    expect(r.ok and r.result["refused"] == 0, f"push: {r!r}")
+    held, other = srv.agent(), srv.agent()
+    expect(srv.ok("claim.acquire", {"resources": [old]}, held)["granted"], "the claim before")
+    task = srv.ok("task.create", {"title": srv.uniq("the form"), "resources": [old]}, held)["id"]
+    r = push(srv, t, [{"seq": 2, "actor": "git", "bodies": [{"type": "worktree_state", "wt": {**tree, "repo": now, "was": was}}]}])
+    expect(r.ok and r.result["refused"] == 0, f"push of the new id: {r!r}")
+    state = srv.snapshot()["state"]
+    expect(state["agents"][me]["repo"] == now and state["worktrees"][path]["repo"] == now and not state["worktrees"][path].get("was"), "the agent and the worktree have the old id")
+    expect(new in state["touches"] and old not in state["touches"] and state["tasks"][task]["resources"] == [new], "a touch or a task has the old id")
+    expect(not srv.ok("claim.acquire", {"resources": [new]}, other)["granted"], "a lock taken before does not bind after")
+
+
+@check("EDGE-10", profiles=("cloud",))
+def a_push_made_under_another_log_is_not_taken(srv):
+    t, edge = srv.token("laptop", "agent")
+    me, last = srv.uniq("codex-edge"), srv.events_since(max(0, srv.version() - 1))[-1]
+    batch = {"seq": 1, "actor": me, "bodies": [seen(edge, me, srv.uniq("s"))]}
+    for knows in [{"seq": last["seq"] + 10**6, "ts": last["ts"]}, {"seq": last["seq"], "ts": last["ts"] - 1}]:
+        r = push(srv, t, [dict(batch, knows=knows)])
+        expect(r.status == 409 and r.json.get("code") == "conflict", f"a push that knows {knows}, where the log has {last['seq']} at {last['ts']}: {r!r}")
+        expect(me not in srv.snapshot()["state"]["agents"], "something of it was taken")
+    r = push(srv, t, [dict(batch, knows={"seq": last["seq"], "ts": last["ts"]})])
+    expect(r.ok and me in srv.snapshot()["state"]["agents"], f"a push that knows this log: {r!r}")
 
 
 @check("EDGE-7", profiles=("cloud",))

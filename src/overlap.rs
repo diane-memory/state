@@ -97,9 +97,10 @@ pub fn agent_branch(s: &State, a: &str) -> Option<String> {
     a.worktree.as_ref().and_then(|w| s.worktrees.get(w)).map(|w| w.branch.clone()).or_else(|| a.branch.clone()).filter(|b| !b.is_empty())
 }
 
-/// Whether `to` and every one of `others` work on copies of the same branch.
+/// Whether `to` and every one of `others` work on copies of the same branch. (Two that are on none have
+/// nothing in common by that.)
 pub fn same_branch<S: AsRef<str>>(s: &State, to: &str, others: &[S]) -> bool {
-    let mine = agent_branch(s, to);
+    let mine = agent_branch(s, to).filter(|b| !on_no_branch(b));
     mine.is_some() && others.iter().all(|o| agent_branch(s, o.as_ref()) == mine)
 }
 
@@ -108,8 +109,9 @@ fn purpose(s: &State, agent: &str) -> String {
     if let Some(t) = s.tasks.values().find(|t| t.status == "claimed" && t.assignee.as_deref() == Some(agent)) {
         return format!(" (on {} {})", t.id, quote_to(&t.title, 80));
     }
-    let said = s.agents.get(agent).and_then(|a| a.intention.as_ref()).filter(|i| i.source == "declared" && !i.text.is_empty());
-    said.map(|i| format!(" (doing {})", quote_to(&i.text, 80))).unwrap_or_default()
+    // (not once its human asked for something else)
+    let said = s.agents.get(agent).and_then(|a| a.intention.as_ref()).and_then(|i| i.said().filter(|(t, _)| *t == i.text));
+    said.map(|(t, _)| format!(" (doing {})", quote_to(t, 80))).unwrap_or_default()
 }
 
 /// What to tell `to` about `others` who also changed a file, and how much it matters. In one folder

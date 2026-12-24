@@ -76,9 +76,11 @@ install -m 755 target/release/state target/release/state-hook ~/.local/bin/
 
 ## Upgrade
 
-Run the install script again (or build again), then `state up` once: it restarts the daemon with the new build. Agents that were open keep the old
+Run the install script again (or build again), then `state up` once: it replaces the daemon that runs, of any earlier
+version and wherever that was installed, and goes on with its tasks, decisions and notes. Only a daemon that you started
+yourself with `state serve` is yours to stop first: `state up` says so, with its pid. Agents that were open keep the old
 version's MCP server: restart them too. Where machines share a workspace, its server and the machines can be upgraded
-one by one, in any order.
+one by one, the server first.
 
 From 0.3.0 two things change that you may notice:
 
@@ -109,7 +111,7 @@ rm ~/.local/bin/state ~/.local/bin/state-hook
 rm -rf ~/.state
 ```
 
-`~/.state` holds the event log, snapshots and wake logs. If you set `STATE_DIR`, remove that folder instead.
+`~/.state` holds the event log, snapshots and wake logs. If you set `STATE_DIR`, remove that folder too.
 
 `state down --unwire` removes the login service and State's entries in `~/.claude/settings.json`, `~/.codex/hooks.json`, `~/.cursor/hooks.json`, `~/.cursor/mcp.json`, `~/.gemini/config/hooks.json` and `~/.gemini/config/mcp_config.json`, and the MCP servers `state` and `state-operator` of Claude Code and Codex. It prints what it removed and what is left to you. The `.before-state` copies beside those files, from before State first changed them, stay: delete them when you like.
 

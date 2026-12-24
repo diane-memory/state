@@ -54,7 +54,8 @@ impl Config {
     /// in it are never written over by an empty config.
     pub fn load_checked() -> Result<Config, String> {
         match std::fs::read_to_string(config_path()) {
-            Err(_) => Ok(Config::default()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
+            Err(e) => Err(format!("{} cannot be read ({e})", config_path().display())),
             Ok(s) if s.trim().is_empty() => Ok(Config::default()),
             Ok(s) => {
                 let v: Value = serde_json::from_str(&s).map_err(|e| format!("{} is not valid JSON ({e}); fix or remove it", config_path().display()))?;
@@ -99,19 +100,23 @@ impl Config {
         std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
     }
 
+    /// Names what is shared with whom, without showing it: a daemon says what was saved when it started.
+    pub fn mark(&self) -> String {
+        key(&serde_json::to_string(&(&self.workspaces, &self.projects, &self.default)).unwrap_or_default())
+    }
+
     /// Where a project's agents coordinate: a workspace URL, or None for this machine.
     pub fn workspace_for(&self, project: Option<&str>) -> Option<&str> {
         let url = project.and_then(|p| self.projects.get(p)).or(self.default.as_ref())?;
         self.workspaces.contains_key(url).then_some(url.as_str())
     }
 
-    /// The id a repository is listed under here: its own, or the one it had before State saw through
-    /// host aliases and the like (`project::former_id`).
+    /// The id a repository is listed under here: its own, or one it had before (`project::former_id`).
     pub fn project(&self, i: &crate::git::GitInfo) -> String {
         if self.projects.is_empty() || self.projects.contains_key(&i.repo) {
             return i.repo.clone();
         }
-        crate::project::former_id(i).filter(|f| self.projects.contains_key(f)).unwrap_or_else(|| i.repo.clone())
+        crate::project::former_id(i, |f| self.projects.contains_key(f)).unwrap_or_else(|| i.repo.clone())
     }
 
     /// Share the repository at `cwd` with a workspace (`all`: every repository); `None` for the
@@ -157,7 +162,11 @@ pub struct Space {
 pub struct Hub {
     pub local: Arc<Engine>,
     pub spaces: Vec<Space>,
+    /// the workspaces this daemon could not open, and why: their repositories stay on this machine
+    pub closed: Vec<(String, String)>,
     pub cfg: Config,
+    /// config.json when this daemon started (`Config::mark`): `cfg` may come from its environment instead
+    pub saved: String,
     /// session → the engine its first hook went to: a session never changes workspace midway
     pub sessions: Mutex<HashMap<String, Arc<Engine>>>,
     /// the human's key to this daemon (`localauth`)
@@ -174,12 +183,33 @@ impl Hub {
         if self.spaces.is_empty() {
             return self.local.clone();
         }
-        let project = if cwd.is_empty() { None } else { self.local.git_info(cwd).map(|i| self.cfg.project(&i)) };
+        self.for_repository(if cwd.is_empty() { None } else { self.local.git_info(cwd) }.as_ref())
+    }
+
+    fn for_repository(&self, i: Option<&crate::git::GitInfo>) -> Arc<Engine> {
+        let project = i.map(|i| self.cfg.project(i));
         self.cfg.workspace_for(project.as_deref()).and_then(|u| self.space(u)).map(|s| s.engine.clone()).unwrap_or_else(|| self.local.clone())
+    }
+
+    /// What is lost or damaged on this machine, here and in its copies of workspaces.
+    pub fn problems(&self) -> Vec<String> {
+        let teams = self.spaces.iter().flat_map(|s| s.engine.problems().into_iter().map(|p| format!("workspace {}: {p}", team(&s.url))));
+        let closed = self.closed.iter().map(|(url, why)| format!("workspace {} is not open here, so its repositories stay on this machine and the team does not see the work in them: {why}. When that is put right, start State again: state up", team(url)));
+        self.local.problems().into_iter().chain(teams).chain(closed).collect()
     }
 
     fn engines(&self) -> impl Iterator<Item = &Arc<Engine>> {
         std::iter::once(&self.local).chain(self.spaces.iter().map(|s| &s.engine))
+    }
+
+    /// Tell each engine which repositories the others keep: it shows none of them to its workspace, and
+    /// asks the other for the locks on them.
+    pub fn introduce(self: &Arc<Self>) {
+        for e in self.engines().filter(|_| !self.spaces.is_empty()) {
+            let (hub, me) = (Arc::downgrade(self), Arc::downgrade(e));
+            let keeper = move |i: &crate::git::GitInfo| hub.upgrade().map(|h| h.for_repository(Some(i))).filter(|k| !std::ptr::eq(Arc::as_ptr(k), me.as_ptr()));
+            let _ = e.keeper.set(Box::new(keeper));
+        }
     }
 
     /// The engine for a hook: where its session started, so an agent whose folder moves to
@@ -252,11 +282,15 @@ impl Hub {
         let mut out = vec![json!({"key": "local", "name": "This machine", "url": null, "version": self.local.version(), "default": default.is_none() || self.space(default.as_deref().unwrap_or("")).is_none()})];
         for s in &self.spaces {
             let projects: Vec<&String> = self.cfg.projects.iter().filter(|(_, u)| **u == s.url).map(|(p, _)| p).collect();
-            let name = s.url.rsplit("/w/").next().unwrap_or(&s.url).to_string();
-            out.push(json!({"key": s.key, "name": name, "url": s.url, "machine": s.machine, "version": s.engine.version(), "projects": projects, "default": default.as_deref() == Some(s.url.as_str()), "queued": s.follower.queued(), "cut_off": s.follower.cut_off()}));
+            out.push(json!({"key": s.key, "name": team(&s.url), "url": s.url, "machine": s.machine, "version": s.engine.version(), "projects": projects, "default": default.as_deref() == Some(s.url.as_str()), "queued": s.follower.queued(), "cut_off": s.follower.cut_off()}));
         }
         Value::Array(out)
     }
+}
+
+/// A workspace's name, the end of its URL.
+fn team(url: &str) -> &str {
+    url.rsplit("/w/").next().unwrap_or(url)
 }
 
 /// The working folders a hook payload names, whatever the agent's format; the first is the one it
@@ -315,12 +349,12 @@ mod tests {
             crate::git::resolve(at.to_str().unwrap()).unwrap()
         };
         let plain = clone("a", "origin", "https://github.com/acme/shop");
-        assert_eq!((plain.origin.as_str(), crate::project::former_id(&plain)), ("github.com/acme/shop", Some(plain.repo.clone())));
+        assert_eq!((plain.origin.as_str(), crate::project::former_id(&plain, |_| true)), ("github.com/acme/shop", Some(plain.repo.clone())));
         for (i, (remote, url)) in [("origin", "gh:acme/shop.git"), ("origin", "ssh://git@ssh.github.com:443/acme/shop.git"), ("origin", "https://www.github.com/acme/shop"), ("github", "git@github.com:acme/shop.git")].into_iter().enumerate() {
             assert_eq!(clone(&format!("b{i}"), remote, url).repo, plain.repo, "{remote} {url}");
         }
         let short = crate::git::resolve(d.join("b0").to_str().unwrap()).unwrap();
-        let was = crate::project::former_id(&short).unwrap();
+        let was = crate::project::former_id(&short, |_| true).unwrap();
         assert_ne!(was, short.repo);
         let mut c = Config::default();
         c.workspaces.insert("https://s/w/team".into(), Conn { token: "t".into(), name: "mbp".into() });
@@ -328,5 +362,64 @@ mod tests {
         assert_eq!(c.workspace_for(Some(&c.project(&short))), Some("https://s/w/team"));
         c.share(Some("https://s/w/team"), d.join("b0").to_str().unwrap(), false);
         assert_eq!(c.projects.keys().collect::<Vec<_>>(), vec![&short.repo], "listed once, under its name now");
+    }
+
+    /// Shared before it had a remote, or even a commit: it goes on in that workspace.
+    #[test]
+    fn a_shared_project_stays_shared_when_it_gets_a_remote() {
+        let at = crate::scratch::dir("hub-young");
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&at).args(["-c", "user.email=t@t", "-c", "user.name=t"]).args(args).status().unwrap().success());
+        git(&["init", "-q"]);
+        let mut c = Config::default();
+        c.workspaces.insert("https://s/w/team".into(), Conn { token: "t".into(), name: "mbp".into() });
+        c.share(Some("https://s/w/team"), at.to_str().unwrap(), false).unwrap();
+        for step in [&["commit", "-qm", "first", "--allow-empty"][..], &["remote", "add", "origin", "https://github.com/acme/shop"]] {
+            git(step);
+            let i = crate::git::resolve(at.to_str().unwrap()).unwrap();
+            assert!(!c.projects.contains_key(&i.repo));
+            assert_eq!(c.workspace_for(Some(&c.project(&i))), Some("https://s/w/team"), "{step:?}");
+        }
+    }
+
+    /// "A frozen file cannot be edited by any agent" (docs/agents.md), also by one whose session belongs to another
+    /// workspace of this machine, or to none: it started above the repositories, or in a private one.
+    #[test]
+    fn a_freeze_binds_the_sessions_of_the_other_workspaces_here() {
+        let d = std::fs::canonicalize(crate::scratch::dir("hub-freeze")).unwrap();
+        let git = |at: &std::path::Path, args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(at).args(["-c", "user.email=t@t", "-c", "user.name=t"]).args(args).status().unwrap().success());
+        for name in ["team", "own"] {
+            std::fs::create_dir_all(d.join(name).join("src")).unwrap();
+            std::fs::write(d.join(name).join("src/a.ts"), "export const a = 1;\n").unwrap();
+            [&["init", "-q", "-b", "main"][..], &["add", "."], &["commit", "-qm", "first"]].iter().for_each(|a| git(&d.join(name), a));
+        }
+        let at = |name: &str| d.join(name).to_str().unwrap().to_string();
+        let mut cfg = Config::default();
+        cfg.workspaces.insert("https://s/w/team".into(), Conn { token: "t".into(), name: "mbp".into() });
+        cfg.share(Some("https://s/w/team"), &at("team"), false).unwrap();
+        let (local, engine) = (Engine::open(&d.join("local")).unwrap(), Engine::open(&d.join("edge")).unwrap());
+        let space = Space { key: "k".into(), url: "https://s/w/team".into(), machine: "mbp".into(), engine: engine.clone(), follower: crate::edge::Follower::new("https://s/w/team", "t", "mbp") };
+        let hub = Arc::new(Hub { local: local.clone(), spaces: vec![space], closed: vec![], cfg, saved: Default::default(), sessions: Default::default(), operator_key: String::new() });
+        hub.introduce();
+        let hook = |session: &str, cwd: &str, event: &str, tool: &str, input: Value| {
+            let raw = json!({"session_id": session, "cwd": cwd, "hook_event_name": event, "tool_name": tool, "tool_input": input}).to_string();
+            crate::hooks::handle(&hub.for_hook(raw.as_bytes()), "claude", raw.as_bytes())
+        };
+        for (e, name) in [(&engine, "team"), (&local, "own")] {
+            crate::rpc::call(e, "lock.freeze", &json!({"by": "human", "cwd": at(name), "resources": ["src/a.ts"], "reason": "release"})).unwrap();
+        }
+        for (session, home) in [("above", d.to_str().unwrap().to_string()), ("team", at("team")), ("own", at("own"))] {
+            hook(session, &home, "SessionStart", "", Value::Null);
+            for name in ["team", "own"] {
+                let there = format!("{}/src", at(name));
+                for (tool, input) in [("Edit", json!({"file_path": format!("{there}/a.ts")})), ("Bash", json!({"command": format!("rm -r {there}")})), ("Bash", json!({"command": format!("cd {there} && echo x > a.ts")}))] {
+                    assert!(hook(session, &home, "PreToolUse", tool, input.clone()).contains("is frozen"), "{session} in {name}: {input}");
+                }
+                let free = json!({"command": format!("cat {there}/a.ts > {there}/b.ts")});
+                assert_eq!(hook(session, &home, "PreToolUse", "Bash", free.clone()), "", "{session} in {name}");
+                hook(session, &home, "PostToolUse", "Bash", free);
+            }
+        }
+        let knows = |e: &Engine, name: &str| e.read(|s| s.worktrees.values().any(|w| w.path == at(name)) || s.agents.values().any(|a| a.worktree == Some(at(name))) || s.touches.keys().any(|r| r.contains(&format!("{name}~"))));
+        assert!(knows(&engine, "team") && knows(&local, "own") && !knows(&engine, "own") && !knows(&local, "team"));
     }
 }

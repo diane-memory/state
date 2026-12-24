@@ -24,6 +24,16 @@
     },
     "events": {
      "type": "boolean"
+    },
+    "ts": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ]
     }
    }
   },
@@ -72,6 +82,9 @@
       },
       "now": {
        "type": "integer"
+      },
+      "other_log": {
+       "const": true
       }
      },
      "required": [

@@ -130,9 +130,10 @@ impl<'a> Listener<'a> {
         n.key.is_empty() || !self.was_told(n, |asks| Told::Subject { key: n.key.clone(), asks })
     }
 
-    /// Not to wait for the digest. (A task given to it, or a note on its task, is a message to it.)
+    /// Not to wait for the digest. (A task given to it, or a note on its task, is a message to it. And
+    /// what builds on the file it changes is about its own work, which may be done in half a minute.)
     fn is_urgent(&self, n: &Notification) -> bool {
-        (n.severity == "high" || n.kind == "task" && n.severity == "warn") && self.is_fresh(n)
+        (n.severity == "high" || n.kind == "task" && n.severity == "warn" || n.kind == crate::builton::KIND) && self.is_fresh(n)
     }
 
     fn works_on(&self, resource: &String) -> bool {
@@ -187,7 +188,8 @@ impl<'a> Listener<'a> {
             if !n.key.is_empty() {
                 told.push(Told::Subject { key: n.key.clone(), asks: asks(n) });
             }
-            if !self.due && n.severity != "high" {
+            // (that other code uses the file does not say that it is busy)
+            if !self.due && n.severity != "high" && n.kind != crate::builton::KIND {
                 told.extend(n.refs.iter().filter(|r| self.works_on(r)).map(|r| Told::File { resource: r.clone(), asks: asks(n) }));
             }
         }

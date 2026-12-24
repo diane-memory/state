@@ -25,6 +25,9 @@
     "all_matching": {
      "type": "boolean"
     },
+    "report": {
+     "type": "boolean"
+    },
     "from": {
      "type": "string"
     },

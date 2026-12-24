@@ -46,7 +46,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | File | Responsibility |
 |---|---|
 | `model.rs` | event schema (every event has a version `v`), entities, `State::apply` |
-| `store.rs` | the log: `state.db` (events, snapshots) or Postgres; recovery: snapshot + replay; an event that can no longer be read is skipped and counted, the count logged at start and shown in `/v1/health` (`skipped_events`) and on the dashboard |
+| `store.rs` | the log: `state.db` (events, snapshots) or Postgres; recovery: snapshot + replay; an event that can no longer be read is skipped, counted and tried again at each start; what is whole in a damaged `state.db` goes into a new one and the damaged file is kept beside it, the count logged at start and shown in `/v1/health` (`skipped_events`) and on the dashboard |
 | `engine.rs` | the single writer: `commit`, `commit_if` (check-and-append under one lock, which makes claims and task grabs atomic; a step that cannot be written or hits a bug is taken back whole and counted, `failed_steps` in `/v1/health`), `survey` (whatever looks at the whole workspace reads a second copy of the state, so no hook waits for a dashboard), snapshots written in the background, metrics |
 | `housekeeping.rs` | what time alone brings about: claims that ran out, idle and ended sessions, tasks given back, and once a day what sessions that ended over `STATE_KEEP_DAYS` ago left behind leaves the state, not the log |
 | `traces.rs` | `traces.db`, the raw tool calls: one thread writes it, and what it cannot keep up with is dropped |
@@ -78,6 +78,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | `remains.rs` | what a finished session left changed in a file, for whoever is about to change it |
 | `look.rs` | what an agent sees when it looks at one thing by itself: a file, an agent, a branch, or words |
 | `groundwork.rs` | a file that an agent builds on has a newer version, committed on a neighbour's branch |
+| `builton.rs` | the mirror of it: code on a branch nobody merged uses the file that an agent changes, for that agent; and which such branches wait when a session starts |
 | `landed.rs` | what others have committed or pushed, for an agent that waits for it (`state_sync` with `wait_s`) |
 | `broken.rs` | which commit does not build or pass its tests, from runs in folders with nothing uncommitted: who is told, who is on it, where it passed again |
 | `changes.rs` | the record of an API change: how an author's edits add up, and what of it is news to a copy |
@@ -116,11 +117,12 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | a git command that takes or throws away what is in a folder, or a failed test there | the agent is told which uncommitted files there others changed, and who |
 | a test or a build fails in a folder with nothing uncommitted | each agent whose folder has that commit is told once, at its next shell command: which command failed, at which commit, for whom, since when, with which error, and who said it is on it. Those who met the failure themselves also hear where it passed again. A command that also passed at that commit is a flaky test or one machine's trouble: nobody is told |
 | write to a resource under another agent's exclusive claim | PreToolUse refuses it (`STATE_LOCKS=warn`: warns); a write that got through anyway (a script, a lagging replica) opens a `claim_violation` conflict and notifies both |
-| an agent waits for a lock held by an agent that waits for one of its own | `deadlock` conflict, notify each |
+| an agent waits for a lock held by an agent that waits for one of its own | `deadlock` conflict, notify each; it closes when a lock is let go and nobody waits in a circle any more |
 | a lock is released, expires or is taken away | the owner is told if it was not its own doing; those waiting are told it is free |
 | write to a file that another agent in the **same worktree** read | notification "changed since you read it", once until it reads the file again (another branch's edit does not change the reader's copy; Claude Code notices by itself and is not told) |
 | file contract change | notify agents that edit/reserve/plan/read **dependent** resources (imports, calls to served routes, declared edges), and those that claim, plan or edit the file itself (an edit only from another copy) or read it in the same copy, never the author's own session or subagents, except those working in another worktree; the news is what the author changed, over all its edits (`changes.rs`), less what the recipient's copy already has, and is withdrawn when it is no longer true; urgent only when the change is in the recipient's own copy, otherwise a merge to prepare for. A change that only adds to the API, or changes nothing the dependent file names (`contracts.rs`), is told to nobody until a file comes to use it; `dependency` conflict if the recipient builds on it; notes anchored to the old contract → `stale` |
 | a commit, on a branch not merged, of a file that an agent read in its own copy, while it changes or plans a file that depends on it; also when it comes to read or change them later | one `[fyi]` per neighbour, with the files, the branch and the command that shows them, once for each file; not when the agent has that version, changed the file itself (`overlap`), or heard what its API changed |
+| an agent changes a file, says that it will, claims it, or reads it when what it was asked for names something of it, and code that somebody else's agent committed in the last day, on a branch not merged and not in its copy, uses that file | one line for the file, however many branches: whose code (finished or at work), on which branch, the names it uses, the command that shows it. `[check]` if a name it uses was removed or changed, only then for a removed or changed name; else `[fyi]`, for two files in two hours at most. It goes with the next step, whatever that is about. Not told: a file that used the same names before, one the agent changed too (`overlap`), one whose branch changed the file itself (`groundwork`), the work of its own family |
 | an agent changes a file or says that it will, and a session that ended within the last day has a change of it in another copy that is not merged; also when that session ends after the agent said so | one `[check]` per such session and file: whose change it is, where the copy is and the command that shows it |
 | agent started working on a file whose dependency **already** changed in another worktree | the same notification and conflict: event order does not matter |
 | agent fixed the dependent file after the notification was delivered | the `dependency` conflict closes automatically |
@@ -143,7 +145,8 @@ the changed file arrives in that copy. The rules are in `contracts.rs`:
   appear in a file that uses the type (for a struct or a record: that builds one; for a trait or
   an abstract class: that implements it); optional ones (`sso?: string`) are not required;
 - a function with other parameters must be called with as many arguments as it takes;
-- removed fields, removed exports, and vanished routes must no longer appear;
+- removed fields, removed exports, and vanished routes must no longer appear (what another file has in
+  its place, `Index::still_there`, did not vanish);
 - names are compared as whole words; a file that no longer depends on the changed one is fine.
 
 The verdict is written to the log as a `conflict_checked` event (`ok` / `missing` / `unknown` with
@@ -156,8 +159,8 @@ agent works on that machine.
 
 ## Human and supervisor
 
-- **Attention queue (`attention`)** is built from state on every request: open problems, unread
-  messages older than 3 minutes, quiet agents with locks, tasks, or uncommitted work, notes
+- **Attention queue (`attention`)** is built from state on every request: what agents wrote to
+  the human and is not answered or marked as handled, open problems, unread messages older than 3 minutes, quiet agents with locks, tasks, or uncommitted work, notes
   marked "needs check", blocked tasks, frequent tool errors. Each item contains
   `actions: [{label, method, params}]`. The dashboard renders buttons from them, and the
   supervisor calls them directly.

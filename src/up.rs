@@ -11,6 +11,7 @@ use crate::usage::fail;
 use crate::wiring::{self, merge_mcp, wire_hooks, Plan, Wired};
 use crate::{address, client, connect};
 use serde_json::{json, Value};
+use std::path::Path;
 
 struct Opts {
     url: Option<String>,
@@ -60,13 +61,17 @@ fn parse(args: &[String]) -> Opts {
     if let Some(u) = url.as_ref().filter(|u| !u.starts_with("http://") && !u.starts_with("https://")) {
         crate::usage::stop("up", &format!("not the address of a workspace server (https://…): {u}. Nothing was done"))
     }
+    if url.is_some() && has("--local") {
+        crate::usage::stop("up", "--local keeps this repository on this machine, and an address shares it: give one of the two. Nothing was done")
+    }
     Opts { url, local: has("--local"), service: !has("--no-service"), dry: has("--dry-run"), operator: !has("--no-operator"), all: has("--all") }
 }
 
-fn remember_address(a: Option<String>) {
-    let _ = match a {
-        Some(a) => std::fs::create_dir_all(crate::data_dir()).and_then(|_| std::fs::write(address::file(), a)),
-        None => std::fs::remove_file(address::file()),
+/// For the shells and agents that do not see this one's `STATE_ADDR` and `STATE_DIR`.
+fn remember(file: &Path, what: Option<String>) {
+    let _ = match what {
+        Some(w) => file.parent().map(std::fs::create_dir_all).unwrap_or(Ok(())).and_then(|_| std::fs::write(file, w)),
+        None => std::fs::remove_file(file),
     };
 }
 
@@ -96,25 +101,25 @@ pub fn up(args: &[String]) {
     if o.dry {
         println!("Dry run: nothing is changed.\n");
     }
+    if let Some(gone) = address::gone() {
+        fail(format!("State's data folder {} is gone: moved, deleted, or on a disk that is not there now. Nothing was changed.\nSay where it is (STATE_DIR=/its/folder state up), or start with the usual one: STATE_DIR=~/.state state up", gone.display()))
+    }
     let (now, moves) = daemon_now();
-    let upgraded = !moves && now.as_ref().is_some_and(|h| !h.this_build());
+    let upgraded = now.as_ref().is_some_and(|h| !h.this_build());
 
     // 1. where this repository's agents coordinate: a cloud workspace, or here
     let cwd = std::env::current_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
     let before = Config::load_checked().unwrap_or_else(|e| fail(e));
-    if !o.dry {
-        share(&o, &before, &cwd);
-    }
-    let after = Config::load();
-    let connections = |c: &Config| (serde_json::to_string(&c.workspaces).ok(), c.projects.clone(), c.default.clone());
-    let restart = moves || connections(&before) != connections(&after);
+    let after = share(&o, before, &cwd);
+    // (`state join` and `state logout` may have changed them before this command)
+    let restart = moves || now.as_ref().is_some_and(|h| !h.has_connections(&after));
     let repo = crate::git::resolve(&cwd);
-    let cloud = if o.dry { o.url.clone() } else { after.workspace_for(repo.as_ref().map(|i| after.project(i)).as_deref()).map(str::to_string) };
+    let cloud = after.workspace_for(repo.as_ref().map(|i| after.project(i)).as_deref()).map(str::to_string);
 
     // 2. the daemon, on an address its hooks and MCP servers can find
     let daemon = match (&now, o.service) {
         _ if !o.dry => start(o.service, now, restart),
-        _ if moves => format!("runs on {}, would move here", address::remembered()),
+        _ if moves => "runs on another address, would move here".to_string(),
         (Some(_), _) => "runs already".to_string(),
         (None, true) => "would install a login service and start it".into(),
         (None, false) => "would start in the background".into(),
@@ -155,51 +160,65 @@ pub fn up(args: &[String]) {
 /// This folder's daemon, if it runs, and whether it has to move here from another address. Ends
 /// here, with nothing touched, when State cannot run on this one.
 fn daemon_now() -> (Option<Health>, bool) {
-    match daemon::look() {
-        Found::Nothing => {}
-        Found::State(h) if h.mine() => return (Some(h), false),
-        found => {
+    match daemon::find() {
+        (Found::Nothing, _) => (None, false),
+        // asked for on another address than the one it has: it moves there
+        (Found::State(h), true) if h.by_hand() => fail(format!("A `state serve` you started yourself (pid {}) runs with this data folder on another address. Nothing was changed.\nStop it first, then run `state up` again.", h.pid())),
+        (Found::State(h), moves) if h.mine() => (Some(h), moves),
+        (found, _) => {
             let who = if matches!(found, Found::Other) { "Another program" } else { "A State daemon with another data folder" };
             fail(format!("{who} answers on {}, so State cannot run there. Nothing was changed.\nStop it, or give State another address (it is remembered): STATE_ADDR=127.0.0.1:7788 state up", address::call()))
         }
     }
-    // the same daemon, asked for on another address: it moves there
-    let moves = daemon::elsewhere();
-    if let Some(h) = moves.as_ref().filter(|h| h.by_hand()) {
-        fail(format!("A `state serve` you started yourself (pid {}) runs with this data folder on {}. Nothing was changed.\nStop it first, then run `state up` again.", h.pid(), address::remembered()))
-    }
-    let there = moves.is_some();
-    (moves, there)
 }
 
-/// Connects this repository to the workspace that was named, or keeps it on this machine.
-fn share(o: &Opts, before: &Config, cwd: &str) {
-    let mut cfg = before.clone();
+/// Connects this repository to the workspace that was named, or keeps it on this machine. What is
+/// shared then (in a dry run: would be).
+fn share(o: &Opts, mut cfg: Config, cwd: &str) -> Config {
     if let Some(url) = &o.url {
-        let base = before.find_workspace(url).unwrap_or_else(|| url.split('#').next().unwrap_or(url).trim_end_matches('/').to_string());
-        if !before.workspaces.contains_key(&base) {
-            return if url.contains("#token=") { connect::join(url, o.all) } else { connect::login(&base, o.all) };
+        let base = cfg.find_workspace(url).unwrap_or_else(|| url.split('#').next().unwrap_or(url).trim_end_matches('/').to_string());
+        let token = url.split_once("#token=").map(|(_, t)| t.trim());
+        // (a link with another token than the saved one is how a machine that was cut off comes back)
+        let connected = cfg.workspaces.get(&base).is_some_and(|w| token.is_none_or(|t| t == w.token));
+        if !connected && !o.dry {
+            match token {
+                Some(t) => connect::join(&format!("{base}#token={t}"), o.all),
+                None => connect::login(&base, o.all),
+            }
+            return Config::load();
         }
-        // already connected: only say what is shared
-        match cfg.share(Some(&base), cwd, o.all) {
+        cfg.workspaces.entry(base.clone()).or_default();
+        let shared = cfg.share(Some(&base), cwd, o.all);
+        if o.dry {
+            return cfg;
+        }
+        match shared {
             Some(p) => println!("Shared with {base}: {p}"),
             None => println!("Connected to {base}; this folder is not a git repository, nothing new is shared."),
         }
-        let _ = cfg.save();
     } else if o.local {
-        if let Some(p) = cfg.share(None, cwd, o.all) {
+        let kept = cfg.share(None, cwd, o.all);
+        if o.dry {
+            return cfg;
+        }
+        if let Some(p) = kept {
             println!("Stays on this machine: {}", if o.all { "every repository not shared on its own".to_string() } else { p });
         }
-        let _ = cfg.save();
+    } else {
+        return cfg;
     }
+    cfg.save().unwrap_or_else(|e| fail(format!("cannot save {}: {e}", crate::hub::config_path().display())));
+    cfg
 }
 
 /// How it runs now, in words.
 fn start(service: bool, now: Option<Health>, restart: bool) -> String {
-    let was = std::fs::read_to_string(address::file()).ok();
-    remember_address(Some(address::listen()).filter(|a| a != "127.0.0.1:7777"));
+    let files = [address::file(), address::dir_file()];
+    let was = files.clone().map(|f| std::fs::read_to_string(f).ok());
+    remember(&files[0], Some(address::listen()).filter(|a| a != "127.0.0.1:7777"));
+    remember(&files[1], daemon::own_dir());
     daemon::start(service, now, restart).unwrap_or_else(|e| {
-        remember_address(was);
+        files.iter().zip(was).for_each(|(f, w)| remember(f, w));
         fail(format!("could not start the daemon: {e}"))
     })
 }
@@ -252,14 +271,26 @@ fn say_next(wired: &[Wired], upgraded: bool) {
 
 /// `state status`: does it run, who is wired, who was heard from. Changes nothing.
 pub fn status() {
+    let mut problems = vec![];
     let (up, daemon) = match daemon::look() {
         Found::State(h) if h.mine() => {
+            problems.extend(h.0["problems"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(str::to_string)));
             let version = h.0["build"].as_str().and_then(|b| b.split('+').next()).map(|v| format!("  version {v}, pid {}", h.pid())).unwrap_or_default();
-            (true, format!("{version}{}", if h.this_build() { "" } else { "  NOT THE BUILD OF THIS COMMAND: `state up` restarts it" }))
+            let old = match h.this_build() {
+                false => "  NOT THE BUILD OF THIS COMMAND: ",
+                true if !h.has_connections(&Config::load()) => "  STILL SHARES WHAT IT DID WHEN IT STARTED, not what is saved now: ",
+                true => "",
+            };
+            let cure = match h.by_hand() {
+                _ if old.is_empty() => "",
+                true => "stop it (you started it yourself), then `state up`",
+                false => "`state up` restarts it",
+            };
+            (true, format!("{version}{old}{cure}"))
         }
         Found::State(_) => (false, "  a State daemon with another data folder answers there".into()),
         Found::Other => (false, "  another program answers there".into()),
-        Found::Nothing => (false, "  nothing answers there".into()),
+        Found::Nothing => (false, daemon::holder().map(|pid| format!("  nothing answers there; a daemon with this data folder (pid {pid}) is just starting, or runs on another address")).unwrap_or("  nothing answers there".into())),
     };
     println!("{}", if up { "State is up." } else { "State is NOT running. Start it: state up" });
     line("daemon", &format!("http://{}{daemon}", address::call()));
@@ -288,6 +319,7 @@ pub fn status() {
             line("WATCHING", p);
         }
     }
+    problems.iter().for_each(|p| line("PROBLEM", p));
     if !up {
         std::process::exit(1)
     }

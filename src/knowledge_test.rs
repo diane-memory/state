@@ -302,3 +302,17 @@ fn a_long_title_is_not_cut_out_of_the_note() {
     let note = t.call(&a, "memory.recall", json!({"query": seven["id"]}));
     assert!(note["memories"][0]["body"].as_str().unwrap().ends_with("pH must be 7"), "{note}");
 }
+
+/// Who heard of a decision hears that it was replaced, also when the new one governs less: outside
+/// that they would follow the old one for good.
+#[test]
+fn a_decision_replaced_by_a_narrower_one_is_over_for_all_who_heard_it() {
+    let t = Team::new("narrower");
+    let (a, c) = (t.agent("a", "lab", true), t.agent("c", "lab", true));
+    let x = t.call(&a, "decision.record", json!({"title": "Tabs everywhere", "rationale": "r"}))["id"].as_str().unwrap().to_string();
+    assert!(t.news(&c).contains(&x));
+    t.call(&a, "decision.record", json!({"title": "Tabs in Go files", "rationale": "the rest is formatted", "scope": ["server/*"], "supersedes": x}));
+    assert_eq!(t.status(&x), "superseded");
+    let news = t.news(&c);
+    assert!(news.contains(&x), "c was told of {x} and still follows it: {news}");
+}

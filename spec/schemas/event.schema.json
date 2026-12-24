@@ -71,6 +71,9 @@
      "additionalProperties": {
       "type": "integer"
      }
+    },
+    "asker": {
+     "type": "string"
     }
    },
    "required": [
@@ -573,6 +576,9 @@
     },
     "gone": {
      "type": "boolean"
+    },
+    "was": {
+     "type": "string"
     }
    },
    "required": [
@@ -1714,6 +1720,9 @@
        "type": "null"
       }
      ]
+    },
+    "report": {
+     "type": "boolean"
     }
    },
    "required": [

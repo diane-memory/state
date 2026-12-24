@@ -30,7 +30,7 @@ struct Scope<'t> {
     locals: Locals,
 }
 
-pub fn read(root: Node, b: &[u8], f: &mut Facts) {
+pub fn read(root: Node, b: &[u8], vue: bool, f: &mut Facts) {
     // imports, requires, routes and calls anywhere in the file
     let mut controllers: Vec<(Node, String)> = Vec::new();
     let mut members: Members = HashMap::new();
@@ -85,6 +85,77 @@ pub fn read(root: Node, b: &[u8], f: &mut Facts) {
     for (class, prefix) in controllers {
         controller_routes(class, &prefix, at, f);
     }
+    if vue {
+        vue_props(root, at, f);
+    }
+    local_types(at, f);
+}
+
+fn is_exported(n: Node) -> bool {
+    n.parent().is_some_and(|p| p.kind() == "export_statement")
+}
+
+/// The types of the file that it does not export, and that what it exports names: `props: Props`. Who
+/// uses the one depends on the other.
+fn local_types(at: &Scope, f: &mut Facts) {
+    let own = |d: &Node| matches!(d.kind(), "interface_declaration" | "type_alias_declaration" | "enum_declaration") && !is_exported(*d);
+    let mut own: Vec<(&String, String)> = at.decls.iter().filter(|(_, d)| own(d)).map(|(name, d)| (name, whole(*d, at.b))).collect();
+    own.retain(|(_, line)| !f.exports.contains(&format!("export {line}")));
+    loop {
+        let (named, rest): (Vec<_>, Vec<_>) = own.into_iter().partition(|(name, _)| f.exports.iter().any(|l| crate::contracts::words(l).any(|w| w == *name)));
+        if named.is_empty() {
+            return;
+        }
+        f.exports.extend(named.into_iter().map(|(_, line)| line));
+        own = rest;
+    }
+}
+
+/// The props of a Vue component, `defineProps<{…}>()`, `defineProps({…})` or `props: {…}`, as the type
+/// that its default export takes.
+fn vue_props(root: Node, at: &Scope, f: &mut Facts) {
+    let b = at.b;
+    let mut found: Option<String> = None;
+    each(root, |n| {
+        let given = match n.kind() {
+            "call_expression" if field(n, "function").is_some_and(|x| text(x, b) == "defineProps") => {
+                field(n, "type_arguments").and_then(|t| named(t).first().copied()).or_else(|| field(n, "arguments").and_then(|a| named(a).first().copied()))
+            }
+            "pair" if field(n, "key").is_some_and(|k| text(k, b) == "props") => {
+                // (of the component, which is the default export, maybe in `defineComponent(…)`)
+                let component = n.parent().filter(|o| is_exported(*o) || o.parent().and_then(|a| a.parent()).is_some_and(|c| c.kind() == "call_expression" && is_exported(c)));
+                component.and_then(|_| field(n, "value"))
+            }
+            _ => None,
+        };
+        found = found.take().or_else(|| vue_fields(given?, at));
+    });
+    f.exports.extend(found.map(|props| format!("export default interface props {props}")));
+}
+
+/// `{ title: string }` of a type, of `{ title: String }` or of `['title']`: at run time a prop may be
+/// left out, but where it says `required: true`.
+fn vue_fields(v: Node, at: &Scope) -> Option<String> {
+    let b = at.b;
+    let fields: Vec<String> = match v.kind() {
+        "type_identifier" => {
+            let d = at.decls.get(text(v, b))?;
+            return field(*d, "body").or_else(|| field(*d, "value").filter(|v| v.kind() == "object_type")).map(|t| whole(t, b));
+        }
+        "object_type" => return Some(whole(v, b)),
+        "array" => named(v).into_iter().filter_map(|x| string_value(x, b)).map(|name| format!("{name}?: any")).collect(),
+        "object" => {
+            let one = |p: Node| {
+                let (key, value) = (field(p, "key").map(|k| text(k, b).trim_matches(['"', '\'']))?, whole(field(p, "value")?, b));
+                let (name, must) = (key, value.contains("required: true"));
+                let ty = value.strip_prefix('{').and_then(|v| v.split("type: ").nth(1)).map_or(value.as_str(), |t| t.split([',', '}']).next().unwrap_or(t).trim());
+                Some(format!("{name}{}: {ty}", if must { "" } else { "?" }))
+            };
+            named(v).into_iter().filter_map(one).collect()
+        }
+        _ => return None,
+    };
+    Some(format!("{{ {} }}", fields.join("; ")))
 }
 
 /// The routes of a NestJS controller: its methods with `@Get(':id')` and the like.
@@ -109,9 +180,15 @@ fn controller_routes(class: Node, prefix: &str, at: &Scope, f: &mut Facts) {
     }
 }
 
+/// What a call calls. (The grammar takes `await f<T>()` for a call of `await f`.)
+fn js_function<'t>(call: Node<'t>) -> Option<Node<'t>> {
+    let f = field(call, "function")?;
+    if f.kind() == "await_expression" { named(f).first().copied() } else { Some(f) }
+}
+
 /// The module a `require('./x')` or `import('./x')` names.
 fn js_required(call: Node, b: &[u8]) -> Option<String> {
-    let func = field(call, "function")?;
+    let func = js_function(call)?;
     let is = func.kind() == "import" || func.kind() == "identifier" && matches!(text(func, b), "require" | "import");
     is.then(|| arg_string(call, b, 0)).flatten()
 }
@@ -309,7 +386,6 @@ fn js_bare<'t>(mut n: Node<'t>, b: &[u8], types: &mut BTreeSet<String>) -> Node<
 fn js_received(mut n: Node, b: &[u8], params: &BTreeSet<&str>, from: &BTreeSet<&str>) -> bool {
     let mut read = false;
     loop {
-        // (the grammar takes `await f<T>()` for a call of `await f`)
         n = js_bare(n, b, &mut BTreeSet::new());
         n = match n.kind() {
             "identifier" => return from.contains(text(n, b)) || params.contains(text(n, b)) && (read || matches!(text(n, b), "body" | "query")),
@@ -319,7 +395,7 @@ fn js_received(mut n: Node, b: &[u8], params: &BTreeSet<&str>, from: &BTreeSet<&
                 let Some(o) = field(n, "object") else { return false };
                 o
             }
-            "call_expression" => match field(n, "function") {
+            "call_expression" => match js_function(n) {
                 Some(f) => f,
                 None => return false,
             },
@@ -334,7 +410,7 @@ fn js_parameters(f: Node) -> Vec<Node> {
 
 /// The function of this file that a call calls.
 fn js_called<'t>(call: Node<'t>, at: &Scope<'t>) -> Option<Node<'t>> {
-    field(call, "function").filter(|f| f.kind() == "identifier").and_then(|f| js_handler(f, at))
+    js_function(call).filter(|f| f.kind() == "identifier").and_then(|f| js_handler(f, at))
 }
 
 /// The types a handler takes from a request and sends back, as far as its text ties them to either:
@@ -453,7 +529,7 @@ fn makes_router(name: &str, at: &Scope) -> bool {
 /// which shows when its file has no routes.
 fn js_mount(n: Node, at: &Scope, f: &mut Facts) {
     let b = at.b;
-    let Some(func) = field(n, "function").filter(|x| x.kind() == "member_expression") else { return };
+    let Some(func) = js_function(n).filter(|x| x.kind() == "member_expression") else { return };
     let (Some(on), Some(how)) = (field(func, "object"), field(func, "property")) else { return };
     if !matches!(text(how, b), "use" | "route" | "register") || !makes_router(text(on, b), at) && !is_router(text(on, b).rsplit('.').next().unwrap_or("")) {
         return;
@@ -483,16 +559,25 @@ fn js_mount(n: Node, at: &Scope, f: &mut Facts) {
     }
 }
 
+/// The method of `fetch('/x', { method: 'POST' })`: GET without a second argument or without that key,
+/// empty when it cannot be told.
+fn js_method(call: Node, b: &[u8]) -> String {
+    let Some(options) = field(call, "arguments").and_then(|a| named(a).into_iter().filter(|x| !is_comment(x.kind())).nth(1)) else { return "GET".into() };
+    if options.kind() != "object" || named(options).iter().any(|p| p.kind() == "spread_element" || text(*p, b) == "method") {
+        return String::new();
+    }
+    let method = named(options).into_iter().find(|p| field(*p, "key").is_some_and(|k| text(k, b).trim_matches(['"', '\'']) == "method"));
+    method.map_or(Some("GET".into()), |p| string_value(field(p, "value")?, b)).unwrap_or_default()
+}
+
 fn js_call(n: Node, at: &Scope, f: &mut Facts) {
     let b = at.b;
-    let Some(func) = field(n, "function") else { return };
+    let Some(func) = js_function(n) else { return };
     match func.kind() {
         "identifier" | "import" => {
             let name = text(func, b);
             if name == "fetch" || name == "$fetch" || name == "ofetch" || name == "useFetch" {
-                if let Some(s) = arg_string(n, b, 0) {
-                    f.api_used.push(s);
-                }
+                f.called(&js_method(n, b), arg_string(n, b, 0));
             }
         }
         "member_expression" => {
@@ -513,9 +598,9 @@ fn js_call(n: Node, at: &Scope, f: &mut Facts) {
             let router = makes_router(&obj_name, at);
             if !router && (CLIENTS.contains(&last) || last.ends_with("Client") || last.ends_with("client") || path.contains("://")) {
                 match (at.locals.get(&obj_name), at.decls.get(&obj_name).and_then(|d| client_base(text(*d, b)))) {
-                    _ if path.contains("://") => f.api_used.push(path),
-                    (Some((i, there)), _) => f.api_through.push((*i, there.clone(), path)),
-                    (_, base) => f.api_used.push(join_route(&base.unwrap_or_default(), &path)),
+                    _ if path.contains("://") => f.called(&method, Some(path)),
+                    (Some((i, there)), _) => f.api_through.push((*i, there.clone(), method.to_uppercase(), path)),
+                    (_, base) => f.called(&method, Some(join_route(&base.unwrap_or_default(), &path))),
                 }
             } else if path.starts_with('/') && (router || is_router(last)) {
                 let method = if method == "all" { "ANY".into() } else { method.to_uppercase() };
@@ -556,7 +641,7 @@ fn js_decls<'t>(root: Node<'t>, b: &[u8]) -> HashMap<String, Node<'t>> {
 fn js_local(name: &str, as_name: &str, prefix: &str, at: &Scope, f: &mut Facts) -> bool {
     let Some(d) = at.decls.get(name) else { return false };
     let mut one = Facts::default();
-    js_declaration(*d, at.b, prefix, &mut one);
+    js_declaration(*d, at, prefix, &mut one);
     for l in one.exports {
         f.exports.insert(if name == as_name { l } else { format!("{prefix}{as_name} (= {})", l.trim_start_matches(prefix)) });
     }
@@ -611,10 +696,51 @@ fn js_export(n: Node, at: &Scope, f: &mut Facts) {
             return;
         }
     }
-    js_declaration(d, b, prefix, f);
+    // `export default memo(Button)`
+    f.exports.extend(js_wrapped(d, at, 0).filter(|_| default).map(|l| format!("{prefix}{l}")));
+    js_declaration(d, at, prefix, f);
 }
 
-fn js_declaration(d: Node, b: &[u8], prefix: &str, f: &mut Facts) {
+/// A call around a function, which is what others use: `memo((props: Props))`, `withAuth(async (req))`,
+/// `forwardRef<Ref, Props>((props, ref))`, `memo(forwardRef(Button))`.
+fn js_wrapped(call: Node, at: &Scope, deep: u8) -> Option<String> {
+    let b = at.b;
+    let args = field(call, "arguments").filter(|_| call.kind() == "call_expression" && deep < 4).map(named)?;
+    let inner = |a: Node| {
+        let made = match a.kind() {
+            "identifier" => *at.decls.get(text(a, b))?,
+            _ => a,
+        };
+        let made = field(made, "value").filter(|_| made.kind() == "variable_declarator").unwrap_or(made);
+        match made.kind() {
+            "arrow_function" => Some(arrow_head(made, b)),
+            "function_expression" | "function_declaration" => Some(head(made, b)),
+            _ => js_wrapped(made, at, deep + 1),
+        }
+    };
+    let types = field(call, "type_arguments").map(|t| whole(t, b)).unwrap_or_default();
+    Some(format!("{}{types}({})", whole(field(call, "function")?, b), args.into_iter().find_map(inner)?))
+}
+
+/// A namespace as others see it: without the bodies of its functions.
+fn outline(n: Node, b: &[u8]) -> String {
+    let body = |x: Node| x.kind() == "statement_block" && x.parent().is_some_and(|p| !matches!(p.kind(), "internal_module" | "module"));
+    sig_without(n, b, n.end_byte(), &body)
+}
+
+/// The names that `const { a, b: c } = …` or `const [a, b] = …` declares.
+fn js_names<'a>(pattern: Node, b: &'a [u8]) -> Vec<&'a str> {
+    match pattern.kind() {
+        "identifier" | "shorthand_property_identifier_pattern" => vec![text(pattern, b)],
+        "pair_pattern" => field(pattern, "value").map(|v| js_names(v, b)).unwrap_or_default(),
+        "object_assignment_pattern" | "assignment_pattern" => field(pattern, "left").map(|v| js_names(v, b)).unwrap_or_default(),
+        "object_pattern" | "array_pattern" | "rest_pattern" => named(pattern).into_iter().flat_map(|x| js_names(x, b)).collect(),
+        _ => vec![],
+    }
+}
+
+fn js_declaration(d: Node, at: &Scope, prefix: &str, f: &mut Facts) {
+    let b = at.b;
     match d.kind() {
         "function_declaration" | "generator_function_declaration" | "function_signature" | "function_expression" | "function" => {
             f.exports.insert(format!("{prefix}{}", head(d, b)));
@@ -632,35 +758,41 @@ fn js_declaration(d: Node, b: &[u8], prefix: &str, f: &mut Facts) {
                 }
             }
         }
-        "interface_declaration" | "type_alias_declaration" | "enum_declaration" | "ambient_declaration" | "internal_module" | "module" => {
+        "internal_module" | "module" => {
+            f.exports.insert(format!("{prefix}{}", outline(d, b)));
+        }
+        "interface_declaration" | "type_alias_declaration" | "enum_declaration" | "ambient_declaration" => {
             f.exports.insert(format!("{prefix}{}", whole(d, b)));
         }
         "lexical_declaration" | "variable_declaration" => {
             for v in named(d).into_iter().filter(|x| x.kind() == "variable_declarator") {
-                js_declaration(v, b, prefix, f);
+                js_declaration(v, at, prefix, f);
             }
         }
         "variable_declarator" => {
             let kw = d.parent().and_then(|p| kids(p).first().map(|k| text(*k, b).to_string())).unwrap_or_else(|| "const".into());
+            // `export const { useGetUsersQuery, … } = api`
+            if let Some(taken) = field(d, "name").filter(|n| n.kind() != "identifier") {
+                f.exports.extend(js_names(taken, b).iter().map(|name| format!("{prefix}{kw} {name}")));
+                return;
+            }
             let name = field(d, "name").map(|x| text(x, b)).unwrap_or("");
             let ty = field(d, "type").map(|t| whole(t, b)).unwrap_or_default();
             let value = field(d, "value");
+            // a typed constant says its shape in its type
+            let shape = value.filter(|_| ty.is_empty()).map(|v| js_shape(v, b)).unwrap_or_default();
             let line = match value.map(|x| (x.kind(), x)) {
                 Some(("arrow_function" | "function_expression" | "function", fv)) => format!("{prefix}{kw} {name}{ty} = {}", arrow_head(fv, b)),
                 // a wrapped component or handler: memo(…), forwardRef(…), withAuth(async (req) => …)
-                Some(("call_expression", c)) => match field(c, "arguments").and_then(|a| named(a).into_iter().find(|x| matches!(x.kind(), "arrow_function" | "function_expression"))) {
-                    Some(inner) => format!("{prefix}{kw} {name}{ty} = {}({})", field(c, "function").map(|x| text(x, b)).unwrap_or(""), arrow_head(inner, b)),
+                // (not the check of a schema: z.object({…}).refine((v) => …) is its fields)
+                Some(("call_expression", c)) if shape.is_empty() => match js_wrapped(c, at, 0) {
+                    Some(inner) => format!("{prefix}{kw} {name}{ty} = {inner}"),
                     None => format!("{prefix}{kw} {name}{ty}"),
                 },
                 _ => format!("{prefix}{kw} {name}{ty}"),
             };
             f.exports.insert(line);
-            // a typed constant says its shape in its type
-            if ty.is_empty() {
-                for m in value.map(|v| js_shape(v, b)).unwrap_or_default() {
-                    f.exports.insert(format!("{prefix}{kw} {name}.{m}"));
-                }
-            }
+            f.exports.extend(shape.iter().map(|m| format!("{prefix}{kw} {name}.{m}")));
         }
         "identifier" => {
             f.exports.insert(format!("{prefix}{}", text(d, b)));
@@ -713,7 +845,7 @@ fn js_shape(v: Node, b: &[u8]) -> Vec<String> {
         }
     };
     let keys = named(object);
-    if keys.len() > SHAPE_KEYS {
+    if keys.len() > SHAPE_KEYS && !schema {
         return vec![];
     }
     let mut out = Vec::new();
@@ -775,7 +907,9 @@ fn js_member(m: Node, b: &[u8]) -> Option<String> {
             let ty = field(m, "type").map(|t| whole(t, b)).unwrap_or_default();
             let has = |k: &str| kids(m).iter().any(|x| x.kind() == k);
             let marks: String = ["static", "abstract", "readonly"].iter().filter(|k| has(k)).map(|k| format!("{k} ")).collect();
-            Some(format!("{marks}{name}{}{ty}", if has("?") { "?" } else { "" }))
+            // `login = async (email: string) => {…}` is called as a method is
+            let arrow = field(m, "value").filter(|v| v.kind() == "arrow_function" && ty.is_empty()).map(|v| format!(" = {}", arrow_head(v, b))).unwrap_or_default();
+            Some(format!("{marks}{name}{}{ty}{arrow}", if has("?") { "?" } else { "" }))
         }
         "index_signature" => Some(whole(m, b)),
         _ => None,

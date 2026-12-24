@@ -302,7 +302,8 @@ if (LINK_TOKEN) history.replaceState(null, "", location.pathname + "#home");
 window.addEventListener("hashchange", () => { if (location.hash.startsWith("#token=")) location.reload(); });
 // ------------------------------------------------------------------ state
 const PAGES = [["home", "Home"], ["agents", "Agents"], ["activity", "Activity"], ["work", "Tasks & locks"], ["branches", "Branches"], ["knowledge", "Decisions & notes"], ["affects", "Who affects whom"]];
-let S = null, EVENTS = [], AGENT = null, FILE = null, live = false;
+const LANES_MS = 2 * 3600e3; // the timeline on Agents
+let S = null, EVENTS = [], LANES = null, AGENT = null, FILE = null, live = false;
 let route = parseRoute();
 const CLOPEN = new Set();
 const clc = k => "cl" + (CLOPEN.has(k) ? " open" : "");
@@ -316,6 +317,8 @@ let ME = null, agentsMine = store.get("agentsMine", false), agentsEnded = false;
 // the local daemon can serve several workspaces (one per shared repository): which one is shown
 let WS = BASE === "/" ? store.get("workspace", "") : "", SPACES = [];
 const firstSeen = seen ? Object.assign({}, seen) : null;
+// how many events of each kind there were since then, counted up to event `v`
+let SINCE = firstSeen && {v: firstSeen.v, kinds: {}, more: false};
 
 function parseRoute() {
   const raw = location.hash.slice(1) || "home";
@@ -359,7 +362,11 @@ function saveFilters() {
 // ------------------------------------------------------------------ helpers
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 const short = r => { r = String(r || ""); if (r.startsWith("file:")) { const i = r.indexOf("/"); return i > 0 ? r.slice(i + 1) : r.slice(5); } return r; };
-const who = id => (S && S.labels && S.labels[id]) || (id === "human" || (id || "").startsWith("human") ? "you" : id) || "";
+// "human", and on a machine of one's own "human via claude · shop" (one's assistant): you. In a team,
+// "human via bo" is whoever has that access
+const person = id => { const name = id.slice(6).replace(/^via /, ""), mine = [ME && ME.name, ME && ME.machine, ME && ME.token].filter(Boolean); return !name || !mine.length || mine.includes(name) ? "you" : name; };
+const who = id => (S && S.labels && S.labels[id]) || (/^human( |$)/.test(id || "") ? person(id) : id === "supervisor" ? "the supervisor" : id) || "";
+const pausedBy = p => `Paused by ${esc(who(p.by))}${p.reason ? ": " + esc(p.reason) : ""}`;
 function ago(ts) {
   if (!ts) return "";
   const d = (Date.now() - ts) / 1000;
@@ -436,15 +443,33 @@ async function load() {
   if (r.page === "diff" && r.arg) jobs.push(rpc("branch.diff", {worktree: r.arg}).catch(e => ({error: String(e.message || e)})));
   if (r.page === "branch" && r.arg) jobs.push(rpc("branch.log", {worktree: r.arg}).catch(e => ({error: String(e.message || e)})));
   if (r.page === "activity") { const span = PERIODS.find(x => x[0] === actPeriod)[2]; jobs.push(Promise.all([rpc("events", {limit: 3000, since_ms: Date.now() - span}), rpc("digest", {period: actPeriod})]).then(([events, digest]) => ({events, digest}))); }
+  if (r.page === "agents") jobs.push(rpc("events", {limit: 3000, since_ms: Date.now() - LANES_MS}));
   const [snap, evs, extra] = await Promise.all(jobs);
   if (signedOut.on) return;
   const before = S ? new Set(S.attention.map(a => a.id)) : null;
   S = snap; EVENTS = evs;
   if (ME === null) { ME = {}; rpc("whoami").then(m => { ME = m || {}; if (ME.local && ME.operator === false) return signedOut(); render(); }).catch(() => {}); }
-  if (r.page === "agent") AGENT = extra; if (r.page === "file") FILE = extra; if (r.page === "diff") DIFF = extra; if (r.page === "branch") BRANCH = extra; if (r.page === "activity") ACT = extra;
+  if (r.page === "agent") AGENT = extra; if (r.page === "file") FILE = extra; if (r.page === "diff") DIFF = extra; if (r.page === "branch") BRANCH = extra; if (r.page === "activity") ACT = extra; if (r.page === "agents") LANES = extra;
   if (seen === null) { seen = {v: S.version, t: Date.now()}; store.set("seen", seen); }
   if (before) notifyNew(before);
   render();
+  if (SINCE && await countSince(evs).catch(() => false)) render();
+}
+// `evs`: the latest events, the last one first; what is older than those and was not counted is asked for
+async function countSince(evs) {
+  const at = SINCE, news = [];
+  for (let page = evs, n = 0; page.length; n++) {
+    news.push(...page.filter(e => e.seq > at.v));
+    const oldest = page[page.length - 1].seq;
+    if (oldest <= at.v + 1) break;
+    if (n === 5) { at.more = true; break; }
+    page = await rpc("events", {limit: 2000, before: oldest});
+  }
+  // (another load may have counted some meanwhile, or the human said "Got it")
+  if (SINCE !== at) return false;
+  for (const e of news) if (e.seq > at.v) at.kinds[e.kind] = (at.kinds[e.kind] || 0) + 1;
+  if (evs.length) at.v = Math.max(at.v, evs[0].seq);
+  return news.length > 0;
 }
 // one load at a time: changes that arrive during it ask for one more after it. (An answer that
 // never comes, as after a night's sleep of the machine, holds the next one up for 30 s, not for good)
@@ -458,9 +483,11 @@ function connect() {
   if (signedOut.on) return;
   const es = ES = new EventSource(BASE + "v1/stream" + (WS ? "?ws=" + encodeURIComponent(WS) : ""));
   if (BASE === "/") rpc("workspaces").then(l => { SPACES = l || []; if (WS && !SPACES.some(x => x.key === WS)) { WS = ""; store.set("workspace", ""); } renderNav(); }).catch(() => {});
-  es.onopen = () => { live = true; renderNav(); };
+  // (what happened while no stream was open came with no message)
+  es.onopen = () => { live = true; renderNav(); schedule(); };
   es.onmessage = () => schedule();
-  es.onerror = () => { live = false; renderNav(); };
+  // the browser tries again by itself, but not after an answer that is no stream (a proxy's 502)
+  es.onerror = () => { live = false; renderNav(); if (es.readyState === 2) setTimeout(() => { if (ES === es) { schedule(); connect(); } }, 3000); };
 }
 function notifyNew(before) {
   if (!store.get("notify", false) || !("Notification" in window) || Notification.permission !== "granted") return;
@@ -486,7 +513,7 @@ function renderNav() {
     ${PAGES.map(([id, label]) => `<a class="${route.page === id ? "on" : ""}" data-p="${id}">${label}<span class="count ${id === "home" && att ? "hot" : ""}">${counts[id] ?? ""}</span></a>`).join("")}
     ${projs.length > 1 ? `<div class="group">Projects</div>${projRows(projs)}` : ""}
     <div class="group">Agents</div>
-    ${activeAgents.length ? activeAgents.map(a => `<a class="${route.page === "agent" && route.arg === a.id ? "on" : ""}" data-agent-link="${a.id}"><span class="dot ${agentStatus(a)}"></span><span class="clip">${esc(who(a.id))}</span>${attOf(a.id) ? `<span class="count hot">${attOf(a.id)}</span>` : ""}</a>`).join("") : `<div class="foot">None yet</div>`}
+    ${activeAgents.length ? activeAgents.map(a => `<a class="${route.page === "agent" && route.arg === a.id ? "on" : ""}" data-agent-link="${esc(a.id)}"><span class="dot ${esc(agentStatus(a))}"></span><span class="clip">${esc(who(a.id))}</span>${attOf(a.id) ? `<span class="count hot">${attOf(a.id)}</span>` : ""}</a>`).join("") : `<div class="foot">None yet</div>`}
     <div class="spacer"></div>
     <div class="foot"><span class="dot ${live ? "live" : "off"}"></span>${live ? "Live" : "Reconnecting…"}</div>
     ${BASE !== "/" ? `<div class="foot"><a class="link" id="add-machine">Add machine</a> · <a class="link" href="/app">All workspaces</a> · <a class="link" id="sign-out">Sign out</a></div>` : ME && ME.operator ? `<div class="foot">Signed in as you · <a class="link" id="sign-out">Sign out</a></div>` : ""}
@@ -597,12 +624,13 @@ const decInProj = d => byProj(d.by, d.scope), memInProj = m => byProj(m.provenan
 // where a branch stands against the remote (GitHub, GitLab…), as far as this machine knows
 function remote(w) {
   if (!w.origin) return `<span class="faint">no remote</span>`;
-  if (w.branch === w.base || ("origin/" + w.branch) === w.base) return w.unpulled ? `<span class="minus" title="new commits on the remote">↓${w.unpulled} to pull</span>` : `<span class="faint">in sync</span>`;
+  const isBase = w.branch === w.base || ("origin/" + w.branch) === w.base;
+  if (isBase && !w.upstream) return `<span class="faint" title="git push -u makes it one that follows the remote's">follows no remote branch</span>`;
   if (!w.upstream) return `<span style="color:var(--orange)" title="this branch exists only on this machine">not pushed</span>`;
   const parts = [];
   if (w.unpushed) parts.push(`<span class="plus" title="commits not pushed yet">↑${w.unpushed} to push</span>`);
   if (w.unpulled) parts.push(`<span class="minus" title="commits on the remote this copy doesn't have">↓${w.unpulled} to pull</span>`);
-  return parts.length ? parts.join(" ") : `<span class="faint" title="${esc(w.upstream)}">pushed</span>`;
+  return parts.length ? parts.join(" ") : `<span class="faint" title="${esc(w.upstream)}">${isBase ? "in sync" : "pushed"}</span>`;
 }
 const app = () => document.getElementById("app");
 function fold(on) { app().classList.toggle("folded", on); store.set("folded", on); }
@@ -639,7 +667,7 @@ function inboxItem(a) {
   const k = a.id;
   return `<div class="item">
     <div class="main">
-      <div class="kind"><span class="sevdot ${a.severity}"></span>${esc(a.kind)} · ${ago(a.since)}${projects().length > 1 && !PROJ && a.repo ? ` · ${esc(pname(a.repo))}` : ""}</div>
+      <div class="kind"><span class="sevdot ${esc(a.severity)}"></span>${esc(a.kind)} · ${ago(a.since)}${projects().length > 1 && !PROJ && a.repo ? ` · ${esc(pname(a.repo))}` : ""}</div>
       <div class="title">${esc(a.title)}</div>
       ${a.detail ? `<div class="detail ${clc("d:" + k)}" data-cl="d:${esc(k)}">${esc(a.detail)}</div>` : ""}
       ${(a.agents || []).length ? `<div class="meta">${a.agents.map(agentLink).join(", ")}</div>` : ""}
@@ -653,8 +681,11 @@ function inlineBox() {
   return `<div class="inline-input"><input id="inline-input" placeholder="${esc(openInput.placeholder)}" value="${esc(openInput.value || "")}" autocomplete="off"><button class="btn primary" data-inline-go>${esc(openInput.label)}</button><button class="btn" data-inline-cancel>Cancel</button></div>${openInput.hint ? `<div class="faint small" style="margin-top:4px">${esc(openInput.hint)}</div>` : ""}`;
 }
 const WAKE_HINT = "This starts the agent again with your message: it resumes its own session if it can, otherwise a new session takes over in its worktree. It spends tokens.";
+// an agent that is woken with the human's answer has it: what it asked needs them no longer
+const answered = item => { const a = ((item || {}).actions || []).find(x => x.method === "conflict.resolve" && /^q\d+$/.test(x.params.id)); return a ? rpc(a.method, Object.assign({by: "human", agent: "human"}, a.params)) : null; };
 function wakeAsk(item, agent, text) {
-  ask(item, "What should it do?", "Wake it", t => doAct("agent.wake", {id: agent, text: t}, "Waking it up…"), false, text || "Continue where you left off.", WAKE_HINT);
+  const asked = queueItem(item);
+  ask(item, "What should it do?", "Wake it", async t => { if (await doAct("agent.wake", {id: agent, text: t}, "Waking it up…")) await answered(asked); }, false, text || "Continue where you left off.", WAKE_HINT);
 }
 
 // a thread = an event and everything that followed from it
@@ -678,8 +709,8 @@ function threadList(evs, limit) {
     const told = kids.filter(k => k.kind === "notified").length, problems = kids.filter(k => k.kind === "conflict_opened").length;
     const rest = kids.length - told - problems;
     const summary = [problems ? plural(problems, "problem") : "", told ? `${told} told` : "", rest > 0 ? plural(rest, "follow-up") : ""].filter(Boolean).join(" · ");
-    return `<div class="thread ${NOISE.has(t.head.kind) ? "dim" : ""}"><span class="when">${clock(t.head.ts)}</span><div class="main"><div class="${clc("t:" + t.root)}" data-cl="t:${t.root}">${esc(t.head.text)}</div>
-      ${kids.length ? ` <span class="more" data-thread="${t.root}">${open ? "▾" : "▸"} ${summary}</span>` : ""}
+    return `<div class="thread ${NOISE.has(t.head.kind) ? "dim" : ""}"><span class="when">${clock(t.head.ts)}</span><div class="main"><div class="${clc("t:" + t.root)}" data-cl="t:${esc(t.root)}">${esc(t.head.text)}</div>
+      ${kids.length ? ` <span class="more" data-thread="${esc(t.root)}">${open ? "▾" : "▸"} ${summary}</span>` : ""}
       ${open ? `<div class="kids">${kids.map(k => `<div>${esc(k.text)}</div>`).join("")}</div>` : ""}</div></div>`;
   }).join("");
 }
@@ -692,10 +723,10 @@ function agentCard(a) {
   const affects = [...new Set(links.filter(l => l.a === who(a.id)).map(l => l.b))];
   const affected = [...new Set(links.filter(l => l.b === who(a.id)).map(l => l.a))];
   const s = a.stats || {};
-  return `<div class="card" data-agent-link="${a.id}">
-    <div class="head"><span class="dot ${agentStatus(a)}"></span><span class="title">${esc(who(a.id))}</span>${{active: tag("working", "green"), idle: tag("quiet", "yellow"), paused: tag("paused", "orange")}[agentStatus(a)] || ""}<span class="faint small" style="margin-left:auto;white-space:nowrap">${agentStatus(a) === "active" ? "now" : "last active " + ago(a.last_seen)}</span></div>
+  return `<div class="card" data-agent-link="${esc(a.id)}">
+    <div class="head"><span class="dot ${esc(agentStatus(a))}"></span><span class="title">${esc(who(a.id))}</span>${{active: tag("working", "green"), idle: tag("quiet", "yellow"), paused: tag("paused", "orange")}[agentStatus(a)] || ""}<span class="faint small" style="margin-left:auto;white-space:nowrap">${agentStatus(a) === "active" ? "now" : "last active " + ago(a.last_seen)}</span></div>
     <div class="faint small mono clip">${esc(a.branch || "")}</div>
-    <div class="what">${a.paused ? `<span style="color:var(--orange)">Paused: ${esc(a.paused.reason || "by you")}</span>` : i.text ? esc(i.text) : `<span class="faint">Hasn't said what it's doing</span>`}</div>
+    <div class="what">${a.paused ? `<span style="color:var(--orange)">${pausedBy(a.paused)}</span>` : i.text ? esc(i.text) : `<span class="faint">Hasn't said what it's doing</span>`}</div>
     ${plan.length ? `<div class="bar"><i style="width:${Math.round(done / plan.length * 100)}%"></i></div><div class="faint small clip">${done}/${plan.length}${now ? " · now: " + esc(now.text) : ""}</div>` : ""}
     <div class="meta">
       ${s.last_tool ? `<span class="clip" style="max-width:260px"><b>Last</b> ${esc(s.last_tool)} ${esc(rel(s.last_target, a.worktree))}</span>` : ""}
@@ -761,7 +792,7 @@ function couplingMap(agents) {
       <text x="${mx}" y="${my - 8}" text-anchor="middle" class="edge">${esc(label)}</text>
       <text x="${mx}" y="${my + 16}" text-anchor="middle" class="edge-state" fill="${col}">${state}</text>`;
   }).join("");
-  const nodes = involved.map(a => { const [x, y] = pos[who(a.id)]; return `<g class="ag" data-agent-link="${a.id}"><circle cx="${x}" cy="${y}" r="7" fill="${color(a)}"/><text x="${x}" y="${y + 24}" text-anchor="middle">${esc(who(a.id))}</text><text x="${x}" y="${y + 39}" text-anchor="middle" class="sw">${esc(statusWord(a))}</text></g>`; }).join("");
+  const nodes = involved.map(a => { const [x, y] = pos[who(a.id)]; return `<g class="ag" data-agent-link="${esc(a.id)}"><circle cx="${x}" cy="${y}" r="7" fill="${color(a)}"/><text x="${x}" y="${y + 24}" text-anchor="middle">${esc(who(a.id))}</text><text x="${x}" y="${y + 39}" text-anchor="middle" class="sw">${esc(statusWord(a))}</text></g>`; }).join("");
   const marker = (id, c) => `<marker id="arr-${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="${c}"/></marker>`;
   return `<svg class="map" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" style="height:${H}px"><defs>${marker("r", "var(--red)")}${marker("o", "var(--orange)")}${marker("g", "var(--faint)")}</defs>${lines}${nodes}</svg>
     <div class="faint small">An arrow goes from the agent who changed something to the agent whose work depends on it (both ways when each depends on the other); the label says which files.</div>`;
@@ -772,17 +803,14 @@ function home() {
   const agents = S.agents.filter(a => a.status !== "ended" && inProj(a));
   const all = S.attention.filter(inProj), att = all.filter(needs), later = all.filter(x => !needs(x));
   let since = "";
-  if (firstSeen && firstSeen.v < S.version) {
-    const evs = EVENTS.filter(e => e.seq > firstSeen.v);
-    const c = k => evs.filter(e => e.kind === k).length;
-    const parts = [[c("commit"), "commit"], [c("contract_changed"), "API change"], [c("decision_recorded"), "decision"], [c("conflict_opened"), "problem"], [c("conflict_resolved"), "problem handled", "problems handled"], [c("task_changed"), "task update"], [c("memory_stored"), "new note"], [evs.filter(e => e.kind === "agent_seen").length, "agent started", "agents started"]]
+  if (SINCE) {
+    const c = k => SINCE.kinds[k] || 0;
+    const parts = [[c("commit"), "commit"], [c("contract_changed"), "API change"], [c("decision_recorded"), "decision"], [c("conflict_opened"), "problem"], [c("conflict_resolved"), "problem handled", "problems handled"], [c("task_changed"), "task update"], [c("memory_stored"), "new note"], [c("agent_seen"), "agent started", "agents started"]]
       .filter(([n]) => n).map(([n, w, pl]) => n === 1 ? `1 ${w}` : `${n} ${pl || w + "s"}`);
-    if (parts.length) since = `<div class="banner"><div class="main"><b>Since you last looked</b> <span class="faint">${ago(firstSeen.t)}</span><div class="muted">${parts.join(" · ")}</div></div><button class="btn" id="mark-seen">Got it</button></div>`;
+    if (parts.length) since = `<div class="banner"><div class="main"><b>Since you last looked</b> <span class="faint">${ago(firstSeen.t)}</span><div class="muted">${SINCE.more ? "at least " : ""}${parts.join(" · ")}</div></div><button class="btn" id="mark-seen">Got it</button></div>`;
   }
-  const skipped = S.metrics && S.metrics.skipped_on_start;
-  if (skipped) since = `<div class="banner" style="display:block"><b style="color:var(--red)">${plural(skipped, "event")} in the log could not be read</b><div class="muted">State skipped ${skipped === 1 ? "it" : "them"} when it started, so what ${skipped === 1 ? "it" : "they"} recorded (a lock, a task, a decision) may be missing here. This usually follows an upgrade; the events stay in the log.</div></div>` + since;
-  const failed = S.metrics && S.metrics.failed_steps;
-  if (failed) since = `<div class="banner" style="display:block"><b style="color:var(--red)">${plural(failed, "step")} could not be recorded</b><div class="muted">State could not write to its log since it started (a full disk, a locked file), so what an agent did or asked for then is missing here. The daemon's log says why.</div></div>` + since;
+  const problems = (S.metrics && S.metrics.problems) || [];
+  if (problems.length) since = `<div class="banner" style="display:block"><b style="color:var(--red)">Something is lost or damaged</b>${problems.map(p => `<div class="muted">${esc(p)}.</div>`).join("")}</div>` + since;
   return `
   <h1>Workspace</h1>
   <div class="sub">${plural(agents.length, "agent")} on the go · ${att.length ? `<span style="color:var(--red)">${att.length} thing${att.length === 1 ? "" : "s"} need${att.length === 1 ? "s" : ""} you</span>` : "nothing needs you"} · ${plural(S.claims.length, "lock")} · ${plural(S.tasks.filter(t => ["open", "claimed", "blocked"].includes(t.status)).length, "open task")}</div>
@@ -796,7 +824,7 @@ function home() {
 
   <h2>Tell the agents</h2>
   <div class="compose">
-    <select id="note-to"><option value="">Everyone</option>${agents.map(a => `<option value="${a.id}">${esc(who(a.id))}</option>`).join("")}</select>
+    <select id="note-to"><option value="">Everyone</option>${agents.map(a => `<option value="${esc(a.id)}">${esc(who(a.id))}</option>`).join("")}</select>
     <input id="note-text" placeholder="They see it on their next step, e.g. “Don't touch the billing module today”" autocomplete="off">
     <button class="btn primary" id="note-send">Send</button>
   </div>
@@ -836,7 +864,7 @@ function agentPicker(key, counts) {
   const label = sel.size === 0 ? "All agents" : sel.size === 1 ? who([...sel][0]) : `${who([...sel][0])} +${sel.size - 1}`;
   return `<span class="picker"><button class="btn pick ${sel.size ? "on" : ""}" data-picker="${key}" title="${esc([...sel].map(who).join(", "))}">${esc(label)} ▾</button>${sel.size ? `<a class="pick-x" data-pick-clear="${key}" title="Show everyone">×</a>` : ""}${open ? `<div class="pop">
     <input id="picker-q" placeholder="Find an agent" value="${esc(picker.q)}" autocomplete="off">
-    <div class="pop-list">${list.map(a => `<label class="pop-opt"><input type="checkbox" data-pick="${key}" value="${a.id}" ${sel.has(a.id) ? "checked" : ""}><span class="dot ${agentStatus(a)}"></span><span class="clip">${esc(who(a.id))}</span><span class="faint small">${counts[a.id] || ""}</span></label>`).join("") || `<div class="faint small" style="padding:6px">No match</div>`}</div>
+    <div class="pop-list">${list.map(a => `<label class="pop-opt"><input type="checkbox" data-pick="${key}" value="${esc(a.id)}" ${sel.has(a.id) ? "checked" : ""}><span class="dot ${esc(agentStatus(a))}"></span><span class="clip">${esc(who(a.id))}</span><span class="faint small">${counts[a.id] || ""}</span></label>`).join("") || `<div class="faint small" style="padding:6px">No match</div>`}</div>
     <div class="pop-foot"><button class="btn" data-pick-clear="${key}">Everyone</button><button class="btn primary" data-picker-close>Done</button></div></div>` : ""}</span>`;
 }
 
@@ -887,11 +915,11 @@ function activity() {
   </div>
 
   <h2>Summary <span class="n">${esc(dg.headline || "")}</span></h2>
-  ${visibleRows.length ? visibleRows.map(r => `<div class="drow" data-agent-link="${r.agent}">
-      <div class="dname"><span class="dot ${r.status}"></span><span class="clip">${esc(r.label)}</span></div>
+  ${visibleRows.length ? visibleRows.map(r => `<div class="drow" data-agent-link="${esc(r.agent)}">
+      <div class="dname"><span class="dot ${esc(r.status)}"></span><span class="clip">${esc(r.label)}</span></div>
       ${spark(r.buckets)}
-      <div class="dsum ${clc("s:" + r.agent)}" data-cl="s:${r.agent}">${esc(r.summary)}</div>
-      <button class="btn only" data-focus="${r.agent}" title="Show only this agent's stories">${sel.has(r.agent) && sel.size === 1 ? "Showing" : "Only this"}</button>
+      <div class="dsum ${clc("s:" + r.agent)}" data-cl="s:${esc(r.agent)}">${esc(r.summary)}</div>
+      <button class="btn only" data-focus="${esc(r.agent)}" title="Show only this agent's stories">${sel.has(r.agent) && sel.size === 1 ? "Showing" : "Only this"}</button>
     </div>`).join("") + (rows.length > 8 ? `<button class="btn" id="digest-all">${showAllDigest ? "Show fewer" : `Show all ${rows.length} agents`}</button>` : "") : `<div class="empty">Nothing happened in this period.</div>`}
   <div class="faint small" style="margin-top:4px">Bars show when each agent was busy across the period. Click an agent to open it; “Only this” filters the stories below.</div>
 
@@ -911,8 +939,8 @@ function threadRow(t, q) {
   const rest = kids.length - told - problems;
   const summary = [problems ? plural(problems, "problem") : "", told ? `${told} told` : "", rest > 0 ? plural(rest, "follow-up") : ""].filter(Boolean).join(" · ");
   const kindTag = {contract_changed: tag("API change", "orange"), conflict_opened: tag("problem", "red"), conflict_resolved: tag("handled", "green"), decision_recorded: tag("decision", "purple"), commit: tag("commit", "blue"), wake: tag("woken", "blue"), agent_control: tag("pause", "orange"), note: tag("message", "")}[t.head.kind] || "";
-  return `<div class="thread ${NOISE.has(t.head.kind) ? "dim" : ""}"><span class="when">${clock(t.head.ts)}</span><div class="main"><div class="${clc("t:" + t.root)}" data-cl="t:${t.root}">${kindTag ? kindTag + " " : ""}${mark(t.head.text, q)}</div>
-    ${kids.length ? ` <span class="more" data-thread="${t.root}">${open ? "▾" : "▸"} ${summary}</span>` : ""}
+  return `<div class="thread ${NOISE.has(t.head.kind) ? "dim" : ""}"><span class="when">${clock(t.head.ts)}</span><div class="main"><div class="${clc("t:" + t.root)}" data-cl="t:${esc(t.root)}">${kindTag ? kindTag + " " : ""}${mark(t.head.text, q)}</div>
+    ${kids.length ? ` <span class="more" data-thread="${esc(t.root)}">${open ? "▾" : "▸"} ${summary}</span>` : ""}
     ${open ? `<div class="kids">${kids.map(k => `<div>${mark(k.text, q)}</div>`).join("")}</div>` : ""}</div></div>`;
 }
 function toolCalls(list) {
@@ -935,7 +963,7 @@ function work() {
         <div class="meta">${t.assignee ? `<span><b>Owner</b> ${agentLink(t.assignee)}</span>` : `<span>no owner yet</span>`}${t.deps.length ? `<span><b>Waits for</b> ${t.deps.map(d => esc((S.tasks.find(x => x.id === d) || {}).title || d)).join(", ")}</span>` : ""}${t.resources.length ? `<span><b>Files</b> ${t.resources.map(fileLink).join(", ")}</span>` : ""}<span><b>Added by</b> ${agentLink(t.created_by)}</span>${t.note ? `<span>${esc(t.note)}</span>` : ""}</div>
       </div>
       <span class="side">${ago(t.updated)}</span>
-      ${["open", "claimed", "blocked"].includes(t.status) ? `${t.status === "claimed" ? `<button class="btn" data-task="${t.id}" data-st="open">Put back</button>` : ""}<button class="btn" data-task="${t.id}" data-st="done">Done</button><button class="btn" data-task="${t.id}" data-st="cancelled">Cancel</button>` : ""}
+      ${["open", "claimed", "blocked"].includes(t.status) ? `${t.status === "claimed" ? `<button class="btn" data-task="${esc(t.id)}" data-st="open">Put back</button>` : ""}<button class="btn" data-task="${esc(t.id)}" data-st="done">Done</button><button class="btn" data-task="${esc(t.id)}" data-st="cancelled">Cancel</button>` : ""}
     </div>`;
   const label = {blocked: "Blocked", claimed: "Taken", open: "Open — anyone can take these", done: "Done", cancelled: "Cancelled"};
   return `
@@ -953,13 +981,14 @@ function work() {
       <span style="width:84px;flex:none">${c.agent.startsWith("human") || c.agent.startsWith("supervisor") ? tag("frozen", "red") : st(c.mode)}</span>
       <div class="main">${fileLink(c.resource)} <span class="muted">· ${agentLink(c.agent)}</span>${c.reason ? `<div class="muted small">${esc(c.reason)}</div>` : ""}</div>
       <span class="side">ends in ${dur(Math.max(0, c.expires - Date.now()))}</span>
-      <button class="btn" data-release="${c.id}">Unlock</button></div>`).join("") : `<div class="empty">Nothing is locked.</div>`}`;
+      <button class="btn" data-release="${esc(c.id)}">Unlock</button></div>`).join("") : `<div class="empty">Nothing is locked.</div>`}`;
 }
 
 // ---- Branches: one compact line each; click for the branch's story
 const collides = w => (w.trial && w.trial.files) || [];
 function readiness(w) {
   const reasons = [];
+  if (!w.base) reasons.push("no base branch is known, so nothing was compared");
   if (w.dirty.length) reasons.push(`${plural(w.dirty.length + (w.more || 0), "file")} not committed`);
   const hit = collides(w);
   if (hit.length) reasons.push(`collides with ${w.base} on ${hit.slice(0, 3).join(", ")}${hit.length > 3 ? ` and ${hit.length - 3} more` : ""}`);
@@ -1009,7 +1038,7 @@ function branchPage() {
   return `
   <div class="faint small" style="margin-bottom:6px">${backLink("branches", "Branches")}</div>
   <h1 class="mono" style="font-size:26px">${esc(w.branch)}</h1>
-  <div class="sub">${w.agent ? `${agentLink(w.agent)} works here · ` : ""}folder ${esc(w.name)} · ${w.branch === w.base ? "this is the base branch" : `${plural(w.ahead, "commit")} ahead of ${esc(b.base)}, ${w.behind} behind`}</div>
+  <div class="sub">${w.agent ? `${agentLink(w.agent)} works here · ` : ""}folder ${esc(w.name)} · ${w.branch === w.base ? "this is the base branch" : !w.base ? "no base branch is known" : `${plural(w.ahead, "commit")} ahead of ${esc(b.base)}, ${w.behind} behind`}</div>
   <div style="margin:-12px 0 10px;display:flex;gap:6px;flex-wrap:wrap">
     ${w.dirty.length ? `<button class="btn" data-diff="${esc(w.path)}">See uncommitted changes</button>` : ""}
     ${agent && agent.status !== "active" && w.dirty.length ? `<button class="btn primary" data-wake-commit="${esc(agent.id)}" data-branch="${esc(w.branch)}">Wake to commit…</button>` : ""}
@@ -1032,22 +1061,22 @@ function knowledge() {
   ${ds.length ? ds.map(d => `<div class="row">
       <div class="main"><span class="title">${esc(d.title)}</span> <span class="tags">${d.status !== "active" ? st(d.status) : ""}${d.topic ? tag(d.topic, "purple") : ""}</span>
         ${d.choice ? `<div class="choice">${esc(d.choice)}</div>` : ""}
-        ${d.rationale ? `<div class="muted ${clc("r:" + d.id)}" data-cl="r:${d.id}">${esc(d.rationale)}</div>` : ""}
+        ${d.rationale ? `<div class="muted ${clc("r:" + d.id)}" data-cl="r:${esc(d.id)}">${esc(d.rationale)}</div>` : ""}
         <div class="meta"><span><b>By</b> ${agentLink(d.by)}</span>${d.scope.length ? `<span><b>Applies to</b> ${d.scope.map(fileLink).join(", ")}</span>` : ""}${d.supersedes ? `<span><b>Replaces</b> ${esc((S.decisions.find(x => x.id === d.supersedes) || {}).title || d.supersedes)}</span>` : ""}</div>
       </div>
       <span class="side">${ago(d.created)}</span>
-      ${d.status === "active" ? `<button class="btn" data-dec="${d.id}">Revoke</button>` : ""}
+      ${d.status === "active" ? `<button class="btn" data-dec="${esc(d.id)}">Revoke</button>` : ""}
     </div>`).join("") : `<div class="empty">No decisions recorded.</div>`}
   <h2>Notes <span class="n">${ms.length}${S.memories_archived ? ` · ${S.memories_archived} archived` : ""}</span></h2>
   ${S.memories_archived ? `<div class="faint small" style="margin:-4px 0 8px">Notes marked wrong leave after 14 days, outdated ones nobody re-confirmed after 30. Archived notes stay in the history; your assistant can find and restore them (state_recall with all).</div>` : ""}
   ${ms.length ? ms.map(m => `<div class="row">
       <div class="main"><span class="title">${esc(m.title)}</span> <span class="tags">${m.status !== "active" ? st(m.status) : ""}${m.confirmations ? tag("confirmed by " + (m.confirmations + 1), "green") : ""}</span>
-        <div class="muted ${clc("m:" + m.id)}" data-cl="m:${m.id}">${esc(m.body)}</div>
+        <div class="muted ${clc("m:" + m.id)}" data-cl="m:${esc(m.id)}">${esc(m.body)}</div>
         ${m.status_reason ? `<div class="small" style="color:var(--orange);margin-top:2px">${esc(m.status_reason)}</div>` : ""}
         <div class="meta"><span><b>From</b> ${m.provenance.map(agentLink).join(", ")}</span>${m.anchors.length ? `<span><b>About</b> ${m.anchors.map(a => fileLink(a.resource)).join(", ")}</span>` : ""}</div>
       </div>
       <span class="side">${ago(m.updated)}</span>
-      ${m.status !== "active" ? `<button class="btn primary" data-mem="${m.id}" data-st="active">Still true</button>` : ""}${m.status !== "invalid" ? `<button class="btn" data-mem="${m.id}" data-st="invalid">Wrong</button>` : ""}
+      ${m.status !== "active" ? `<button class="btn primary" data-mem="${esc(m.id)}" data-st="active">Still true</button>` : ""}${m.status !== "invalid" ? `<button class="btn" data-mem="${esc(m.id)}" data-st="invalid">Wrong</button>` : ""}
     </div>`).join("") : `<div class="empty">No shared notes yet.</div>`}`;
 }
 
@@ -1069,9 +1098,9 @@ function agentsPage() {
   const attOf = id => S.attention.filter(x => needs(x) && (x.agents || []).includes(id)).length;
   const row = (a, depth) => {
     const i = a.intention || {}, plan = i.plan || [], now = plan.find(p => p.status === "in_progress");
-    const what = a.paused ? `<span style="color:var(--orange)">Paused: ${esc(a.paused.reason || "by you")}</span>` : now ? esc(now.text) : i.text ? esc(i.text) : `<span class="faint">no stated goal</span>`;
-    return `<div class="row" style="padding-left:${8 + depth * 22}px" data-agent-link="${a.id}">
-      <span class="dot ${agentStatus(a)}"></span>
+    const what = a.paused ? `<span style="color:var(--orange)">${pausedBy(a.paused)}</span>` : now ? esc(now.text) : i.text ? esc(i.text) : `<span class="faint">no stated goal</span>`;
+    return `<div class="row" style="padding-left:${8 + depth * 22}px" data-agent-link="${esc(a.id)}">
+      <span class="dot ${esc(agentStatus(a))}"></span>
       <div class="main"><span class="title">${esc(depth ? "↳ " + who(a.id).split(" ↳ ").pop() : who(a.id))}</span> <span class="faint small mono">${esc(a.branch || "")}</span>
         <div class="faint small clip">${what}${plan.length ? ` · ${plan.filter(p => p.status === "completed").length}/${plan.length}` : ""}${a.editing && a.editing.length ? ` · ${plural(a.editing.length, "file")} changed` : ""}</div></div>
       <span class="side">${attOf(a.id) ? tag(attOf(a.id) + " need you", "red") : ""}<span class="when">${a.status === "active" ? "now" : ago(a.last_seen)}</span></span>
@@ -1095,11 +1124,11 @@ function agentsPage() {
   const deps = [...pairs.values()].sort((x, y) => y.open - x.open || y.changed - x.changed || y.files.size - x.files.size);
 
   // timeline: one lane per agent, a tick per step, last two hours
-  const span = 2 * 3600e3, t0 = Date.now() - span;
+  const span = LANES_MS, t0 = Date.now() - span;
   const lanes = list.filter(a => a.last_seen >= t0).slice(0, 14);
-  const ticks = id => EVENTS.filter(e => e.actor === id && e.ts >= t0);
+  const ticks = id => (LANES || EVENTS).filter(e => e.actor === id && e.ts >= t0);
   const color = k => ({conflict_opened: "var(--red)", contract_changed: "var(--orange)", decision_recorded: "#4f6bed", commit: "#0f9d58", notified: "var(--yellow)"})[k] || "var(--faint)";
-  const timeline = lanes.length ? `<div style="position:relative;margin-top:6px">${lanes.map(a => `<div class="row small" style="align-items:center"><span class="clip" style="width:190px;flex:none"><a class="link" data-agent-link="${a.id}">${esc(who(a.id))}</a></span>
+  const timeline = lanes.length ? `<div style="position:relative;margin-top:6px">${lanes.map(a => `<div class="row small" style="align-items:center"><span class="clip" style="width:190px;flex:none"><a class="link" data-agent-link="${esc(a.id)}">${esc(who(a.id))}</a></span>
       <div style="position:relative;flex:1;height:14px;border-bottom:1px solid var(--line)">${ticks(a.id).map(e => `<i title="${esc(clock(e.ts) + " " + e.text)}" style="position:absolute;left:${((e.ts - t0) / span * 100).toFixed(2)}%;bottom:0;width:2px;height:${["touched", "intention"].includes(e.kind) ? 6 : 12}px;background:${color(e.kind)}"></i>`).join("")}</div></div>`).join("")}
     <div class="faint small" style="display:flex;justify-content:space-between;margin-left:202px"><span>2 h ago</span><span>1 h ago</span><span>now</span></div></div>` : `<div class="empty">Nobody did anything in the last two hours.</div>`;
 
@@ -1229,19 +1258,19 @@ function agentPage() {
   const wakeLine = w ? `<div class="small" style="margin:6px 0;color:${w.status === "running" ? "var(--accent)" : w.status === "failed" ? "var(--red)" : "var(--muted)"}">${w.status === "running" ? `Waking it up — started ${ago(w.started)}` : w.status === "failed" ? `Waking failed ${ago(w.finished)}${w.how ? " (" + esc(w.how) + ")" : ""}` : `Woken ${ago(w.started)}: ${esc(w.how)}, finished ${ago(w.finished)}`} · “${esc(w.text)}” <span class="faint mono" title="${esc(w.log)}">log: ${esc(w.log.split("/").pop())}</span></div>` : "";
   return `
   <div class="faint small" style="margin-bottom:6px">${backLink("home", "Workspace")}</div>
-  <h1 style="display:flex;align-items:center;gap:10px"><span class="dot ${status}" style="width:10px;height:10px"></span>${esc(v.label)}</h1>
-  <div class="sub">${esc(v.kind)} · branch <span class="mono">${esc(v.branch || "—")}</span> · ${{active: "working", idle: `quiet for ${dur(s.quiet_for_ms)}`, paused: "paused", ended: "session ended"}[status] || status} · session ${dur(s.session_ms)} · last seen ${ago(v.last_seen)}</div>
+  <h1 style="display:flex;align-items:center;gap:10px"><span class="dot ${esc(status)}" style="width:10px;height:10px"></span>${esc(v.label)}</h1>
+  <div class="sub">${esc(v.kind)} · branch <span class="mono">${esc(v.branch || "—")}</span> · ${{active: "working", idle: `quiet for ${dur(s.quiet_for_ms)}`, paused: "paused", ended: "session ended"}[status] || esc(status)} · session ${dur(s.session_ms)} · last seen ${ago(v.last_seen)}</div>
   <div style="display:flex;gap:6px;flex-wrap:wrap;margin:-12px 0 6px">
-    <button class="btn solid" data-msg-agent="${v.id}">Message</button>
-    ${v.status !== "active" && !(w && w.status === "running") ? `<button class="btn primary" data-wake="${v.id}">Wake…</button>` : ""}
-    ${v.paused ? `<button class="btn" data-resume="${v.id}">Resume</button>` : `<button class="btn" data-pause="${v.id}">Pause</button>`}
+    <button class="btn solid" data-msg-agent="${esc(v.id)}">Message</button>
+    ${v.status !== "active" && !(w && w.status === "running") ? `<button class="btn primary" data-wake="${esc(v.id)}">Wake…</button>` : ""}
+    ${v.paused ? `<button class="btn" data-resume="${esc(v.id)}">Resume</button>` : `<button class="btn" data-pause="${esc(v.id)}">Pause</button>`}
     ${v.files.some(f => f.uncommitted) && v.worktree ? `<button class="btn" data-diff="${esc(v.worktree)}">See changes</button>` : ""}
-    ${v.locks.length ? `<button class="btn" data-release-all="${v.id}">Unlock its files</button>` : ""}
+    ${v.locks.length ? `<button class="btn" data-release-all="${esc(v.id)}">Unlock its files</button>` : ""}
   </div>
   ${inline}${wakeLine}${report}
 
   <h2>Now</h2>
-  ${v.paused ? `<div style="color:var(--orange)">Paused by ${esc(who(v.paused.by))}${v.paused.reason ? ": " + esc(v.paused.reason) : ""}</div>` : ""}
+  ${v.paused ? `<div style="color:var(--orange)">${pausedBy(v.paused)}</div>` : ""}
   <div>${i.text ? esc(i.text) : `<span class="faint">Hasn't said what it's doing.</span>`}</div>
   ${plan.length ? `<div style="margin-top:6px">${plan.map(p => `<div class="small ${p.status === "completed" ? "faint" : p.status === "in_progress" ? "" : "muted"}">${p.status === "completed" ? "✓" : p.status === "in_progress" ? "→" : "·"} ${esc(p.text)}</div>`).join("")}</div>` : ""}
   ${v.last_tool ? `<div class="faint small" style="margin-top:6px">Last action: ${esc(v.last_tool)} ${esc(rel(v.last_target, v.worktree))} · ${ago(v.last_ts)}</div>` : ""}
@@ -1349,7 +1378,7 @@ function bindLinks(root) {
   root.querySelectorAll("[data-agent-name]").forEach(el => el.onclick = () => { const a = S.agents.find(x => who(x.id) === el.dataset.agentName); if (a) go("agent", a.id); });
 }
 async function doAct(method, params, done) {
-  try { await rpc(method, Object.assign({by: "human"}, params)); toast(done || "Done"); openInput = null; schedule(); } catch {}
+  try { await rpc(method, Object.assign({by: "human"}, params)); toast(done || "Done"); openInput = null; schedule(); return true; } catch { return false; }
 }
 function ask(item, placeholder, label, run, allowEmpty, value, hint) { openInput = {item, placeholder, label, run, allowEmpty, value, hint}; render(); }
 function bind(root) {
@@ -1404,7 +1433,7 @@ function bind(root) {
   document.querySelectorAll("[data-br-all]").forEach(el => el.onclick = () => { brAll = el.dataset.brAll === "1"; render(); });
   const brIn = document.getElementById("br-q"); if (brIn) brIn.oninput = () => { brQ = brIn.value; render(); const n = document.getElementById("br-q"); n.focus(); n.setSelectionRange(n.value.length, n.value.length); };
   const affIn = document.getElementById("aff-q"); if (affIn) affIn.oninput = () => { affQ = affIn.value; affLimit = 30; render(); const n = document.getElementById("aff-q"); n.focus(); n.setSelectionRange(n.value.length, n.value.length); };
-  on("#mark-seen", () => { seen = {v: S.version, t: Date.now()}; store.set("seen", seen); firstSeen.v = S.version; firstSeen.t = Date.now(); render(); });
+  on("#mark-seen", () => { seen = {v: S.version, t: Date.now()}; store.set("seen", seen); firstSeen.t = Date.now(); SINCE = {v: S.version, kinds: {}, more: false}; render(); });
   on("[data-pause]", el => ask("agent", "Why pause it? It will see this.", "Pause", t => doAct("agent.control", {id: el.dataset.pause, paused: true, reason: t}, "Paused")));
   on("[data-wake]", el => wakeAsk("agent", el.dataset.wake, (AGENT && AGENT.files.some(f => f.uncommitted)) ? "Continue where you left off, then commit your work with a clear message." : "Continue where you left off."));
   on("[data-diff]", el => go("diff", el.dataset.diff));
@@ -1433,20 +1462,24 @@ function presets(kind) {
 
 // ------------------------------------------------------------------ ⌘K palette
 let palSel = 0, palItems = [];
-function freeze(f) {
-  const reason = prompt(`Freeze ${f}? Agents with hooks will not be able to edit it. Why?`, "under review");
+// a path is one of the project the page shows; with all of them on the page the palette asks which
+const inProject = (f, proj) => !proj || f.startsWith("/") || f.includes(":") ? f : `file:${proj}/${f.replace(/^\.\//, "")}`;
+const freezeIn = () => PROJ || projects().length < 2 ? [PROJ || projects()[0] || ""] : projects();
+function freeze(f, proj = freezeIn()[0]) {
+  const where = projects().length > 1 && inProject(f, proj) !== f ? ` in ${pname(proj)}` : "";
+  const reason = prompt(`Freeze ${f}${where}? Agents with hooks will not be able to edit it. Why?`, "under review");
   if (reason === null) return;
-  const anyAgent = (S.agents.find(a => a.status !== "ended") || {}).id;
-  doAct("lock.freeze", {by: "human", resources: [f], as: anyAgent, reason}, "Frozen");
+  doAct("lock.freeze", {by: "human", resources: [inProject(f, proj)], reason}, "Frozen" + where);
 }
 function paletteItems(q) {
   const raw = q; q = q.trim().toLowerCase();
   const out = [];
   for (const p of projects().length > 1 ? ["", ...projects()] : []) { const n = p ? pname(p) : "All projects"; if (p !== PROJ && q && (n.toLowerCase().includes(q) || "project".startsWith(q) || "switch".startsWith(q))) out.push({k: "Project", label: "Switch to " + n, run: () => { PROJ = p; store.set("project", p); render(); }}); }
-  const files = new Set();
+  const files = new Set(), homes = {}; // file -> the projects it is known in
+  const known = (f, repo) => { files.add(f); if (repo) (homes[f] = homes[f] || new Set()).add(repo); };
   for (const f of S.impact.files || []) files.add(f.res);
-  for (const a of S.agents) for (const f of a.editing || []) files.add(f);
-  for (const c of S.claims) files.add(short(c.resource));
+  for (const a of S.agents) for (const f of a.editing || []) known(f, a.repo);
+  for (const c of S.claims) known(short(c.resource), (String(c.resource).match(/^file:([^/]+)\//) || [])[1]);
   if (raw.toLowerCase().startsWith("pause")) {
     const n = q.slice(5).trim();
     for (const a of S.agents.filter(a => a.status !== "ended" && !a.paused && who(a.id).toLowerCase().includes(n))) out.push({k: "Pause", label: who(a.id), run: () => { go("agent", a.id); setTimeout(() => ask("agent", "Why pause it? It will see this.", "Pause", t => doAct("agent.control", {id: a.id, paused: true, reason: t}, "Paused")), 120); }});
@@ -1454,8 +1487,9 @@ function paletteItems(q) {
   }
   if (raw.toLowerCase().startsWith("freeze")) {
     const n = raw.slice(6).trim();
-    if (n) out.push({k: "Freeze", label: n, run: () => freeze(n)});
-    for (const f of [...files].filter(f => f.toLowerCase().includes(n.toLowerCase()) && f !== n).slice(0, 8)) out.push({k: "Freeze", label: f, run: () => freeze(f)});
+    const add = f => { for (const p of freezeIn().filter((p, i, all) => all.length < 2 || !homes[f] || homes[f].has(p))) out.push({k: "Freeze", label: f + (freezeIn().length > 1 ? ` in ${pname(p)}` : ""), run: () => freeze(f, p)}); };
+    if (n) add(n);
+    for (const f of [...files].filter(f => f.toLowerCase().includes(n.toLowerCase()) && f !== n).slice(0, 8)) add(f);
     return out;
   }
   const m = s => !q || s.toLowerCase().includes(q);
@@ -1566,7 +1600,7 @@ function webmcpTools() {
        if (!w) return textOut(`No branch matches. Known: ${S.worktrees.map(x => x.branch).join(", ")}`);
        await navigate("#branch/" + encodeURIComponent(w.path)); said("opened " + w.branch);
        const r = readiness(w), b = BRANCH || {};
-       return textOut([`${w.branch} — ${w.branch === w.base ? "base branch" : r.length ? "check before merging: " + r.join("; ") : "looks safe to merge"}`, `${w.ahead} ahead of ${w.base}, ${w.behind} behind; ${w.dirty.length + (w.more || 0)} uncommitted file(s).`, ...(b.ahead || []).map(c => `commit ${c.sha.slice(0, 7)} ${c.subject}`)].join("\n"), {worktree: w, log: b}); }},
+       return textOut([`${w.branch} — ${w.branch === w.base ? "base branch" : r.length ? "check before merging: " + r.join("; ") : "looks safe to merge"}`, `${w.base ? `${w.ahead} ahead of ${w.base}, ${w.behind} behind; ` : ""}${w.dirty.length + (w.more || 0)} uncommitted file(s).`, ...(b.ahead || []).map(c => `commit ${c.sha.slice(0, 7)} ${c.subject}`)].join("\n"), {worktree: w, log: b}); }},
     {name: "open_file", title: "Open a file", annotations: RO,
      description: "Open everything about one file across agents and branches: who edits or reads it, who depends on it, its public API, versions per branch, decisions and notes, history.",
      inputSchema: {type: "object", properties: {path: {type: "string", description: "repo-relative path, e.g. server/auth.ts"}}, required: ["path"]},
@@ -1590,7 +1624,7 @@ function webmcpTools() {
        if (a.method === "ui.open") { await navigate("#" + a.params.page + (a.params.arg ? "/" + encodeURIComponent(a.params.arg) : "")); said(a.label); return textOut("Opened."); }
        const params = Object.assign({by: "human", agent: "human"}, a.params);
        if (a.method === "note.send") params.text = text || params.text; if (a.method === "conflict.resolve") params.note = text || "handled via the human's assistant"; if (a.method === "agent.wake" && text) params.text = text;
-       const r = await rpc(a.method, params); said(`${a.label} — ${it.title}`); schedule(); return textOut(`Done: ${a.label} on "${it.title}". ${r && r.text ? r.text : ""}`); }},
+       const r = await rpc(a.method, params); if (a.method === "agent.wake") await answered(it); said(`${a.label} — ${it.title}`); schedule(); return textOut(`Done: ${a.label} on "${it.title}". ${r && r.text ? r.text : ""}`); }},
     {name: "message_agent", title: "Message agents", annotations: ACTS,
      description: "Send the human's message to one agent or to everyone; it sees it on its next step (or immediately if it runs with channels). Only when the human asked.",
      inputSchema: {type: "object", properties: {agent: {type: "string", description: "agent, or omit for everyone"}, text: {type: "string"}}, required: ["text"]},
@@ -1604,9 +1638,12 @@ function webmcpTools() {
        const r = action === "wake" ? await rpc("agent.wake", {by: "human", id: a.id, text: text || "Continue where you left off."}) : await rpc("agent.control", {by: "human", id: a.id, paused: action === "pause", reason: text});
        said(`${action} ${who(a.id)}`); schedule(); return textOut((r && r.text) || "Done."); }},
     {name: "freeze_files", title: "Freeze files", annotations: {...ACTS, destructiveHint: true},
-     description: "Freeze files or folders (trailing *) so no agent edits them, for 4 hours or until unlocked. Only when the human asked.",
-     inputSchema: {type: "object", properties: {paths: {type: "array", items: {type: "string"}}, reason: {type: "string"}}, required: ["paths", "reason"]},
-     execute: async ({paths, reason}) => { await whenLoaded(); const r = await rpc("lock.freeze", {by: "human", resources: paths, reason}); await navigate("#work"); said("froze " + paths.join(", ")); return textOut(r.granted === false ? "Some paths are locked by an agent: " + JSON.stringify(r.denied) : "Frozen."); }},
+     description: "Freeze files or folders (trailing *) so no agent edits them, for 4 hours or until unlocked. The paths are of the project the page shows, unless one is named. Only when the human asked.",
+     inputSchema: {type: "object", properties: {paths: {type: "array", items: {type: "string"}}, project: {type: "string", description: "the project's name, when the page shows all of them"}, reason: {type: "string"}}, required: ["paths", "reason"]},
+     execute: async ({paths, project, reason}) => { await whenLoaded();
+       const of = project ? projects().filter(p => p === project || pname(p) === project) : freezeIn();
+       if (project ? of.length !== 1 : of.length > 1) return textOut(`Which project? ${projects().join(", ")}. Nothing was frozen.`);
+       const r = await rpc("lock.freeze", {by: "human", resources: paths.map(f => inProject(f, of[0])), reason}); await navigate("#work"); said("froze " + paths.join(", ")); return textOut(r.granted === false ? "Some paths are locked by an agent: " + JSON.stringify(r.denied) : "Frozen."); }},
   ];
 }
 async function registerWebMCP() {

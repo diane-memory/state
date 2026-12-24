@@ -4,7 +4,7 @@
 use std::future::IntoFuture;
 use crate::engine::Engine;
 use crate::usage::fail;
-use crate::{address, api, callers, cloud, cloud_api, connect, daemon, data_dir, edge, git, hub, localauth, premerge, semantic, watch};
+use crate::{address, api, cloud, cloud_api, connect, daemon, data_dir, edge, git, hub, localauth, premerge, semantic, watch};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -27,23 +27,43 @@ async fn listen(addr: &str) -> TcpListener {
 /// `state serve [--local | --upstream URL --token T]`
 pub fn local(cfg: hub::Config) {
     let dir = data_dir();
+    // it stays with this folder, and the agents it wakes find it, whatever a later `state up` is given
+    let _ = std::fs::create_dir_all(&dir);
+    let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
+    std::env::set_var("STATE_DIR", &dir);
+    // the log has one writer
+    if let Some(pid) = daemon::holder() {
+        fail(format!("a State daemon (pid {pid}) runs with {} already: `state status`", dir.display()))
+    }
     let engine = Engine::open(&dir).unwrap_or_else(|e| fail(format!("cannot open {}: {e}", dir.display())));
     let addr = address::listen();
     daemon::identity();
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().expect("runtime");
-    let spaces: Vec<hub::Space> = cfg.workspaces.iter().filter_map(|(u, c)| open_space(u, c, rt.handle())).collect();
-    let hub = Arc::new(hub::Hub { local: engine, spaces, cfg, sessions: Default::default(), operator_key: localauth::load_or_create(&dir) });
+    let (mut spaces, mut closed) = (vec![], vec![]);
+    for (url, conn) in &cfg.workspaces {
+        match open_space(url, conn, rt.handle()) {
+            Ok(space) => spaces.push(space),
+            Err(why) => {
+                eprintln!("state: {url} is not open here: {why}; its repositories stay on this machine until State is started again");
+                closed.push((url.clone(), why));
+            }
+        }
+    }
+    let hub = Arc::new(hub::Hub { local: engine, spaces, closed, cfg, saved: hub::Config::load_checked().unwrap_or_default().mark(), sessions: Default::default(), operator_key: localauth::load_or_create(&dir) });
+    hub.introduce();
     rt.block_on(async move {
         start_background(&hub);
         let listener = listen(&addr).await;
         say_started(&hub, &addr, &dir);
+        // (once the port is ours: no other daemon is at these runs)
+        std::iter::once(&hub.local).chain(hub.spaces.iter().map(|s| &s.engine)).for_each(crate::wake::take_up);
         let until = stopped(hub.clone());
         answer_until(until, |stop| axum::serve(listener, api::router(hub)).with_graceful_shutdown(stop).into_future()).await;
     });
 }
 
 /// What the daemon does beside answering.
-fn start_background(hub: &hub::Hub) {
+pub(crate) fn start_background(hub: &hub::Hub) {
     let edges: Vec<Arc<Engine>> = hub.spaces.iter().map(|s| s.engine.clone()).collect();
     let engine = hub.local.clone();
     for e in std::iter::once(&engine).chain(&edges) {
@@ -63,8 +83,7 @@ fn start_background(hub: &hub::Hub) {
             let (e, edges) = (engine.clone(), edges.clone());
             let _ = tokio::task::spawn_blocking(move || {
                 e.tick();
-                // a cloud workspace keeps its own time; only this machine can see that a process here is gone
-                edges.iter().for_each(|e| callers::bury(e));
+                edges.iter().for_each(|e| e.look_here());
             })
             .await;
         }
@@ -126,36 +145,37 @@ async fn stopped(hub: Arc<hub::Hub>) {
 
 /// One edge per connected workspace: hooks are answered locally from a replica; facts go up
 /// through an outbox; decisions come from the cloud.
-fn open_space(url: &str, conn: &hub::Conn, handle: &tokio::runtime::Handle) -> Option<hub::Space> {
+fn open_space(url: &str, conn: &hub::Conn, handle: &tokio::runtime::Handle) -> Result<hub::Space, String> {
     // the cloud knows this machine by its token's name: worktree ids are "<name>:<path>"
     let who = connect::session(url, &conn.token, Duration::from_secs(5)).ok();
     let name = who.as_ref().and_then(|w| w["name"].as_str()).unwrap_or(&conn.name).to_string();
     if name.is_empty() {
-        eprintln!("state: cannot reach {url} and do not know this machine's name there yet; its repositories stay on this machine until State is started again");
-        return None;
+        return Err("its server cannot be reached, and this machine's name there is not known yet".into());
     }
     if who.is_none() {
         eprintln!("state: {url} does not answer; working from the local copy, changes wait in the outbox");
     }
     let dir = data_dir().join("edge").join(hub::key(url));
-    let engine = Engine::open_edge(&dir, &name).inspect_err(|e| eprintln!("state: cannot open {}: {e}", dir.display())).ok()?;
+    let engine = Engine::open_edge(&dir, &name).map_err(|e| format!("cannot open {}: {e}", dir.display()))?;
     let f = edge::Follower::new(url, &conn.token, &name);
     match f.attach_store(&dir) {
         Ok(0) => {}
         Ok(n) => eprintln!("state edge: {n} batch(es) from the last run were not sent yet; sending them first"),
         Err(e) => eprintln!("state edge: outbox stays in memory only ({e})"),
     }
+    f.recall(&engine);
+    f.follows(&engine);
     *engine.follower.lock().unwrap() = Some(f.clone());
     let (f1, e1) = (f.clone(), engine.clone());
     std::thread::Builder::new().name("edge-uplink".into()).spawn(move || f1.uplink(e1)).expect("thread");
     let (f2, e2, h) = (f.clone(), engine.clone(), handle.clone());
     std::thread::Builder::new().name("edge-downlink".into()).spawn(move || f2.downlink(e2, h)).expect("thread");
-    Some(hub::Space { key: hub::key(url), url: url.to_string(), machine: name, engine, follower: f })
+    Ok(hub::Space { key: hub::key(url), url: url.to_string(), machine: name, engine, follower: f })
 }
 
 /// `state serve --cloud`
 pub fn cloud() {
-    let dir = data_dir();
+    let dir = crate::server_dir();
     // the test login must never reach a public server
     let public = std::env::var("STATE_PUBLIC_URL").is_ok_and(|u| !u.contains("://localhost") && !u.contains("://127.0.0.1"));
     if public && std::env::var("STATE_DEV_LOGIN").is_ok_and(|v| v == "1") {
@@ -177,7 +197,7 @@ pub fn cloud() {
             eprintln!("stopping: saving snapshots");
             let _ = tokio::task::spawn_blocking(move || c2.shutdown()).await;
         };
-        answer_until(shutdown, |stop| axum::serve(listener, cloud_api::router(c)).with_graceful_shutdown(stop).into_future()).await;
+        answer_until(shutdown, |stop| axum::serve(listener, cloud_api::router(c).into_make_service_with_connect_info::<std::net::SocketAddr>()).with_graceful_shutdown(stop).into_future()).await;
     });
     drop(rt);
     drop(keep);

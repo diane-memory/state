@@ -58,6 +58,12 @@
    "properties": {
     "released": {
      "type": "integer"
+    },
+    "held_by": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
     }
    },
    "required": [

@@ -29,6 +29,9 @@ def an_intention(srv):
     expect(r["ok"] is True and isinstance(r["notes"], list), f"{r}")
     i = srv.snapshot()["state"]["agents"][a.id]["intention"]
     expect(i and i["text"] == "migrate the users table" and i["resources"] == [res], f"{i}")
+    a.hook("UserPromptSubmit", prompt="yes, go on")
+    i = srv.snapshot()["state"]["agents"][a.id]["intention"]
+    expect((i["source"], i["text"], i["resources"]) == ("declared", "migrate the users table", [res]), f"a stated plan after a short prompt: {i}")
     r = srv.rpc("intent.set", {}, a, validate=False)
     expect(r.status == 400, f"intent.set without text: {r!r}")
 
@@ -126,6 +129,51 @@ def an_update_keeps_what_it_accepts(srv):
     expect(srv.snapshot()["state"]["tasks"][mine]["assignee"] == b.id, "a task for \"me\" is not the caller's")
 
 
+@check("M-TASK-8")
+def who_loses_a_task_hears_so(srv):
+    op = Operator(srv)
+    a, b, c = srv.agent(), srv.agent(), srv.agent()
+    for who, change in [(a, {"assignee": c.id}), (a, {"status": "open"}), (op, {"status": "open"}), (a, {"status": "cancelled"})]:
+        t = srv.ok("task.create", {"title": srv.uniq("taken")}, a)["id"]
+        srv.ok("task.claim", {"id": t}, b)
+        before = srv.version()
+        srv.ok("task.update", {"id": t, **change}, who)
+        told = [e["body"]["n"] for e in appended(srv, before, "notified") if e["body"]["n"]["agent"] == b.id]
+        expect(any(t in n["text"] for n in told), f"after {change} its holder heard: {told}")
+        expect("cancelled" in change.values() or [n["kind"] for n in told] == ["task_lost"], f"{told}")
+
+
+@check("M-NOTE-5")
+def a_report_to_the_human_is_told_from_a_question(srv):
+    a, op = srv.agent(), srv.operator()
+
+    def waits():
+        return [(q["text"], q.get("report", False)) for _, q in sorted(srv.snapshot()["state"].get("questions", {}).items(), key=lambda x: int(x[0])) if q["agent"] == a.id]
+
+    for text, report in [("cents or decimals", None), ("the prices are moved", True), ("may I drop the table?", True)]:
+        srv.ok("note.send", {"to": "human", "text": text, **({} if report is None else {"report": report})}, a)
+    expect(waits() == [("cents or decimals", False), ("the prices are moved", True), ("may I drop the table?", False)], f"{waits()}")
+    n = max(int(n) for n, q in srv.snapshot()["state"]["questions"].items() if q["agent"] == a.id and q.get("report"))
+    srv.ok("conflict.resolve", {"id": f"q{n}"}, op)
+    expect([t for t, _ in waits()] == ["cents or decimals", "may I drop the table?"], f"a report was read, and then: {waits()}")
+
+
+@check("M-TASK-9")
+def the_locks_of_a_task_go_with_it(srv):
+    a, b, c = srv.agent(), srv.agent(), srv.agent()
+    res = srv.uniq("db:handed")
+    t = srv.ok("task.create", {"title": srv.uniq("handed")}, a)["id"]
+    srv.ok("task.claim", {"id": t}, b)
+    expect(b.claim(res)["granted"], "claim")
+    srv.ok("task.update", {"id": t, "assignee": c.id}, a)
+    expect(c.claim(res)["granted"], "the new holder is kept out by who had the task before")
+    meant = srv.ok("task.create", {"title": srv.uniq("meant")}, a)["id"]
+    srv.ok("task.update", {"id": meant, "status": "open", "assignee": c.id}, a)
+    srv.ok("task.update", {"id": meant, "status": "cancelled"}, a)
+    held = [x["agent"] for x in srv.snapshot()["state"]["claims"].values() if x["resource"] == res]
+    expect(held == [c.id], f"a task that nobody took released a lock: {held}")
+
+
 @check("M-TASK-3", "M-TASK-7")
 def a_blocked_task_outlives_its_holder(srv):
     a, b, c = srv.agent(), srv.agent(), srv.agent()
@@ -141,6 +189,17 @@ def a_blocked_task_outlives_its_holder(srv):
     expect((got["status"], got["assignee"]) == ("blocked", None), f"after its holder ended: {got}")
     r = srv.ok("task.claim", {"id": t}, c)
     expect(r["claimed"] and any(n["text"] == "needs a key" for n in r["notes"]), f"{r}")
+
+
+@check("M-DEC-5")
+def a_narrower_decision_ends_the_old_one_for_all(srv):
+    a, b = srv.agent(), srv.agent()
+    old = srv.ok("decision.record", {"title": srv.uniq("Tabs everywhere"), "rationale": "one style"}, a)["id"]
+    srv.ok("notify.ack", {}, b)
+    before = srv.version()
+    new = srv.ok("decision.record", {"title": srv.uniq("Tabs in Go files"), "rationale": "the rest is formatted", "scope": [srv.uniq("file:conf/go")], "supersedes": old}, a)["id"]
+    told = [e["body"]["n"] for e in appended(srv, before, "notified") if e["body"]["n"]["agent"] == b.id]
+    expect(len(told) == 1 and told[0]["kind"] == "decision" and old in told[0]["text"] and new in told[0]["text"], f"who followed {old} heard: {told}")
 
 
 @check("M-DEC-1", "ID-1")
@@ -392,6 +451,29 @@ def an_agents_words_stay_its_own(srv):
     expect(r.status == 400 and not appended(srv, before, "note"), f"a message too long to deliver: {r!r}")
 
 
+@check("M-NOTE-4")
+def what_an_agent_writes_to_the_human_waits_for_them(srv):
+    a, b, op = srv.agent(), srv.agent(), srv.operator()
+
+    def waits():
+        return [n for n, q in sorted(srv.snapshot()["state"].get("questions", {}).items(), key=lambda x: int(x[0])) if q["agent"] == a.id]
+
+    def ask():
+        srv.ok("note.send", {"to": "human", "text": "cents or decimals?"}, a)
+        return waits()
+
+    asked = ask()
+    expect(len(asked) == 1, f"a note to the human does not wait for them: {asked}")
+    srv.ok("note.send", {"to": a.id, "text": "ask the human"}, b)
+    r = srv.rpc("conflict.resolve", {"id": f"q{asked[0]}"}, b, validate=False)
+    expect(r.json.get("ok") is False and waits() == asked, f"another agent settled it: {r!r}, {waits()}")
+    srv.ok("note.send", {"to": a.id, "text": "cents"}, op)
+    expect(not waits(), f"answered, and it still waits: {waits()}")
+    ask()
+    srv.ok("conflict.resolve", {"id": f"q{ask()[-1]}"}, op)
+    expect(not waits(), f"settled, and it still waits: {waits()}")
+
+
 @check("HOOK-11")
 def the_humans_word_comes_first(srv):
     a, b = srv.agent(), srv.agent()
@@ -468,7 +550,8 @@ def a_wake_up_in_the_cloud_is_a_request(srv):
     before = srv.version()
     srv.ok("agent.wake", {"id": a.id, "text": "go on", "by": "human conformance"}, op)
     reqs = [e for e in srv.events_since(before) if e["body"]["type"] == "wake_requested"]
-    expect(len(reqs) == 1 and reqs[0]["body"]["agent"] == a.id and reqs[0]["body"]["by"] == "human conformance" and reqs[0]["actor"] == "human conformance", f"{reqs}")
+    # (whoever the call names, it is the person behind the token)
+    expect(len(reqs) == 1 and reqs[0]["body"]["agent"] == a.id and reqs[0]["body"]["by"].startswith("human via ") and reqs[0]["actor"] == reqs[0]["body"]["by"], f"{reqs}")
 
 
 @check("M-CTL-1", "HTTP-4")

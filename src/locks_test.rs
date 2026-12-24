@@ -265,3 +265,33 @@ fn a_migration_is_released_by_its_number() {
     assert_eq!(call("claim.release", &claude, "migrations/0004_cents.sql")["released"], 1);
     assert_eq!(call("claim.acquire", &codex, "migrations/0004_dates.sql")["granted"], true);
 }
+
+/// `others` lets an agent give back another agent's lock, with a reason, when its human asks for that.
+/// A freeze, and any lock of the human or a supervisor, only they lift: the agent hears whom to ask.
+#[test]
+fn an_agent_lifts_no_lock_of_the_human() {
+    let f = crate::e2e_test::fixture("liftfreeze");
+    let (claude, codex) = (crate::sessions::agent_id("claude", "s-claude"), crate::sessions::agent_id("codex", "s-codex"));
+    let call = |method: &str, p: serde_json::Value| crate::rpc::call(&f.engine, method, &p);
+    let others = |who: &str, r: &str| call("claim.release", serde_json::json!({"agent": who, "resources": [r], "others": true, "reason": "it is in my way"}));
+    call("claim.acquire", serde_json::json!({"agent": claude, "resources": ["db:orders", "db:prod"]})).unwrap();
+    call("lock.freeze", serde_json::json!({"kind": "human", "resources": ["db:prod"], "reason": "release day"})).unwrap();
+    call("claim.acquire", serde_json::json!({"kind": "supervisor", "resources": ["db:staging"]})).unwrap();
+    let held = |r: &str| f.engine.read(|s| s.claims.values().filter(|c| c.resource == r).count());
+    for (r, n) in [("db:prod", 2), ("db:staging", 1)] {
+        let said = others(&codex, r);
+        assert!(said.is_err() && held(r) == n, "{r}: {said:?}, held {}", held(r));
+        let said = said.unwrap_err();
+        assert!(said.contains("state_tell") && said.contains("human") && said.contains("wait_s"), "{said}");
+    }
+    // without `others` it gives back its own beside the freeze, and another agent's with a reason
+    assert_eq!(call("claim.release", serde_json::json!({"agent": claude, "resources": ["db:prod"]})).unwrap()["released"], 1);
+    assert_eq!(others(&codex, "db:orders").unwrap()["released"], 1);
+    // whoever has the key lifts it: as the human, as a supervisor, from the dashboard
+    assert_eq!(others("human", "db:prod").unwrap()["released"], 1);
+    assert_eq!(call("claim.release", serde_json::json!({"by": "human", "resources": ["db:staging"]})).unwrap()["released"], 1);
+    // who asks without `others` hears whose it is
+    call("claim.acquire", serde_json::json!({"agent": claude, "resources": ["db:orders"]})).unwrap();
+    let r = call("claim.release", serde_json::json!({"agent": codex, "resources": ["db:orders"]})).unwrap();
+    assert!(r["released"] == 0 && r["held_by"].as_array().is_some_and(|h| h.len() == 1), "{r}");
+}

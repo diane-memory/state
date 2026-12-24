@@ -15,8 +15,12 @@ const CODE_EXT: &[&str] = &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"
 /// Contracts are hashed under a scheme: a contract computed by another scheme (an older State)
 /// is not comparable, so the first version seen under the new one becomes the baseline instead
 /// of a change everyone hears about. None: regular expressions; `t1`: syntax trees (tree-sitter);
-/// `t2`: with defaults, abstract members and private fields marked, and without formatting.
-const CONTRACT_SCHEME: &str = "t2";
+/// `t2`: with defaults, abstract members and private fields marked, and without formatting; `t3`: with
+/// the types of a file that its exports name, attributes of Python classes that have no annotation,
+/// the names taken out of an exported object, methods written as arrows, Vue's props, and without the
+/// bodies in a namespace. Where one of two machines still runs `t2`, a line that only one of them has
+/// is for the other a line that came or went with nobody using it.
+const CONTRACT_SCHEME: &str = "t3";
 
 fn contract_scheme(c: &str) -> &str {
     c.split_once(':').map(|x| x.0).unwrap_or("")
@@ -58,6 +62,9 @@ pub struct FileInfo {
     /// repo-relative paths this file imports
     pub imports: BTreeSet<String>,
     pub api_used: BTreeSet<String>,
+    /// of a path among them, the methods it is called with; none where the code does not say of each call
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub api_methods: BTreeMap<String, BTreeSet<String>>,
     pub api_provided: BTreeSet<String>,
     /// the text did not parse as a whole, so exports may be missing here
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -200,7 +207,18 @@ pub fn next_route(rel: &str) -> Option<String> {
     }
     let folder = format!("/{}", Path::new(rel).parent().and_then(|p| p.to_str()).unwrap_or(""));
     let route = folder.split("/app/").last().map(|s| format!("/{}", s.trim_start_matches('/'))).unwrap_or(folder);
+    // (`(shop)` only groups files, and `@modal` names a slot)
+    let route: String = route.split('/').filter(|p| !p.is_empty() && !p.starts_with(['(', '@'])).map(|p| format!("/{p}")).collect();
     norm_api(&route.trim_start_matches("/app").replace('[', ":").replace(']', ""))
+}
+
+/// Next.js pages router: the path that the default export of `pages/api/users/[id].ts` serves.
+fn next_page(rel: &str) -> Option<String> {
+    let (stem, ext) = rel.rsplit_once('.')?;
+    let at = if stem.starts_with("pages/api/") { 0 } else { stem.find("/pages/api/")? + 1 };
+    let route = stem[at..].strip_prefix("pages")?;
+    let route = route.strip_suffix("/index").unwrap_or(route).replace('[', ":").replace(']', "");
+    matches!(ext, "ts" | "js").then(|| norm_api(&route)).flatten()
 }
 
 /// The methods such a file serves: the functions it exports under their names.
@@ -242,15 +260,15 @@ fn from_syntax(at: Importer, content: &str, fx: Facts) -> FileInfo {
     let mut contract = fx.exports;
     // (a router of this file at no other path is as good as its routes)
     contract.extend(fx.mounts.iter().filter(|m| m.import.is_none() && norm_api(&m.prefix).is_some()).map(|m| mounted(m, &m.name, at.rel)));
-    let mut calls = fx.api_used;
+    let mut calls: Vec<(String, String)> = fx.api_method.into_iter().zip(fx.api_used).collect();
     for (n, i) in fx.imports.into_iter().enumerate() {
         let mounts: Vec<&Mount> = fx.mounts.iter().filter(|m| m.import == Some(n)).collect();
         match &i.from {
             Module::Js(spec) => {
                 let found = at.js(spec);
-                for (_, client, path) in fx.api_through.iter().filter(|(of, ..)| *of == n) {
+                for (_, client, method, path) in fx.api_through.iter().filter(|(of, ..)| *of == n) {
                     let base = found.as_ref().and_then(|p| at.cfg?.base_url(p, client)).unwrap_or_default();
-                    calls.push(join_route(&base, path));
+                    calls.push((method.clone(), join_route(&base, path)));
                 }
                 let Some(p) = found else {
                     info.missing.extend(spec.contains('/').then(|| module_name(spec).to_string()));
@@ -288,7 +306,15 @@ fn from_syntax(at: Importer, content: &str, fx: Facts) -> FileInfo {
         contract.extend(methods.iter().map(|m| format!("route {m} {p}")));
         info.api_provided.insert(p);
     }
-    info.api_used.extend(calls.iter().filter_map(|u| norm_api(u)).filter(|p| !info.api_provided.contains(p)));
+    if let Some(p) = next_page(at.rel).filter(|_| contract.iter().any(|l| l.starts_with("export default"))) {
+        contract.insert(format!("route ANY {p}"));
+        info.api_provided.insert(p);
+    }
+    for (method, path) in calls.iter().filter_map(|(m, u)| Some((m, norm_api(u)?))).filter(|(_, p)| !info.api_provided.contains(p)) {
+        info.api_methods.entry(path.clone()).or_default().insert(method.clone());
+        info.api_used.insert(path);
+    }
+    info.api_methods.retain(|_, m| !m.contains(""));
     info.surface(at.rel, contract, &format!("{CONTRACT_SCHEME}:"))
 }
 
@@ -300,7 +326,7 @@ fn mounted(m: &Mount, name: &str, from: &str) -> String {
 /// `from package import a, b` takes modules of the package, and names that its `__init__.py` has.
 fn python_import(at: Importer, i: &Import, mounts: &[&Mount], contract: &mut BTreeSet<String>, info: &mut FileInfo) {
     let Module::Py { dots, module, whole } = &i.from else { return };
-    let names: Vec<&str> = i.names.keys().map(|n| n.as_str()).filter(|_| !whole).collect();
+    let names: Vec<&str> = i.names.keys().map(|n| n.as_str()).filter(|n| !whole && !n.starts_with(crate::contracts::PATCHED)).collect();
     let found = at.python(dots, module, &names);
     let modules: Vec<&str> = found.iter().filter_map(|(_, n)| *n).collect();
     // what a package does not have as a module may be one that is yet to be written
@@ -375,6 +401,16 @@ router.post('/api/auth/login', async (req, res) => { res.json(await login(req.bo
         let h = analyze("server/auth.ts", &src3, &exists, None);
         assert_eq!(f.contract, h.contract, "body edits keep the contract");
         assert_ne!(f.hash, h.hash);
+    }
+
+    #[test]
+    fn next_serves_a_file_at_the_path_of_its_folders() {
+        for (rel, path) in [("src/app/api/users/[id]/route.ts", "/api/users/*"), ("app/(shop)/api/(a)/users/route.ts", "/api/users"), ("web/app/(shop)/api/@x/users/route.ts", "/api/users")] {
+            assert_eq!(next_route(rel).as_deref(), Some(path), "{rel}");
+        }
+        for (rel, path) in [("pages/api/users.ts", Some("/api/users")), ("src/pages/api/users/[id].js", Some("/api/users/*")), ("web/pages/api/index.ts", Some("/api")), ("src/pages/api/Users.tsx", None), ("pages/users.ts", None), ("mypages/api/users.ts", None)] {
+            assert_eq!(next_page(rel).as_deref(), path, "{rel}");
+        }
     }
 
     #[test]

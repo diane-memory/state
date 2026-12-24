@@ -33,8 +33,25 @@ pub struct TraceDb {
 }
 
 impl TraceDb {
-    pub fn open(dir: &Path) -> rusqlite::Result<TraceDb> {
-        let conn = Connection::open(dir.join("traces.db"))?;
+    /// The file in `dir`. Nothing needs what is in it, so it never keeps State from starting: a
+    /// damaged one is set aside for a new one, and without any the calls are kept in memory.
+    pub fn open(dir: &Path, problems: &mut Vec<String>) -> rusqlite::Result<TraceDb> {
+        let file = || Self::on(Connection::open(dir.join("traces.db"))?);
+        let why = match file() {
+            Err(err) => err.to_string(),
+            db => return db,
+        };
+        if crate::store::damaged(&why) {
+            if let (Ok(aside), Ok(db)) = (crate::store::set_aside(dir, "traces.db"), file()) {
+                problems.push(format!("traces.db, the history of tool calls, was damaged ({why}) and begins anew; locks, tasks and decisions are not in it. The damaged file is kept beside it as {aside}"));
+                return Ok(db);
+            }
+        }
+        problems.push(format!("traces.db, the history of tool calls, cannot be opened ({why}), so it is not kept on disk; locks, tasks and decisions are not in it"));
+        Self::on(Connection::open_in_memory()?)
+    }
+
+    fn on(conn: Connection) -> rusqlite::Result<TraceDb> {
         crate::store::tune(&conn)?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS traces(

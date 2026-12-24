@@ -134,6 +134,26 @@ def code_files_inform_and_serial_files_bind(srv):
         expect(r["granted"] is False, f"{path} is serial but was granted twice: {r}")
 
 
+@check("RES-6", "M-FREEZE-1", "LOCK-1")
+def a_folder_is_all_that_is_in_it(srv):
+    op = Operator(srv)
+    a, b = srv.agent(), srv.agent()
+    repo = srv.uniq("repo")
+    for i, name in enumerate(["db/migrations/", "db/migrations/**", "db//./migrations/*", "db/migrations"]):
+        root = f"file:{repo}{i}/"
+        r = a.claim(root + name)
+        expect(r["granted"], f"{name}: {r}")
+        expect([c["agent"] for c in claims_on(srv, [root + "db/migrations/*"])] == [a.id], f"a claim on {name} does not hold the folder: {r}")
+        expect(b.claim(root + "db/migrations/0002_x.sql")["granted"] is False, f"{name} was claimed and a file in it granted")
+        expect(srv.ok("claim.release", {"resources": [root + name]}, a)["released"] == 1, f"released by the name {name}")
+    r = srv.ok("lock.freeze", {"resources": [f"file:{repo}/web/src/"], "reason": "conformance"}, op)
+    expect(b.claim(f"file:{repo}/web/src/main.ts")["granted"] is False, f"a file in a frozen folder was granted: {r}")
+    before = srv.version()
+    for who, method in [(a, "claim.acquire"), (op, "lock.freeze")]:
+        r = srv.rpc(method, {"resources": [f"file:{repo}/web/**/*.ts"], "reason": "conformance"}, who, validate=False)
+        expect(r.status == 400 and srv.version() == before, f"{method} on a pattern that holds nothing: {r!r}")
+
+
 @check("RES-5")
 def a_migration_number_is_one_resource(srv):
     a, b = srv.agent(), srv.agent()
@@ -172,6 +192,23 @@ def a_refusal_tells_the_holder(srv):
     before = srv.version()
     expect(b.claim(res, retry=True)["granted"] is False, "retry")
     expect(not [e for e in srv.events_since(before) if e["body"]["type"] == "claim_blocked"], "a retry appended claim_blocked")
+
+
+@check("LOCK-4", "LOCK-5", "LOCK-10")
+def a_claim_made_again_keeps_who_waits(srv):
+    a, b = srv.agent(), srv.agent()
+    res = srv.uniq("db:again")
+    expect(a.claim(res, ttl_s=60)["granted"], "claim")
+    until = claims_on(srv, [res])[0]["expires"]
+    expect(b.claim(res)["granted"] is False, "b waits")
+    r = a.claim(res, ttl_s=600)
+    expect(r["granted"] and r["expires_in_s"] <= 60, f"claimed again while somebody waits: {r}")
+    held = claims_on(srv, [res])
+    expect([(list(c["waiters"]), c["expires"]) for c in held] == [([b.id], until)], f"who waits, and until when it is held: {held}")
+    before = srv.version()
+    srv.ok("claim.release", {"resources": [res]}, a)
+    told = [e["body"]["n"] for e in srv.events_since(before) if e["body"]["type"] == "notified"]
+    expect([n for n in told if n["agent"] == b.id and n["kind"] == "lock_free"], f"who waited was not told that it is free: {told}")
 
 
 @check("LOCK-7", "M-CLAIM-2", "ID-1")
@@ -215,6 +252,28 @@ def a_freeze_binds_code(srv):
     expect(r["granted"] is False, f"a frozen code file was granted: {r}")
 
 
+@check("LOCK-12")
+def an_agent_lifts_no_lock_of_the_human(srv):
+    op = Operator(srv)
+    a, b = srv.agent(), srv.agent()
+    mine, frozen = srv.uniq("db:mine"), srv.uniq("db:frozen")
+    expect(a.claim(mine)["granted"], "claim")
+    srv.ok("lock.freeze", {"resources": [frozen], "reason": "conformance"}, op)
+    # (an operator's token that speaks as an agent is what a connected machine sends for one)
+    asks = [("agent", b, {})] + ([("machine", op, {"agent": b.id})] if srv.profile == "cloud" else [])
+    for who, asker, p in asks:
+        for res in [frozen] + ([mine] if srv.profile == "cloud" else []):
+            r = srv.rpc("claim.release", {**p, "resources": [res], "others": True, "reason": "conformance"}, asker, validate=False)
+            expect(not r.ok or r.result["released"] == 0, f"{who}: released {res}: {r!r}")
+            expect(who == "machine" or srv.profile == "cloud" or r.status == 400, f"a refusal that says nothing: {r!r}")
+            expect(len(claims_on(srv, [res])) == 1, f"{who}: the lock on {res} is gone")
+    if srv.profile == "local":
+        r = srv.ok("claim.release", {"resources": [mine], "others": True, "reason": "conformance"}, b)
+        expect(r["released"] == 1, f"on one machine an agent gives back another's lock, with a reason: {r}")
+    r = srv.ok("claim.release", {"resources": [frozen], "others": True, "reason": "conformance"}, op)
+    expect(r["released"] == 1, f"the human did not lift the freeze: {r}")
+
+
 @check("LOCK-10")
 def a_lost_lock_and_a_free_one_are_told(srv):
     op = Operator(srv)
@@ -230,6 +289,18 @@ def a_lost_lock_and_a_free_one_are_told(srv):
     free = [n for n in told if n["agent"] == b.id and n["kind"] == "lock_free"]
     expect(lost, f"the holder was not told its lock was taken: {told}")
     expect(free, f"the waiter was not told the lock is free (SHOULD): {told}")
+
+
+@check("M-CLAIM-6")
+def an_operator_that_names_nothing_releases_only_its_own(srv):
+    op = Operator(srv)
+    a = srv.agent()
+    res = srv.uniq("db:kept")
+    expect(a.claim(res)["granted"], "claim")
+    srv.ok("claim.release", {"by": "human", "reason": "conformance"}, op)
+    srv.ok("claim.release", {"reason": "conformance"}, op)
+    held = [c["agent"] for c in srv.snapshot()["state"]["claims"].values() if c["resource"] == res]
+    expect(held == [a.id], f"a release that names nothing took an agent's claim: {held}")
 
 
 @check("M-CLAIM-1", "HTTP-4")
@@ -317,8 +388,10 @@ def random_concurrent_operations_keep_the_table(srv):
 
 @check("LOCK-8", "G-TABLE-2")
 def renewals_only_while_the_lease_lives(srv):
-    """Over the whole log: every claim_renewed is for a claim that was still live when it was appended."""
-    claims = {}
+    """Over the whole log: every claim_renewed is for a claim that was still live when it was appended,
+    and that no live agent of another family waited for."""
+    agents = srv.snapshot()["state"]["agents"]
+    claims, over = {}, set()
     bad = []
     for e in srv.events_since(0):
         b = e["body"]
@@ -326,13 +399,31 @@ def renewals_only_while_the_lease_lives(srv):
             claims[b["claim"]["id"]] = dict(b["claim"])
         elif b["type"] == "claim_released":
             claims.pop(b["id"], None)
+        elif b["type"] == "claim_blocked" and b["claim"] in claims:
+            claims[b["claim"]]["waiters"] = {**claims[b["claim"]].get("waiters", {}), b["agent"]: e["ts"]}
+        elif b["type"] == "agent_state":
+            (over.add if b["status"] == "ended" else over.discard)(b["agent"])
         elif b["type"] == "claim_renewed":
             c = claims.get(b["id"])
-            if c is None or c["expires"] <= e["ts"]:
+            if c is None or c["expires"] <= e["ts"] or any(w not in over and w in agents and not same_family(agents, w, c["agent"]) for w in c["waiters"]):
                 bad.append(e["seq"])
             elif c:
                 c["expires"] = b["expires"]
-    expect(not bad, f"claim_renewed for a claim that was not live, at seq {bad[:10]}")
+    expect(not bad, f"claim_renewed for a claim that was not live or that somebody waited for, at seq {bad[:10]}")
+
+
+@check("LOCK-8", slow=True)
+def a_lease_somebody_waits_for_is_not_renewed(srv):
+    a, b = srv.agent(), srv.agent()
+    mine, wanted = srv.uniq("db:mine"), srv.uniq("db:wanted")
+    expect(a.claim([mine, wanted], ttl_s=30)["granted"], "claim")
+    expect(b.claim(wanted)["granted"] is False, "b waits")
+    before = srv.version()
+    time.sleep(17)
+    a.hook("UserPromptSubmit", prompt="at work")
+    ids = {c["id"]: c["resource"] for c in claims_on(srv, [mine, wanted])}
+    renewed = [ids.get(e["body"]["id"]) for e in srv.events_since(before) if e["body"]["type"] == "claim_renewed"]
+    expect(wanted not in renewed, f"renewed though somebody waits: {renewed}")
 
 
 @check("LOCK-9", "G-TABLE-2", "HOOK-5", slow=True)

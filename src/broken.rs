@@ -14,6 +14,7 @@ use crate::shell::{base, commands_in, runs_code, Command};
 use crate::words::quote_to;
 use serde_json::Value;
 use std::collections::BTreeSet;
+use std::path::Path;
 
 /// How many runs a worktree keeps.
 const KEPT: usize = 8;
@@ -134,7 +135,7 @@ pub fn outcome(engine: &Engine, agent: &str, cmd: &str, cwd: &str, input: &Value
     if ran[i + 1..].iter().any(|(_, c)| moves_on(c, ok)) {
         return None;
     }
-    let at = engine.git_info(&dir.to_string_lossy()).filter(|i| !i.root.is_empty())?;
+    let at = engine.place(&dir.to_string_lossy()).filter(|i| !i.root.is_empty())?;
     let below = std::fs::canonicalize(dir).ok()?.strip_prefix(&at.root).ok()?.to_string_lossy().to_string();
     if elsewhere(&ran[i].1, dir, &at.root) {
         return None;
@@ -147,9 +148,35 @@ pub fn outcome(engine: &Engine, agent: &str, cmd: &str, cwd: &str, input: &Value
     if OWN.iter().chain(ASKED).any(|o| error.contains(o)) || error.contains(" deselected") && !fails(&error) || !ok && ["No space left on device", "signal: 9"].iter().any(|o| out.contains(o)) {
         return None;
     }
+    if !ok && not_installed(Path::new(&at.root), dir, &out) {
+        return None;
+    }
     let (command, error) = if engine.edge.is_some() { sealed(&command, &error) } else { (command, error) };
     let command = if below.is_empty() { command } else { format!("cd {below} && {command}") };
     Some(Outcome { agent: agent.into(), at, command: clip(&command, 200), ok, error, ts: now_ms() })
+}
+
+/// Whether a check failed for a package that this copy has not installed: a new worktree or clone has
+/// none. It says something about the commit when the packages are there and the project does not ask
+/// for the one that is missing.
+fn not_installed(root: &Path, dir: &Path, out: &str) -> bool {
+    // (`./cart` and `/w/src/cart.js` are the project's own)
+    let after = |said: &str| out.split_once(said).and_then(|(_, r)| r.split('\'').next()).filter(|m| !m.is_empty() && !m.starts_with(['.', '/', '~', '#']) && !m.starts_with("@/"));
+    // the project's folders, from where it ran up to the root
+    let dirs = || dir.ancestors().take_while(|d| d.starts_with(root)).chain([root]);
+    let asks = |files: &[&str], package: &str| {
+        let asks = |text: String| text.to_lowercase().contains(&package.to_lowercase());
+        dirs().flat_map(|d| files.iter().map(move |f| d.join(f))).filter_map(|f| std::fs::read_to_string(f).ok()).any(asks)
+    };
+    if let Some(module) = ["Cannot find module '", "Cannot find package '"].iter().find_map(|s| after(s)) {
+        let parts = if module.starts_with('@') { 2 } else { 1 };
+        let package = module.split('/').take(parts).collect::<Vec<_>>().join("/");
+        return !dirs().any(|d| d.join("node_modules").is_dir()) || asks(&["package.json"], &format!("\"{package}\""));
+    }
+    let Some(module) = after("No module named '").and_then(|m| m.split('.').next()) else { return false };
+    let ours = dirs().flat_map(|d| [d.to_path_buf(), d.join("src")]).any(|d| d.join(module).is_dir() || d.join(format!("{module}.py")).is_file());
+    const ASKED: &[&str] = &["pyproject.toml", "requirements.txt", "requirements-dev.txt", "setup.py", "setup.cfg", "Pipfile", "environment.yml"];
+    !ours && (asks(ASKED, module) || !dirs().any(|d| ASKED.iter().any(|f| d.join(f).is_file())))
 }
 
 /// What a machine tells its team of a command and its error: shell commands and errors stay on the
@@ -360,8 +387,8 @@ fn short(commit: &str) -> &str {
 fn on_it(s: &State, agent: &str, commit: &str) -> Option<String> {
     let names = |t: &str| t.contains(short(commit));
     let said = s.agents.values().filter(|a| a.status != "ended" && !s.same_family(&a.id, agent)).find_map(|a| {
-        let plan = a.intention.as_ref().filter(|i| i.source == "declared" && names(&i.text)).map(|i| (i.ts, &i.text));
-        let task = || s.tasks.values().find(|t| t.status == "claimed" && t.holder() == Some(&a.id) && (names(&t.title) || names(&t.detail))).map(|t| (t.taken.unwrap_or(t.updated), &t.title));
+        let plan = a.intention.as_ref().and_then(|i| i.said()).filter(|(t, _)| names(t)).map(|(t, ts)| (ts, t));
+        let task = || s.tasks.values().find(|t| t.status == "claimed" && t.holder() == Some(&a.id) && (names(&t.title) || names(&t.detail))).map(|t| (t.taken.unwrap_or(t.updated), t.title.as_str()));
         plan.or_else(task).map(|(ts, text)| (a, ts, text))
     })?;
     let (a, ts, text) = said;

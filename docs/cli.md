@@ -22,9 +22,14 @@ nothing. Agent configs are only extended: everything else in them keeps its orde
 and each file gets a `.before-state` copy the first time. A file that is not plain JSON is left
 alone, and `state up` says that this agent has no hooks.
 
+Where `CLAUDE_CONFIG_DIR` or `CODEX_HOME` names another settings folder in your shell, that folder is
+wired, and the usual one (`~/.claude`, `~/.codex`) too if it is there: agents started from a desktop
+read that one. It is remembered, so `state up` and `state down --unwire` from any other shell reach it too. After State was installed in another place, `state up` puts the hooks and MCP
+servers right; an MCP server with settings of your own it leaves to you, and says so.
+
 If another program holds the port, it says so and changes nothing. `STATE_ADDR=127.0.0.1:7788 state
 up` picks another address and remembers it (`~/.state/addr`), so hooks, MCP servers and later
-commands find it. A daemon that runs on the old address moves: a data folder has one daemon. After an upgrade, `state up` restarts the daemon with the new build.
+commands find it. A daemon that runs on the old address moves: a data folder has one daemon. `STATE_DIR=/data/state state up` picks another data folder (run `state down` first if State runs with the old one), and is remembered in the same way (`~/.state/dir`). After an upgrade, `state up` restarts the daemon with the new build.
 
 ### `state status`
 
@@ -188,7 +193,9 @@ What it cost the agents
     99.3  notes per agent-hour, 2.3 of them urgent
 ```
 
-Only what happened is listed. An agent-hour is an hour of an agent's steps; breaks longer than 20
+Only what happened is listed: news counts once an agent has heard it, and a change that went on
+counts once for each agent that heard of it, however often it was told. (The run above was counted
+before that rule, by every notice State made.) An agent-hour is an hour of an agent's steps; breaks longer than 20
 minutes do not count. A last line gives the share of what agents read that came from State's hooks, counted since the
 daemon started.
 
