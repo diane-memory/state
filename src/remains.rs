@@ -43,7 +43,7 @@ fn lies(s: &State, now: Ms, me: &str, o: &str, res: &str) -> bool {
     let version = |a: &str| s.files.get(res)?.get(folder(s, a, res)?).map(|f| &f.hash);
     let same_text = version(me).is_some() && version(me) == version(o);
     let there = folder(s, o, res).and_then(|w| s.worktrees.get(w)).is_some_and(|w| unsettled(s, o, res, now) || committed(s, &w.path, path_of(res)) > 0 || !knows_the_commits(s, w));
-    there && !s.same_family(me, o) && !one_folder(s, me, o, res) && !same_text && carries(s, o, res, now, false)
+    there && !s.same_party(me, o) && !one_folder(s, me, o, res) && !same_text && carries(s, o, res, now, false)
 }
 
 /// Whether State has seen every commit that the copy is ahead by. Then a file that none of them names

@@ -52,7 +52,7 @@ fn copies(engine: &Engine, me: &str) -> Option<(Worktree, Vec<Copy>)> {
         let mine = s.worktrees.get(s.agents.get(me)?.worktree.as_ref()?)?;
         let ready = |o: &&Worktree| {
             let pushed = !o.upstream.is_empty() && o.upstream == mine.upstream && o.unpushed == 0;
-            o.path != mine.path && o.repo == mine.repo && !o.head.is_empty() && o.head != mine.head && (o.one_store(mine) || pushed) && !o.agent.as_ref().is_some_and(|a| s.same_family(a, me))
+            o.path != mine.path && o.repo == mine.repo && !o.head.is_empty() && o.head != mine.head && (o.one_store(mine) || pushed) && !o.agent.as_ref().is_some_and(|a| s.same_party(a, me))
         };
         let copy = |o: &Worktree| Copy { at: o.clone(), who: o.agent.as_ref().map_or_else(|| o.name.clone(), |a| owner(s, a)), shared: o.one_store(mine) };
         Some((mine.clone(), s.worktrees.values().filter(ready).map(copy).collect()))

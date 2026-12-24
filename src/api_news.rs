@@ -248,7 +248,7 @@ fn last_read(s: &State, res: &str, agent: &str) -> Ms {
 /// family, not twice, only to live sessions, and not to who has the new version before their eyes.
 fn may_hear(s: &State, res: &str, cc: &ContractChange, to: &Link) -> bool {
     let (itself, same_copy) = (to.dep == res, same_copy(s, cc, to.agent));
-    // (a member of the family with a worktree of its own counts by itself: `one_party`)
+    // (a teammate counts by itself, and so does a member of the family with a worktree of its own: `one_party`)
     let place = s.agents.get(to.agent).and_then(|a| a.worktree.as_ref());
     let apart = cc.agent.as_deref().is_some_and(|a| s.same_family(a, to.agent) && !one_party(s, a, cc.worktree.as_ref(), to.agent, place));
     let party = |a: &str| if apart { a.to_string() } else { s.family_key(a) };

@@ -22,9 +22,9 @@ pub fn one_folder(s: &State, a: &str, b: &str, resource: &str) -> bool {
 /// Whether two agents are one party to a change `a` made in the folder `at`: a session and its
 /// subagents share a task and, unless a subagent was given a worktree of its own, the copy they
 /// work in. Members in different folders (`b` works in `bt`) can break each other's work as any
-/// two sessions can.
+/// two sessions can, and so can the members of an agent team in one folder (`State::apart`).
 pub fn one_party(s: &State, a: &str, at: Option<&String>, b: &str, bt: Option<&String>) -> bool {
-    a == b || s.same_family(a, b) && (at.is_none() || bt.is_none() || at == bt)
+    a == b || s.same_party(a, b) && (at.is_none() || bt.is_none() || at == bt)
 }
 
 /// The files `agent` changed since `since`, each with the time of its last change.
@@ -217,7 +217,7 @@ pub fn taken_out(s: &State, by: &str, resource: &str, place: &str, removed: &[St
     out
 }
 
-/// The files changed and not committed in the folder `place` that others outside `agent`'s family
+/// The files changed and not committed in the folder `place` that others than `agent`'s own party
 /// edited there, the latest edit first: (file, who made it, when, whether `agent` edited it too).
 pub fn unfinished_by_others(s: &State, agent: &str, place: &str, now: Ms) -> Vec<(String, String, Ms, bool)> {
     let Some(w) = s.worktrees.get(place) else { return vec![] };
@@ -231,8 +231,8 @@ pub fn unfinished_by_others(s: &State, agent: &str, place: &str, now: Ms) -> Vec
         let Some(touched) = s.touches.get(&format!("{files}{path}")) else { continue };
         let since = committed(s, place, path).max(now - 24 * 3_600_000);
         let open: Vec<(&String, Ms)> = touched.iter().filter(|(_, t)| t.worktree.as_deref() == Some(place) && t.last_write >= since).map(|(a, t)| (a, t.last_write)).collect();
-        let mine = open.iter().any(|(a, _)| s.same_family(a, agent));
-        if let Some((who, at)) = open.into_iter().filter(|(a, _)| !s.same_family(a, agent)).max_by_key(|(_, at)| *at) {
+        let mine = open.iter().any(|(a, _)| s.same_party(a, agent));
+        if let Some((who, at)) = open.into_iter().filter(|(a, _)| !s.same_party(a, agent)).max_by_key(|(_, at)| *at) {
             out.push((path.to_string(), format!("{}{}", s.agent_label(who), if s.session_open(who) { "" } else { ", session ended" }), at, mine));
         }
     }

@@ -8,7 +8,7 @@ use crate::observe::overlay;
 use crate::steps::Who;
 
 /// Who changed a file: the session whose command ran when it changed. With several, their common
-/// lead if they are one family, else nobody. When no command ran, `otherwise`, unless the file is
+/// lead if they are one party, else nobody. When no command ran, `otherwise`, unless the file is
 /// older than that session.
 pub fn writer(engine: &Engine, place: &str, root: &str, rel: &str, res: &str, otherwise: Option<&str>) -> Option<String> {
     let at = changed_at(root, rel);
@@ -31,11 +31,12 @@ pub fn session(engine: &Engine, who: Who) -> Option<Option<String>> {
     }
 }
 
-/// The session these agents all belong to, themselves or as its subagents.
+/// The session these agents all belong to, themselves or as its subagents. None with a teammate among
+/// them: the others would hear of the lead's change, which it did not make.
 fn common_lead(engine: &Engine, all: &[String]) -> Option<String> {
     engine.read(|s| {
         let first = s.agents.get(all.first()?)?;
-        if !all.iter().all(|a| s.same_family(a, &first.id)) {
+        if !all.iter().all(|a| s.same_family(a, &first.id) && s.agents.get(a).is_some_and(|a| !a.teammate)) {
             return None;
         }
         s.agents.values().find(|a| a.kind == first.kind && a.session == first.family()).map(|a| a.id.clone())
@@ -80,7 +81,7 @@ pub fn working_in(engine: &Engine, path: &str) -> Vec<Agent> {
 fn shared_writer(engine: &Engine, path: &str, res: &[String]) -> Option<Option<String>> {
     let now = now_ms();
     let live = working_in(engine, path);
-    if live.iter().filter(|a| !a.is_subagent()).count() < 2 {
+    if live.iter().filter(|a| a.stands_alone()).count() < 2 {
         return None;
     }
     let last = |a: &str| -> Ms { engine.read(|s| res.iter().map(|r| s.touches.get(r).and_then(|m| m.get(a)).map(|t| t.last_write).unwrap_or(0)).max().unwrap_or(0)).max(res.iter().map(|r| overlay(engine, a, "write", r)).max().unwrap_or(0)) };

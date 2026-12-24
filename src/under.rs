@@ -29,7 +29,7 @@ pub fn news(s: &State, place: &str, by: Option<&str>, verb: &str, files: &[Repla
         for (dep, own) in std::iter::once((&f.resource, true)).chain(f.users.iter().map(|u| (u, false))) {
             for (a, how) in agents_on(s, dep, now - OVERLAP_WINDOW, now) {
                 let here = s.agents.get(&a).map(|x| x.worktree.as_deref() == Some(place)).unwrap_or(false);
-                if !here || by.map(|b| s.same_family(b, &a)).unwrap_or(false) {
+                if !here || by.map(|b| s.same_party(b, &a)).unwrap_or(false) {
                     continue;
                 }
                 let link = match (own, how) {

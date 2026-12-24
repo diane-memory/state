@@ -220,7 +220,7 @@ pub fn about(engine: &Engine, agent: &str, files: &[String]) -> Vec<String> {
     let news = |id: &str| !shown.get(id).is_some_and(|t| now - t < REMEMBERS_MS);
     let touches = |r: &str| files.iter().any(|f| patterns_overlap(r, f));
     let found: Vec<(String, String)> = engine.read(|s| {
-        let others = |by: &str| !s.same_family(by, agent);
+        let others = |by: &str| !s.same_party(by, agent);
         let mut ds: Vec<&Decision> = s.decisions.values().filter(|d| d.status == "active" && news(&d.id) && others(&d.by) && d.scope.iter().any(|r| touches(r))).collect();
         ds.sort_by_key(|d| (!is_operator(&d.by), std::cmp::Reverse(d.created)));
         let mut ms: Vec<&Memory> = s.memories.values().filter(|m| m.live() && news(&m.id) && m.provenance.iter().any(|a| others(a)) && m.anchors.iter().any(|a| touches(&a.resource))).collect();
@@ -307,7 +307,7 @@ pub fn news(engine: &Engine, agent: &str) -> Option<String> {
             .memories
             .values()
             .filter(|m| upto.as_ref().map_or(m.created > since, |(len, id)| nth(m) > (*len, id.as_str())) && m.live() && m.anchors.is_empty() && !shown.contains(&m.id))
-            .filter(|m| m.provenance.first().is_some_and(|by| !s.same_family(by, agent) && s.agents.get(agent).is_some_and(|a| crate::reactor::together(s, by, a))))
+            .filter(|m| m.provenance.first().is_some_and(|by| !s.same_party(by, agent) && s.agents.get(agent).is_some_and(|a| crate::reactor::together(s, by, a))))
             .collect();
         new.sort_by_key(|m| std::cmp::Reverse(nth(m)));
         let titles: Vec<String> = new.iter().take(3).map(|m| format!("{} ({}, {})", quote(&m.title), m.id, s.agent_label(&m.provenance[0]))).collect();

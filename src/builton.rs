@@ -152,7 +152,7 @@ fn uses<'a>(s: &'a State, idx: &Index, now: Ms, me: &str, res: &str) -> Vec<Use<
     for c in open {
         let (Some(by), Some(place)) = (c.agent.as_deref(), s.worktrees.get(&c.worktree)) else { continue };
         // (merged where it is to go, it is everybody's with the next pull)
-        if s.same_family(me, by) || place.ahead == 0 && place.branch != place.base {
+        if s.same_party(me, by) || place.ahead == 0 && place.branch != place.base {
             continue;
         }
         for f in c.files.iter().filter(|f| elsewhere[place.path.as_str()].contains(f.as_str())).map(|f| file_res(&c.repo, f)) {
@@ -178,7 +178,7 @@ fn uses<'a>(s: &'a State, idx: &Index, now: Ms, me: &str, res: &str) -> Vec<Use<
                     if known.is_none() || asked(&mine.path).is_empty() {
                         let before = broken.len();
                         broken.extend(asked(&place.path).iter().filter_map(|a| shown(a, &names, theirs.names.is_empty())));
-                        not_mine |= broken.len() > before && cc.agent.as_deref().is_some_and(|a| !s.same_family(a, me));
+                        not_mine |= broken.len() > before && cc.agent.as_deref().is_some_and(|a| !s.same_party(a, me));
                     }
                 }
             }

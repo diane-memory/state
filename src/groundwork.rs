@@ -50,7 +50,7 @@ pub fn on_leaving(s: &State, idx: &Index, now: Ms, o: &str, out: &mut Vec<Body>)
     let mut left: BTreeMap<String, (Vec<String>, OnTop, String)> = BTreeMap::new();
     for c in open(s, now).filter(|c| c.agent.as_deref() == Some(o)) {
         for res in c.files.iter().map(|f| file_res(&c.repo, f)) {
-            let readers = s.touches.get(&res).into_iter().flatten().filter(|(me, _)| live(s, me) && !s.same_family(me, o) && behind(s, idx, now, me, c, &res));
+            let readers = s.touches.get(&res).into_iter().flatten().filter(|(me, _)| live(s, me) && !s.same_party(me, o) && behind(s, idx, now, me, c, &res));
             for me in readers.map(|(me, _)| me.clone()).collect::<Vec<_>>() {
                 let Some(mine) = on_top(s, idx, now, &me, &res) else { continue };
                 let (files, ..) = left.entry(me).or_insert_with(|| (vec![], mine, c.branch.clone()));
@@ -98,7 +98,7 @@ fn tell(s: &State, idx: &Index, now: Ms, me: &str, there: &[&CommitRec], only: O
     // the neighbour's copy -> its files, and what of mine builds on the first
     let mut found: BTreeMap<(&str, &str), (Vec<String>, OnTop)> = BTreeMap::new();
     for c in there {
-        let Some(by) = c.agent.as_deref().filter(|by| !s.same_family(me, by)) else { continue };
+        let Some(by) = c.agent.as_deref().filter(|by| !s.same_party(me, by)) else { continue };
         for f in c.files.iter().filter(|f| only.is_none_or(|o| o == *f)) {
             let res = file_res(&c.repo, f);
             if !behind(s, idx, now, me, c, &res) || told(s, me, &res) {

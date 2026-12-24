@@ -316,7 +316,7 @@ fn read_again(engine: &Engine, w: &WtScan, look: &Look, check: &BTreeSet<String>
     let first = new.len() + gone.len();
     let status: HashMap<&String, &str> = look.files.iter().map(|(f, status)| (f, status.as_str())).collect();
     // in a shared folder: what git replaced under the other sessions, and who had it do so
-    let shared = moves.is_some() && working_in(engine, dir).iter().filter(|a| !a.is_subagent()).count() > 1;
+    let shared = moves.is_some() && working_in(engine, dir).iter().filter(|a| a.stands_alone()).count() > 1;
     let mut replaced: Vec<Replaced> = Vec::new();
     let (mut bodies, mut seen): (Vec<Body>, Seen) = Default::default();
     let mut output = 0;

@@ -93,13 +93,16 @@ struct Work {
     wrote: BTreeSet<String>,
     claims: Vec<String>,
     plan: Vec<String>,
+    /// all it ever planned: one step may name a file, and the next another
+    planned: BTreeSet<String>,
     ended: bool,
     /// a changed file this agent read in its own copy, and the exports that copy has
     copy: Option<(String, Vec<String>)>,
 }
 
 /// The statement: an agent hears of a change to `res` by `author` exactly when it isn't in the
-/// author's session family (the author or its subagents), is a live session (or the human or the
+/// author's session family (the author or its subagents) or is `apart` from the author in it (a teammate
+/// and its lead, two teammates), is a live session (or the human or the
 /// supervisor), what is new in the change since it was told asks something, its copy of
 /// `res` doesn't already have the new version, and it is linked to the change: it reads, edits,
 /// claims or plans to change a file that depends on `res`, or edits, claims or plans to change `res`.
@@ -107,12 +110,13 @@ struct Work {
 /// none; the changes here come from no copy in particular, and `a_change_reaches_who_…` and
 /// the proof of `offered_for_the_file` cover that case.)
 #[allow(clippy::too_many_arguments)]
-fn should_hear(a: &str, w: &Work, family: impl Fn(&str) -> String, author: &str, res: &str, deps: &[String], exports: &[String], asks: bool) -> bool {
+fn should_hear(a: &str, w: &Work, s: &crate::model::State, author: &str, res: &str, deps: &[String], exports: &[String], asks: bool) -> bool {
+    let apart = s.apart(a, author);
     let works = |d: &str| w.wrote.contains(d) || w.claims.iter().any(|c| claim_covers(c, d));
     let plans = |d: &str| w.plan.iter().any(|p| patterns_overlap(p, d));
     let linked = deps.iter().any(|d| w.read.contains(d) || works(d) || plans(d)) || works(res) || plans(res);
     let has_it = w.copy.as_ref().map(|(r, e)| r == res && e == exports).unwrap_or(false);
-    family(a) != family(author) && !w.ended && asks && linked && !has_it
+    (s.family_key(a) != s.family_key(author) || apart) && !w.ended && asks && linked && !has_it
 }
 
 #[test]
@@ -132,14 +136,14 @@ fn state_tells_exactly_whom_the_statement_says() {
         let engine = crate::engine::Engine::open(&dir.join(round.to_string())).unwrap();
         let mut work: BTreeMap<String, Work> = BTreeMap::new();
         let mut everyone: Vec<String> = vec!["human".into()];
-        // fresh agents every round, half of them with a copy of their own, and two subagents of the
-        // first session
+        // fresh agents every round, half of them with a copy of their own, and two subagents and two
+        // teammates of the first session
         let mut agents: Vec<String> = Vec::new();
-        for k in 0..9 {
+        for k in 0..11 {
             let session = if k < 7 { format!("r{round}-s{k}") } else { format!("r{round}-s0/sub{k}") };
             let id = crate::sessions::agent_id("claude", &session);
             let worktree = (k % 2 == 0).then(|| format!("/w/{round}-{k}"));
-            engine.commit(&id, None, vec![Body::AgentSeen { agent: id.clone(), kind: "claude".into(), name: "claude".into(), session, cwd: "/r".into(), repo: Some("/r".into()), worktree, branch: None, teammate: false }]).unwrap();
+            engine.commit(&id, None, vec![Body::AgentSeen { agent: id.clone(), kind: "claude".into(), name: "claude".into(), session, cwd: "/r".into(), repo: Some("/r".into()), worktree, branch: None, teammate: k > 8 }]).unwrap();
             agents.push(id);
         }
         let worktree_of = |a: &str| engine.read(|s| s.agents.get(a).and_then(|x| x.worktree.clone()));
@@ -183,6 +187,7 @@ fn state_tells_exactly_whom_the_statement_says() {
                     4 if a != "human" => {
                         let resources = vec![pool[rand(pool.len() as u64) as usize].clone()];
                         engine.commit(a, None, vec![Body::Intention { agent: a.clone(), text: "work on the shop's login flow and its callers".into(), resources: resources.clone(), source: "tool".into(), plan: vec![] }]).unwrap();
+                        w.planned.extend(resources.iter().cloned());
                         w.plan = resources;
                     }
                     _ => {}
@@ -206,7 +211,7 @@ fn state_tells_exactly_whom_the_statement_says() {
         }
         // the author: often the first session, whose subagents then are its family
         let author = if rand(3) == 0 { agents[0].clone() } else { agents[rand(agents.len() as u64) as usize].clone() };
-        let family = |a: &str| engine.read(|s| s.family_key(a));
+        let another = |a: &str| engine.read(|s| !s.same_party(a, &author));
         // the change, then more work, then a follow-up by the same author that adds an export: nobody
         // is told. Then one that breaks another: everyone linked is.
         let more: Vec<String> = vec![new[0].clone(), "export function g(a)".into()];
@@ -219,7 +224,7 @@ fn state_tells_exactly_whom_the_statement_says() {
             let now_told: BTreeSet<String> = engine.read(|s| s.contract_changes.get(&res).map(|c| c.notified.clone()).unwrap_or_default());
             // (the follow-up asks something only of who has not heard of the change it is a part of)
             let asks = |a: &String| pass != 1 || !heard.contains(a) && work[a].copy.as_ref().is_none_or(|(_, e)| *e != new);
-            let expected: BTreeSet<String> = everyone.iter().filter(|a| should_hear(a, &work[*a], &family, &author, &res, &deps, to, asks(a))).cloned().collect();
+            let expected: BTreeSet<String> = everyone.iter().filter(|a| engine.read(|s| should_hear(a, &work[*a], s, &author, &res, &deps, to, asks(a)))).cloned().collect();
             // (news still waiting is brought up to date, which tells nobody twice)
             let fresh: BTreeSet<String> = done.events.iter().filter_map(|e| match &e.body { Body::Notified { n } if n.kind == "contract_changed" => Some(n.agent.clone()), _ => None }).filter(|a| pass != 1 || !heard.contains(a)).collect();
             assert_eq!(fresh, expected, "round {round}, pass {pass}: told {fresh:?}, the statement says {expected:?}");
@@ -235,7 +240,7 @@ fn state_tells_exactly_whom_the_statement_says() {
                         let mut w = work[a].clone();
                         act(a, &mut w, &mut rand);
                         let fresh = |old: &BTreeSet<String>, new: &BTreeSet<String>| new.difference(old).any(|r| *r == res || deps.contains(r));
-                        let planned = w.plan.iter().any(|r| *r == res || deps.contains(r));
+                        let planned = w.planned.iter().any(|r| *r == res || deps.contains(r));
                         if planned || fresh(&work[a].read, &w.read) || fresh(&work[a].wrote, &w.wrote) {
                             touched.insert(a.clone());
                         }
@@ -244,7 +249,7 @@ fn state_tells_exactly_whom_the_statement_says() {
                 }
                 let now_told: BTreeSet<String> = engine.read(|s| s.contract_changes.get(&res).map(|c| c.notified.clone()).unwrap_or_default());
                 let late: BTreeSet<String> = now_told.difference(&heard).cloned().collect();
-                assert!(late.is_subset(&touched) && late.iter().all(|a| family(a) != family(&author)), "round {round}: told late {late:?}, touched {touched:?}");
+                assert!(late.is_subset(&touched) && late.iter().all(|a| another(a)), "round {round}: told late {late:?}, touched {touched:?}");
                 told_late += late.len();
                 heard = now_told;
             }

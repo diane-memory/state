@@ -354,7 +354,7 @@ fn seen_by(s: &State, repo: &str, agent: &str, now: Ms, have: &BTreeSet<String>)
         if failed.iter().any(|d| same(d, f) && either_way(s, repo, d)) {
             continue;
         }
-        let (mine, others): (Vec<&Run>, Vec<&Run>) = failed.iter().filter(|o| same(o, f)).partition(|o| s.same_family(&o.by, agent));
+        let (mine, others): (Vec<&Run>, Vec<&Run>) = failed.iter().filter(|o| same(o, f)).partition(|o| s.same_party(&o.by, agent));
         let mut by: Vec<String> = Vec::new();
         for o in &others {
             let label = s.agent_label(&o.by);
@@ -363,7 +363,7 @@ fn seen_by(s: &State, repo: &str, agent: &str, now: Ms, have: &BTreeSet<String>)
             }
         }
         let passed = mended(s, repo, f);
-        if passed.is_some_and(|(_, r)| s.same_family(&r.by, agent)) {
+        if passed.is_some_and(|(_, r)| s.same_party(&r.by, agent)) {
             continue;
         }
         let passed = passed.map(|(w, r)| {
@@ -371,7 +371,7 @@ fn seen_by(s: &State, repo: &str, agent: &str, now: Ms, have: &BTreeSet<String>)
             (r.commit.clone(), format!("passed again for {} {}, at {}{pushed}", s.agent_label(&r.by), ago(now - r.ts), short(&r.commit)))
         });
         let maybe = known(s, repo).filter(|(_, r)| r.ok && !r.open && covers(&r.command, &f.command)).map(|(_, r)| r.commit.clone()).collect();
-        let fix = known(s, repo).find(|(w, r)| r.open && r.commit == w.head && r.mends.contains(&f.commit) && !s.same_family(&r.by, agent));
+        let fix = known(s, repo).find(|(w, r)| r.open && r.commit == w.head && r.mends.contains(&f.commit) && !s.same_party(&r.by, agent));
         let fix = fix.map(|(_, r)| format!(" It passes for {} with changes not committed yet.", s.agent_label(&r.by)));
         let hand = fix.or_else(|| on_it(s, agent, &f.commit).map(|w| format!(" {w}"))).unwrap_or_default();
         out.push(Broken { run: (*f).clone(), mine: !mine.is_empty(), since: others.first().map(|o| o.ts).unwrap_or(f.ts), by, passed, maybe, hand });
@@ -386,7 +386,7 @@ fn short(commit: &str) -> &str {
 /// Who else says it is on a broken commit: it names it in what it announced, or in its task.
 fn on_it(s: &State, agent: &str, commit: &str) -> Option<String> {
     let names = |t: &str| t.contains(short(commit));
-    let said = s.agents.values().filter(|a| a.status != "ended" && !s.same_family(&a.id, agent)).find_map(|a| {
+    let said = s.agents.values().filter(|a| a.status != "ended" && !s.same_party(&a.id, agent)).find_map(|a| {
         let plan = a.intention.as_ref().and_then(|i| i.said()).filter(|(t, _)| names(t)).map(|(t, ts)| (ts, t));
         let task = || s.tasks.values().find(|t| t.status == "claimed" && t.holder() == Some(&a.id) && (names(&t.title) || names(&t.detail))).map(|t| (t.taken.unwrap_or(t.updated), t.title.as_str()));
         plan.or_else(task).map(|(ts, text)| (a, ts, text))

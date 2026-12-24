@@ -114,11 +114,17 @@ pub fn changers_on(s: &State, res: &str, since: Ms, now: Ms) -> BTreeMap<String,
     linked(s, res, since, now, false)
 }
 
+/// Who works on what a claim covers: its holder, but the teammate who asked for one held in the lead's
+/// name. (Whom it keeps out, `locktable` decides by the family.)
+fn claimant<'a>(s: &State, c: &'a Claim) -> &'a str {
+    c.asker.as_deref().filter(|a| s.agents.get(*a).is_some_and(|a| a.teammate)).unwrap_or(&c.agent)
+}
+
 fn linked(s: &State, res: &str, since: Ms, now: Ms, readers: bool) -> BTreeMap<String, &'static str> {
     use crate::routing::{holds, link, plans, Claimed};
     // who may be on it: who touched it, who holds a claim, a session with a stated plan
     let touches = s.touches.get(res);
-    let claims: Vec<Claimed> = s.claims.values().map(|c| Claimed { holder: &c.agent, resource: &c.resource, expires: c.expires }).collect();
+    let claims: Vec<Claimed> = s.claims.values().map(|c| Claimed { holder: claimant(s, c), resource: &c.resource, expires: c.expires }).collect();
     let mut who: BTreeSet<&str> = touches.into_iter().flat_map(|t| t.keys()).map(String::as_str).collect();
     who.extend(claims.iter().map(|c| c.holder));
     who.extend(s.agents.values().filter(|a| a.status != "ended" && a.intention.is_some()).map(|a| a.id.as_str()));
@@ -394,9 +400,11 @@ fn overlapping(s: &State, now: Ms, agent: &String, resource: &String, file: Opti
             out.push(Body::ConflictJoined { id: c.id.clone(), agent: agent.clone() });
             out.push(tell(agent, &others));
             // (that one more changes it in a copy of its own is nothing new to those
-            // who know that others do; in one folder each edit is)
+            // who know that others do; in one folder each edit is, but not within a team, where
+            // each would hear of every other)
             let knows = |o: &String| c.agents.iter().any(|x| x != o && !one_folder(s, x, o, resource));
-            out.extend(c.agents.iter().filter(|o| live(s, o) && (one_folder(s, agent, o, resource) || !knows(o))).map(|o| tell(o, &[agent])));
+            let team_knows = |o: &String| s.apart(agent, o) && c.agents.iter().any(|x| s.apart(x, o));
+            out.extend(c.agents.iter().filter(|o| live(s, o) && if one_folder(s, agent, o, resource) { !team_knows(o) } else { !knows(o) }).map(|o| tell(o, &[agent])));
         }
         None => {
             let agents: Vec<String> = std::iter::once(agent).chain(others.iter().copied()).cloned().collect();
@@ -485,7 +493,7 @@ fn noted(s: &State, now: Ms, m: &Memory, out: &mut Vec<Body>) {
     let mut told: BTreeMap<String, &str> = BTreeMap::new();
     for a in &m.anchors {
         for who in agents_on(s, &a.resource, now - OVERLAP_WINDOW, now).into_keys() {
-            if !is_operator(&who) && !s.same_family(by, &who) {
+            if !is_operator(&who) && !s.same_party(by, &who) {
                 told.entry(who).or_insert(&a.resource);
             }
         }
@@ -498,7 +506,7 @@ fn noted(s: &State, now: Ms, m: &Memory, out: &mut Vec<Body>) {
 
 /// A lock or a claim was taken: whose locks and edits it meets.
 fn claimed(s: &State, now: Ms, claim: &Claim, out: &mut Vec<Body>) {
-    let me = s.agent_label(&claim.agent);
+    let me = s.agent_label(claimant(s, claim));
     // a claim on code says who works there and keeps nobody out: news, not a lock
     let locks = crate::model::locks(claim);
     let mut told = BTreeSet::new();
@@ -532,7 +540,7 @@ fn claimed(s: &State, now: Ms, claim: &Claim, out: &mut Vec<Body>) {
             for (a, t) in ts {
                 // (who knows that others change the file learns nothing from a claim on code)
                 let knows = || !locks && s.open_conflict_by_key(&format!("overlap:{res}")).is_some_and(|c| c.agents.contains(a));
-                if *a != claim.agent && !knows() && t.last_write >= now - OVERLAP_WINDOW && live(s, a) && told.insert(a.clone()) {
+                if *a != claim.agent && a != claimant(s, claim) && !knows() && t.last_write >= now - OVERLAP_WINDOW && live(s, a) && told.insert(a.clone()) {
                     let (severity, text) = match locks {
                         true => ("warn", format!("{me} locked {}{}. You edited {} recently — coordinate before you continue.", short(&claim.resource), because(&claim.reason), short(res))),
                         false => ("info", format!("{me} works on {}{}, which you edited recently.", short(res), because(&claim.reason))),
@@ -570,7 +578,7 @@ fn planned(s: &State, idx: &Index, now: Ms, agent: &str, text: &str, resources: 
         let mut on: [(&str, Vec<String>); 3] = [("editing it", vec![]), (&claimed_it, vec![]), ("plan to change it", vec![])];
         // (who only read it is no reason to hold back, and has none)
         for (other, how) in changers_on(s, r, now - OVERLAP_WINDOW, now) {
-            if other == *agent || s.same_family(agent, &other) || private_file(s, r) {
+            if s.same_party(agent, &other) || private_file(s, r) {
                 continue;
             }
             let you = match how {
@@ -578,8 +586,9 @@ fn planned(s: &State, idx: &Index, now: Ms, agent: &str, text: &str, resources: 
                 "claims" => claimed,
                 _ => "plan to change",
             };
-            // (a prompt that names a file is no plan yet)
-            if declared && told.insert(other.clone()) {
+            // (a prompt that names a file is no plan yet; and who heard that others of its team are on the
+            // file is not told of each)
+            if declared && !(s.apart(agent, &other) && knows_of_team(s, now, &other, r)) && told.insert(other.clone()) {
                 out.push(notify(&other, "intention", "info", format!("{me} is about to work on {} (you {you} it): {}", short(r), quote_to(text, 120)), vec![r.clone()], format!("intent:{agent}:{other}")));
             }
             let slot = match how { "edits" => 0, "claims" => 1, _ => 2 };
@@ -593,6 +602,12 @@ fn planned(s: &State, idx: &Index, now: Ms, agent: &str, text: &str, resources: 
             out.push(notify(agent, "intention", "info", format!("Others on {}: {}. {}", short(r), parts.join("; "), if elsewhere { "Pull before you push." } else { "They work in this same folder: tell them (state_tell) if you change something they rely on." }), vec![r.clone()], format!("intent-on:{agent}:{r}")));
         }
     }
+}
+
+/// Whether a member of a team was told lately that another one is on the file.
+fn knows_of_team(s: &State, now: Ms, who: &str, resource: &String) -> bool {
+    let lately = now - OVERLAP_WINDOW;
+    s.notifications.values().any(|n| n.agent == who && matches!(n.kind.as_str(), "intention" | "overlap") && n.created >= lately && n.refs.contains(resource))
 }
 
 /// A decision was made: whoever chose otherwise on the topic hears that the two disagree, and the
