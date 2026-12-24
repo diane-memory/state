@@ -527,7 +527,7 @@ fn tell(engine: &Engine, p: &Value) -> R {
     if long > MESSAGE {
         return Err(format!("the message has {long} characters and at most {MESSAGE} are delivered: send the point of it, and put the rest in a file or in a task's detail and name it"));
     }
-    let to = recipients(engine, p)?;
+    let to = recipients(engine, p, &actor)?;
     let sent_to = engine.read(|s| match &to[..] {
         [None] => "every active agent".to_string(),
         [Some(one)] => match s.agents.get(one).filter(|a| a.status == "ended") {
@@ -591,8 +591,8 @@ fn speaker(engine: &Engine, p: &Value) -> Result<(String, String), String> {
     Ok((from, if is_operator(&who) { who } else { format!("human via {who}") }))
 }
 
-/// Whom a message is for; None: everyone.
-fn recipients(engine: &Engine, p: &Value) -> Result<Vec<Option<String>>, String> {
+/// Whom a message of `from` is for; None: everyone.
+fn recipients(engine: &Engine, p: &Value, from: &str) -> Result<Vec<Option<String>>, String> {
     let to = match ps(p, "to") {
         None | Some("all" | "everyone") => return Ok(vec![None]),
         Some(to) => to,
@@ -602,10 +602,16 @@ fn recipients(engine: &Engine, p: &Value) -> Result<Vec<Option<String>>, String>
     if ["human", "the human", "user", "the user", "operator"].contains(&to.to_lowercase().as_str()) {
         return Ok(vec![Some("human".into())]);
     }
-    let mut found = resolve_agents(engine, to);
+    // a name that fits an agent fits its subagents, and mostly the agent is meant: a subagent gets what
+    // is sent to its id, or by a name that fits no session (but the one that writes to its own)
+    let mut found = resolve_among(engine, to, &|a| !a.is_subagent());
+    if found.iter().all(|a| a == from) {
+        found = resolve_agents(engine, to);
+    }
     if found.is_empty() {
         // it left: the message waits for it, and the sender hears what that means
-        found.push(one_agent(engine, to)?);
+        let session = engine.read(|s| ended(s, to, &|a| !a.is_subagent()));
+        found.push(session.map_or_else(|| one_agent(engine, to), Ok)?);
     }
     if found.len() > 1 && p["all_matching"] != true {
         let names: Vec<String> = engine.read(|s| found.iter().map(|a| format!("{a} ({})", s.agent_label(a))).collect());
@@ -770,25 +776,35 @@ fn branch(s: &State, a: &crate::model::Agent) -> String {
 /// Active agents matching an id or a piece of their name ("codex", "shop-ui"), or the branch they work
 /// on: a team that split its work by branches knows each other by these.
 pub(crate) fn resolve_agents(engine: &Engine, q: &str) -> Vec<String> {
+    resolve_among(engine, q, &|_| true)
+}
+
+/// The same of the agents that `may` be meant by a name. An id means the agent that has it.
+fn resolve_among(engine: &Engine, q: &str, may: &dyn Fn(&crate::model::Agent) -> bool) -> Vec<String> {
     let q = q.to_lowercase();
     engine.read(|s| {
         if s.agents.contains_key(&q) {
             return vec![q.clone()];
         }
         let q = spoken(&q);
-        let exact: Vec<String> = s.active_agents().filter(|a| spoken(&s.agent_label(&a.id)) == q).map(|a| a.id.clone()).collect();
-        let on = |what: &dyn Fn(&str) -> bool| -> Vec<String> { s.active_agents().filter(|a| what(&branch(s, a).to_lowercase())).map(|a| a.id.clone()).collect() };
+        let at_work = || s.active_agents().filter(|a| may(a));
+        let exact: Vec<String> = at_work().filter(|a| spoken(&s.agent_label(&a.id)) == q).map(|a| a.id.clone()).collect();
+        let on = |what: &dyn Fn(&str) -> bool| -> Vec<String> { at_work().filter(|a| what(&branch(s, a).to_lowercase())).map(|a| a.id.clone()).collect() };
         let some = |found: Vec<String>| (!found.is_empty()).then_some(found);
-        let named = || s.active_agents().filter(|a| spoken(&s.agent_label(&a.id)).contains(&q)).map(|a| a.id.clone()).collect();
+        let named = || at_work().filter(|a| spoken(&s.agent_label(&a.id)).contains(&q)).map(|a| a.id.clone()).collect();
         some(exact).or_else(|| some(on(&|b| b == q))).or_else(|| some(named())).unwrap_or_else(|| on(&|b| b.contains(&q)))
     })
 }
 
 /// The agent that a question is about: by id, by the name of one at work, or of one that ended.
 pub(crate) fn one_agent(engine: &Engine, q: &str) -> Result<String, String> {
-    let fits = |s: &State, a: &crate::model::Agent| a.id == q || spoken(&s.agent_label(&a.id)).contains(&spoken(q)) || branch(s, a).to_lowercase().contains(&spoken(q));
-    let ended = |s: &State| s.agents.values().filter(|a| fits(s, a)).max_by_key(|a| a.last_seen).map(|a| a.id.clone());
-    resolve_agents(engine, q).into_iter().next().or_else(|| engine.read(ended)).ok_or_else(|| format!("no agent matches '{q}'. Working now: {}", working(engine)))
+    resolve_agents(engine, q).into_iter().next().or_else(|| engine.read(|s| ended(s, q, &|_| true))).ok_or_else(|| format!("no agent matches '{q}'. Working now: {}", working(engine)))
+}
+
+/// The agent seen last that `q` fits, of those that `may` be meant, also one that ended.
+fn ended(s: &State, q: &str, may: &dyn Fn(&crate::model::Agent) -> bool) -> Option<String> {
+    let fits = |a: &crate::model::Agent| a.id == q || spoken(&s.agent_label(&a.id)).contains(&spoken(q)) || branch(s, a).to_lowercase().contains(&spoken(q));
+    s.agents.values().filter(|a| may(a) && fits(a)).max_by_key(|a| a.last_seen).map(|a| a.id.clone())
 }
 
 /// The names an agent can be called by, for an answer to a name that fits none.

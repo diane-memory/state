@@ -198,6 +198,57 @@ fn a_message_says_who_got_it() {
     assert!(claude(&f, "state_tell", json!({"text": "x"})).starts_with("Sent to every active agent."));
 }
 
+/// A name that fits an agent fits its subagents too: the agent is meant. A subagent is written to by
+/// its id, or by a name that fits no session.
+#[test]
+fn a_message_to_an_agent_is_not_for_its_subagents() {
+    let f = fixture("mcp-family");
+    let start = |sub: &str| crate::e2e_test::hook(&f.engine, "codex", "s-codex", &f.u, json!({"hook_event_name": "SubagentStart", "agent_id": sub, "agent_type": "Explore"}));
+    start("one");
+    start("two");
+    let id = |session: &str| crate::sessions::agent_id("codex", session);
+    let got = |word: &str| -> Vec<String> { f.engine.read(|s| s.notifications.values().filter(|n| n.kind == "directive" && n.text.contains(word)).map(|n| n.agent.clone()).collect()) };
+    for (to, all, word) in [("u", false, "by-branch"), ("codex", false, "by-name"), ("codex", true, "to-all")] {
+        let (t, error) = call(&f, "claude", &f.a, "state_tell", json!({"to": to, "text": word, "all_matching": all}));
+        assert!(!error && t.starts_with("Sent to codex · u."), "{t}");
+        assert_eq!(got(word), [id("s-codex")], "{word}");
+    }
+    let (t, error) = call(&f, "claude", &f.a, "state_tell", json!({"to": "explore", "text": "x"}));
+    assert!(error && t.contains(&id("s-codex/one")) && t.contains(&id("s-codex/two")) && !t.contains(&id("s-codex")), "{t}");
+    claude(&f, "state_tell", json!({"to": "explore 2", "text": "to-the-second"}));
+    claude(&f, "state_tell", json!({"to": id("s-codex/one"), "text": "to-the-first"}));
+    assert_eq!((got("to-the-first"), got("to-the-second")), (vec![id("s-codex/one")], vec![id("s-codex/two")]));
+    // a session that writes to its own does not mean itself
+    let (t, error) = call(&f, "codex", &f.u, "state_tell", json!({"to": "codex", "text": "x"}));
+    assert!(error && t.contains("matches several agents"), "{t}");
+    // two sessions stay two
+    crate::e2e_test::hook(&f.engine, "codex", "s-2", &f.u, json!({"hook_event_name": "SessionStart"}));
+    let (t, error) = call(&f, "claude", &f.a, "state_tell", json!({"to": "u", "text": "x"}));
+    assert!(error && t.contains(&id("s-2")) && !t.contains("Explore"), "{t}");
+    // to everyone: an agent's to the sessions, the human's to whoever is at work
+    claude(&f, "state_tell", json!({"text": "for-everyone"}));
+    let mut sessions = vec![id("s-codex"), id("s-2")];
+    sessions.sort();
+    let sorted = |mut v: Vec<String>| { v.sort(); v };
+    assert_eq!(sorted(got("for-everyone")), sessions);
+    call(&f, "human", &f.a, "state_tell", json!({"text": "stop-now"}));
+    assert_eq!(got("stop-now").len(), 5);
+}
+
+/// What is sent to a session that ended waits for that session, not for one of its subagents, which
+/// ended with it.
+#[test]
+fn a_message_to_an_agent_that_left_waits_for_it() {
+    let f = fixture("mcp-family-left");
+    for sub in ["one", "two", "three", "four"] {
+        crate::e2e_test::hook(&f.engine, "claude", "s-claude", &f.a, json!({"hook_event_name": "SubagentStart", "agent_id": sub, "agent_type": "Explore"}));
+    }
+    let lead = crate::sessions::agent_id("claude", "s-claude");
+    f.engine.commit(&lead, None, vec![crate::model::Body::AgentState { agent: lead.clone(), status: "ended".into() }]).unwrap();
+    let t = codex(&f, "state_tell", json!({"to": "claude", "text": "the form is yours"}));
+    assert!(t.starts_with("Sent to claude · a, whose session ended"), "{t}");
+}
+
 /// A claim on a code file stops nobody (spec LOCK-2), so the news of it must not read as an order.
 #[test]
 fn a_claim_on_code_is_told_as_news_not_as_a_lock() {

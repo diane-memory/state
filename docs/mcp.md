@@ -49,10 +49,10 @@ Send a message to another agent, or to all of them. It is shown as coming from y
 
 | parameter | type | required | meaning |
 |---|---|---|---|
-| `all_matching` | boolean |  | send it to every agent the name matches |
+| `all_matching` | boolean |  | send it to every session the name matches |
 | `report` | boolean |  | with to="human": you only say what you did or found and wait for nothing. They read it when they look, and are not interrupted |
 | `text` | string | yes | the message |
-| `to` | string |  | agent id, its branch, or part of its name, e.g. codex or shop-ui; "human" for the person; omit for everyone |
+| `to` | string |  | agent id, its branch, or part of its name, e.g. codex or shop-ui (a subagent: its id, or a name that fits no session); "human" for the person; omit for every session at work |
 
 ### `state_intend`
 
