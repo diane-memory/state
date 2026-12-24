@@ -132,14 +132,17 @@ enum Place {
     Elsewhere,
 }
 
-/// Where the word `tok` of a prompt leads, on this machine's disk; None: it does not show.
-fn leads_to(engine: &Engine, info: &GitInfo, tok: &str) -> Option<Place> {
+/// Where the word `tok` of a prompt to an agent in `cwd` leads, on this machine's disk; None: it does not show.
+fn leads_to(engine: &Engine, info: &GitInfo, cwd: &str, tok: &str) -> Option<Place> {
     let root = Path::new(&info.root);
     // (`@/home/me/brief.md`, `**../brief.md**`)
     let path = tok.trim_matches(|c: char| !c.is_alphanumeric() && !matches!(c, '/' | '.' | '~' | '_'));
+    // (`/home/me/a.ts:12`, `../a.ts#L12`: where in the file is no part of its name)
+    let path = path.rfind('/').and_then(|i| Some(&path[..i + path[i..].find([':', '#'])?])).unwrap_or(path);
     let at = match path.strip_prefix("~/") {
         Some(rest) => PathBuf::from(std::env::var("HOME").ok()?).join(rest),
-        None => root.join(path),
+        // (`..` is up from where the agent stands, which may be a folder of the project)
+        None => root.join(engine.real(cwd)).join(path),
     };
     if !path.starts_with(['/', '~']) && !path.split('/').any(|p| p == "..") {
         return root.join(tok).is_file().then(|| Place::Here(tok.to_string()));
@@ -155,37 +158,48 @@ fn leads_to(engine: &Engine, info: &GitInfo, tok: &str) -> Option<Place> {
         return rel.filter(|r| at.is_file() && !Path::new(r).starts_with(".git")).map(Place::Here);
     }
     // a file that is there, or one to be made in a folder that is, unless the project has one that
-    // could be meant (`/lib/a.ts` for `src/lib/a.ts`)
+    // could be meant (`/lib/a.ts` for `src/lib/a.ts`) or it is an API's (`/api` may be a folder too)
     let end = format!("/{}", path.trim_start_matches("../").trim_start_matches('/'));
     let to_make = || at.parent().is_some_and(|d| d.parent().is_some() && d.is_dir());
-    let meant = || engine.index.read().unwrap().files.keys().any(|r| r.ends_with(&end) && r.starts_with(&format!("file:{}/", info.repo)));
+    let meant = || path.starts_with("/api/") || engine.index.read().unwrap().files.keys().any(|r| r.ends_with(&end) && r.starts_with(&format!("file:{}/", info.repo)));
     (at.is_file() || to_make() && !meant()).then_some(Place::Elsewhere)
 }
 
 /// The files of the project, and the API paths, that a prompt names and does not say to leave alone:
 /// taken for what the agent will change. That it says "read" before one tells nothing ("read a.ts and
 /// fix it"); a file outside the project is none of the project's work.
-pub fn mentioned_resources(engine: &Engine, info: &GitInfo, text: &str) -> Vec<String> {
+pub fn mentioned_resources(engine: &Engine, info: &GitInfo, cwd: &str, text: &str) -> Vec<String> {
     let text = &without_the_forbidden(text);
     let mut out = Vec::new();
-    // the text without the files that are elsewhere
-    let mut rest = String::new();
+    // the text without the files that are found by a longer path, and whether to look there for bare names
+    let (mut rest, mut bare) = (String::new(), true);
     for word in text.split_inclusive(|c: char| c.is_whitespace() || matches!(c, '`' | '"' | '\'' | ',' | '(' | ')')) {
         let tok = word.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '`' | '"' | '\'' | ',' | '(' | ')')).trim_end_matches(['.', ':', ';']);
         let named = tok.len() >= 4 && (tok.contains('.') || tok.contains('/'));
-        match Some(tok).filter(|_| named && !engine.remote).and_then(|t| leads_to(engine, info, t)) {
+        match Some(tok).filter(|_| named && !engine.remote).and_then(|t| leads_to(engine, info, cwd, t)) {
             Some(Place::Elsewhere) => {
                 rest.push(' ');
                 continue;
             }
-            Some(Place::Here(rel)) => out.push(crate::index::file_res(&info.repo, &rel)),
-            None if named && tok.starts_with("/api/") => out.push(crate::index::api_res(tok)),
+            Some(Place::Here(rel)) => {
+                out.push(crate::index::file_res(&info.repo, &rel));
+                // (one in a dress, `@/home/me/shop/a.ts` or `/home/me/shop/a.ts:12`, says nothing of the others)
+                if !Path::new(&info.root).join(tok).is_file() {
+                    rest.push(' ');
+                    continue;
+                }
+                bare = false;
+            }
+            None if named && tok.starts_with("/api/") => {
+                out.push(crate::index::api_res(tok));
+                bare = false;
+            }
             None => {}
         }
         rest.push_str(word);
     }
     // match bare file names against the index (e.g. "update LoginForm.tsx")
-    if out.is_empty() {
+    if bare {
         let idx = engine.index.read().unwrap();
         for tok in rest.split(|c: char| !(c.is_alphanumeric() || c == '.' || c == '_' || c == '-')) {
             if tok.len() < 5 || !tok.contains('.') {
@@ -272,11 +286,15 @@ mod tests {
 
     /// The files a prompt in worktree `a` plans, by their paths there; `{top}`: the folder of the worktrees.
     fn planned(f: &crate::e2e_test::Fixture, said: &str) -> Vec<String> {
+        planned_in(f, &f.a, said)
+    }
+
+    fn planned_in(f: &crate::e2e_test::Fixture, cwd: &str, said: &str) -> Vec<String> {
         let top = std::path::Path::new(&f.a).parent().unwrap().to_string_lossy().to_string();
         crate::scan::TestScanner::new().scan(&f.engine, &f.a);
         let info = f.engine.git_info(&f.a).unwrap();
         let of = format!("file:{}/", info.repo);
-        super::mentioned_resources(&f.engine, &info, &said.replace("{top}", &top)).into_iter().map(|r| r.strip_prefix(&of).map(String::from).unwrap_or(r)).collect()
+        super::mentioned_resources(&f.engine, &info, cwd, &said.replace("{top}", &top)).into_iter().map(|r| r.strip_prefix(&of).map(String::from).unwrap_or(r)).collect()
     }
 
     #[test]
@@ -304,6 +322,17 @@ mod tests {
             assert_eq!(planned(&f, said), ["server/auth.ts"], "{said}");
         }
         assert_eq!(planned(&f, "change what /api/auth/login answers"), ["api:/api/auth/login"]);
+        // (there is such a folder beside the project, as there is a `/lib` on most machines)
+        std::fs::create_dir(std::path::Path::new(&f.a).parent().unwrap().join("server")).unwrap();
+        for said in ["fix ../server/auth.ts:12", "fix `../server/auth.ts#L12-L20`", "fix {top}/a/server/auth.ts:12:5"] {
+            assert_eq!(planned(&f, said), ["server/auth.ts"], "{said}");
+        }
+        for said in ["see @{top}/a/server/auth.ts and fix main.tsx", "It fails at {top}/a/server/auth.ts:12, fix main.tsx"] {
+            assert_eq!(planned(&f, said), ["server/auth.ts", "web/src/main.tsx"], "{said}");
+        }
+        // (seen from the top of the project, this one is outside)
+        std::fs::write(std::path::Path::new(&f.a).join("../auth.ts"), "").unwrap();
+        assert_eq!(planned_in(&f, &format!("{}/server/db", f.a), "fix `@../auth.ts`"), ["server/auth.ts"]);
         assert_eq!(planned(&f, "look into {top}/shop/.git/config and {top}/a/.git"), Vec::<String>::new());
     }
 
