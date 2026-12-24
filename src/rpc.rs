@@ -12,7 +12,7 @@ use crate::hooks;
 use crate::index::{file_res, Dependent};
 use crate::knowledge;
 use crate::model::*;
-use crate::params::{a_word, about, from_here, list, names_only, one_of, ps, req, res_known, res_list, resolve_res, whole, R};
+use crate::params::{a_word, about, from_here, list, names_only, one_of, projects_at_work, projects_with, ps, req, res_known, res_list, res_names, resolve_res, whole, R};
 use crate::reactor::is_operator;
 use crate::replies::{arr, first, str};
 use crate::view;
@@ -59,7 +59,7 @@ fn ask(engine: &Arc<Engine>, f: &crate::edge::Follower, method: &str, p: &Value)
         // (these say the same to everybody, and a machine that joined with an agent's token may not
         // speak for its human)
         if let Some(r) = ps(p, "resource") {
-            q["resource"] = json!(res_known(engine, "human", &json!({"cwd": p["cwd"], "r": [r]}), "r")[0]);
+            q["resource"] = json!(res_known(engine, "human", ps(p, "cwd").unwrap_or(""), vec![r.to_string()])[0]);
         }
         ["kind", "by"].iter().for_each(|k| drop(q.as_object_mut().and_then(|o| o.remove(*k))));
     }
@@ -102,7 +102,12 @@ fn in_full(engine: &Engine, r: &str) -> String {
         return r.to_string();
     }
     // (one that is in no repository here comes back with all of it after a name that is a guess)
-    res_list(engine, "", &json!({"resources": [r]}), "resources").pop().filter(|id| !id.ends_with(r)).unwrap_or_else(|| r.to_string())
+    res_names(engine, "", "", &[r.to_string()]).pop().filter(|id| !id.ends_with(r)).unwrap_or_else(|| r.to_string())
+}
+
+/// One file or id a call asks about, as a resource id.
+fn the_one(engine: &Engine, agent: &str, r: &str) -> String {
+    resolve_res(engine, agent, &in_full(engine, r))
 }
 
 fn forward(engine: &Engine, f: &crate::edge::Follower, method: &str, p: &Value) -> R {
@@ -163,13 +168,16 @@ fn addressed(engine: &Engine, f: &crate::edge::Follower, method: &str, p: &Value
     // so do its folders: what a path names is found out here, and the cloud gets its id. (Not what it
     // may name: of a path from outside every project the cloud says whose it is, or refuses to guess)
     let me = ps(p, "as").and_then(|a| resolve_agents(engine, a).into_iter().next()).or_else(|| caller(engine, p).ok()).unwrap_or_default();
+    // (which project the human stands in, and where a path leads, only this machine can see)
+    let cwd = ps(p, "cwd").unwrap_or("");
+    let the_humans = matches!(method, "lock.freeze" | "claim.release") && ps(&q, "agent").is_none_or(is_operator) && ps(p, "as").is_none();
     for k in ["resources", "anchors", "scope"].into_iter().filter(|k| !p[*k].is_null()) {
-        q[k] = json!(res_known(engine, &me, p, k));
-    }
-    // which project the human stands in, and where a path leads, only this machine can see
-    if matches!(method, "lock.freeze" | "claim.release") && ps(&q, "agent").is_none_or(is_operator) && ps(p, "as").is_none() && p.get("resources").is_some() {
-        let cwd = ps(p, "cwd").unwrap_or("");
-        q["resources"] = json!(list(p, "resources").into_iter().map(|r| whole(engine, "human", cwd, from_here(engine, cwd, &r).unwrap_or(r))).collect::<Vec<_>>());
+        let names = list(p, k);
+        q[k] = json!(if the_humans && k == "resources" {
+            names.into_iter().map(|r| whole(engine, "human", cwd, from_here(engine, cwd, &r).unwrap_or(r))).collect()
+        } else {
+            res_known(engine, &me, cwd, names)
+        });
     }
     // whose locks an agent may give back depends on the machine it calls from (`claims::release`)
     if method == "claim.release" && ps(p, "cwd").is_none() {
@@ -261,7 +269,7 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
         "digest" => digest(engine, p),
         "feed.take" => feed(engine, p),
         "view.agent" => agent_page(engine, p),
-        "view.file" => Ok(view::file_view(engine, &resolve_res(engine, &caller(engine, p).unwrap_or_default(), &in_full(engine, req(p, "resource")?)))),
+        "view.file" => Ok(view::file_view(engine, &the_one(engine, &caller(engine, p).unwrap_or_default(), req(p, "resource")?))),
         "events" => history::events(engine, p),
         "events.search" => history::search(engine, p),
         "traces" => traces(engine, p),
@@ -409,7 +417,7 @@ fn intend(engine: &Engine, p: &Value) -> R {
 /// (state_link).
 fn deps(engine: &Engine, p: &Value) -> R {
     let agent = caller(engine, p).unwrap_or_default();
-    let res = resolve_res(engine, &agent, &in_full(engine, req(p, "resource")?));
+    let res = the_one(engine, &agent, req(p, "resource")?);
     let (mut uses, mut used) = (Vec::new(), Vec::new());
     engine.read(|s| {
         for e in &s.edges {
@@ -719,19 +727,11 @@ fn in_its_project(engine: &Engine, r: &str) -> Result<String, String> {
     let rel = r.trim_start_matches("./").trim_end_matches('/');
     let path = rel.trim_end_matches('*');
     let is_it = |p: &str| if rel.ends_with('*') { p.starts_with(path) } else { p.strip_prefix(path).is_some_and(|x| x.is_empty() || x.starts_with('/')) };
-    let mut files: Vec<String> = engine.index.read().unwrap().files.keys().cloned().collect();
-    let mut known: BTreeSet<String> = engine.read(|s| {
-        files.extend(s.touches.keys().chain(s.files.keys()).cloned());
-        s.worktrees.values().map(|w| w.repo.clone()).chain(s.agents.values().filter_map(|a| a.repo.clone())).filter(|r| !r.is_empty()).collect()
-    });
-    let mut having = BTreeSet::new();
-    for (repo, p) in files.iter().filter_map(|f| f.strip_prefix("file:")?.split_once('/')) {
-        known.insert(repo.to_string());
-        if is_it(p) {
-            having.insert(repo.to_string());
-        }
+    let mut could = projects_with(engine, is_it);
+    if could.is_empty() {
+        could = projects_with(engine, |_| true);
+        could.extend(projects_at_work(engine));
     }
-    let could = if having.is_empty() { &known } else { &having };
     match could.iter().collect::<Vec<_>>()[..] {
         [] => Ok(r.to_string()),
         [one] => Ok(file_res(one, rel) + if r.ends_with('/') { "/" } else { "" }),
@@ -744,11 +744,11 @@ fn in_its_project(engine: &Engine, r: &str) -> Result<String, String> {
 
 fn link(engine: &Engine, p: &Value, removed: bool) -> R {
     let agent = caller(engine, p)?;
-    let from = resolve_res(engine, &agent, &in_full(engine, req(p, "from")?));
+    let from = the_one(engine, &agent, req(p, "from")?);
     let rel = ps(p, "rel").unwrap_or("depends_on");
     // (one that was recorded before links were single words can still be taken out)
     let rel = if removed { rel.to_string() } else { a_word(rel, "rel")? };
-    let to = resolve_res(engine, &agent, &in_full(engine, req(p, "to")?));
+    let to = the_one(engine, &agent, req(p, "to")?);
     engine.commit(&agent, None, vec![Body::EdgeSet { edge: Edge { from, rel, to, by: agent.clone() }, removed }])?;
     Ok(json!({"ok": true}))
 }

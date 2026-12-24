@@ -69,13 +69,18 @@ pub struct Dependent {
     pub via: String,
 }
 
+/// `file:shop/src/a.ts`: the repository and the path in it.
+pub fn parts_of(res: &str) -> Option<(&str, &str)> {
+    res.strip_prefix("file:")?.split_once('/')
+}
+
 fn repo_of(res: &str) -> &str {
-    res.strip_prefix("file:").and_then(|r| r.split_once('/')).map(|x| x.0).unwrap_or("")
+    parts_of(res).map_or("", |x| x.0)
 }
 
 /// The path inside the repository of a `file:` resource.
 pub fn path_of(res: &str) -> &str {
-    res.strip_prefix("file:").and_then(|r| r.split_once('/')).map(|x| x.1).unwrap_or(res)
+    parts_of(res).map_or(res, |x| x.1)
 }
 
 /// Of `names` in a module, those a re-export offers, by the name it gives them.

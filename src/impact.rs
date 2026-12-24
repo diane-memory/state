@@ -227,5 +227,5 @@ fn brief(c: &Conflict) -> Value {
 
 /// "file:shop~1a2b/src/x.rs" → "shop~1a2b"
 fn repo_of(r: &str) -> Option<&str> {
-    r.strip_prefix("file:")?.split_once('/').map(|(repo, _)| repo)
+    crate::index::parts_of(r).map(|(repo, _)| repo)
 }

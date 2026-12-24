@@ -3,7 +3,9 @@
 
 use crate::engine::Engine;
 use crate::git::GitInfo;
+use crate::index::parts_of;
 use crate::model::*;
+use crate::params::{projects_at_work, projects_with};
 use crate::words::{line, name};
 
 pub fn agent_id(kind: &str, session: &str) -> String {
@@ -104,22 +106,18 @@ pub fn works_on(engine: &Engine, agent: &str, named: &[String], resources: &[Str
     if !engine.remote {
         return;
     }
-    let parts = |r: &str| r.strip_prefix("file:")?.split_once('/').map(|(repo, rel)| (repo.to_string(), rel.to_string()));
+    // (what costs little first: the files of all projects are gone through for `sure`)
+    let Some(a) = engine.read(|s| s.agents.get(agent).filter(|a| a.worktree.is_none() && crate::identities::edge_of(&a.cwd).is_none()).cloned()) else { return };
     let sure = |repo: &str, rel: &str| {
-        let end = format!("/{rel}");
-        let has = |r: &&String| r.ends_with(&end) && parts(r).is_some_and(|(_, x)| x == rel);
-        let mut in_: std::collections::BTreeSet<String> = engine.index.read().unwrap().files.keys().filter(has).filter_map(|r| Some(parts(r)?.0)).collect();
-        engine.read(|s| {
-            in_.extend(s.touches.keys().filter(has).filter_map(|r| Some(parts(r)?.0)));
-            if in_.is_empty() {
-                in_.extend(s.worktrees.values().map(|w| w.repo.clone()).chain(s.agents.values().filter_map(|a| a.repo.clone())));
-            }
-        });
+        let mut in_ = projects_with(engine, |path| path == rel);
+        if in_.is_empty() {
+            in_ = projects_at_work(engine);
+        }
         in_.len() == 1 && in_.contains(repo)
     };
-    let Some(repo) = named.iter().zip(resources).find_map(|(n, r)| parts(r).filter(|(repo, rel)| !repo.is_empty() && (n.starts_with("file:") || sure(repo, rel)))).map(|(repo, _)| repo) else { return };
-    let me = engine.read(|s| s.agents.get(agent).filter(|a| a.worktree.is_none() && crate::identities::edge_of(&a.cwd).is_none() && a.repo.as_ref() != Some(&repo)).filter(|_| s.worktrees.values().any(|w| w.repo == repo) || s.agents.values().any(|a| a.repo.as_ref() == Some(&repo))).cloned());
-    if let Some(a) = me {
+    let theirs = |(n, r): (&String, &String)| parts_of(r).filter(|(repo, rel)| !repo.is_empty() && (n.starts_with("file:") || sure(repo, rel))).map(|(repo, _)| repo.to_string());
+    let Some(repo) = named.iter().zip(resources).find_map(theirs) else { return };
+    if a.repo.as_ref() != Some(&repo) && projects_at_work(engine).contains(&repo) {
         let _ = engine.commit(agent, None, vec![Body::AgentSeen { agent: a.id, kind: a.kind, name: a.name, session: a.session, cwd: a.cwd, repo: Some(repo), worktree: None, branch: None }]);
     }
 }
