@@ -574,7 +574,7 @@ fn a_search_without_a_match_has_not_read_the_file() {
 }
 
 const COUNT: &str = "def total(rows):\n    return len(rows)\n";
-const SHOP: &str = "from shop import count\n\n\ndef report(rows):\n    return count.total(rows)\n";
+const SHOP: &str = "from shop import count\n\n__all__ = [\"count\"]\n\n\ndef report(rows):\n    return count.total(rows)\n";
 const SAY: &str = "import shop\n\n\ndef say(rows):\n    return str(shop.report(rows))\n";
 
 /// A Python package on main, whose front uses `shop/count.py`.
@@ -609,7 +609,8 @@ fn code_that_builds_on_a_file_by_way_of_its_package_is_told_of() {
     let s = package("front-after");
     s.start("ana", "w1");
     reads(&s, "ana", "w1", "shop/count.py");
-    leaves(&s, "ana", "w1", "shop/words.py", SAY);
+    // (that its text has a word such as a name of the file does not make it that name)
+    leaves(&s, "ana", "w1", "shop/words.py", &SAY.replace("def say(rows)", "def say(rows, total=None)"));
     s.start("ben", "w2");
     let said = write(&s, "ben", "w2", "shop/count.py", &COUNT.replace("len(rows)", "len(rows) or None"));
     assert!(said.contains("committed shop/words.py on w1, not merged into your copy. It uses shop/__init__.py, which builds on shop/count.py."), "{said}");

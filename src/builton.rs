@@ -187,7 +187,11 @@ fn uses<'a>(s: &'a State, idx: &Index, now: Ms, me: &str, res: &str) -> Vec<Use<
                 names.retain(|n| !known.contains(n));
             }
             names.extend(broken.iter().cloned());
-            let front = if names.is_empty() { front_of(by, theirs) } else { None };
+            // (words of its text that are names of the file, too, say nothing where it has no link to it)
+            let front = if broken.is_empty() && !users.contains(&f) { front_of(by, theirs) } else { None };
+            if front.is_some() {
+                names.clear();
+            }
             if names.is_empty() && front.is_none() || broken.is_empty() && (changed_it.contains(&place.path) || front.is_none() && !users.contains(&f)) {
                 continue;
             }

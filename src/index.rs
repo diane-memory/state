@@ -617,10 +617,15 @@ impl Index {
         self.importers.of(res).filter(|f| *f != res).filter(is_front).collect()
     }
 
-    /// Whether this version of a file takes the front itself, or something the front makes, and not only
-    /// a module that is had through it. (No link by itself: a front imports most of its package.)
+    /// Whether this version of a file takes the front itself, or something of its own, and not only what is
+    /// had through it: a module of the package, a name it hands on. (Its surface does not say which are its
+    /// own: `__all__` may leave them out.) No link by itself: a front imports most of its package.
     pub fn takes_front(&self, file: &FileInfo, front: &str) -> bool {
-        file.uses.get(path_of(front)).is_some_and(|names| names.contains("*") || self.defines(front).iter().any(|n| names.contains(*n)))
+        let (folder, name) = front.rsplit_once('/').unwrap_or(("", front));
+        let ext = name.split_once('.').map_or("", |x| x.1);
+        let module = |n: &String| [format!("{folder}/{n}.{ext}"), format!("{folder}/{n}/{name}")].iter().any(|f| self.files.contains_key(f));
+        let handed_on = |n: &String| self.any_version(front).any(|f| f.passes.values().any(|p| p.contains_key(n)));
+        file.uses.get(path_of(front)).is_some_and(|names| names.iter().any(|n| n == "*" || !module(n) && !handed_on(n)))
     }
 
     /// The files that import it.
