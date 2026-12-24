@@ -297,6 +297,20 @@ fn a_plan_in_one_folder_is_not_told_to_pull_and_an_overlap_says_what_for() {
     assert!(said.contains("(doing \"drop the list\") also changed src/list.js on another branch"), "{said}");
 }
 
+/// Two copies that are on no branch have nothing to pull from each other.
+#[test]
+fn two_copies_on_no_branch_are_not_one_branch() {
+    let s = shop("nowhere");
+    for w in ["w1", "w2"] {
+        git(&s.dir(w), &["checkout", "-q", "--detach"]);
+    }
+    s.start("ana", "w1");
+    s.start("ben", "w2");
+    s.edit("ana", "w1", "src/list.js", "// ana");
+    let said = s.edit("ben", "w2", "src/list.js", "// ben") + &s.pending("ana").join(" ");
+    assert!(said.contains("also changed src/list.js on another branch") && !said.contains("git pull"), "{said}");
+}
+
 #[test]
 fn subagents_with_worktrees_of_their_own_hear_of_each_other() {
     // a member of the lead's family per folder: `a` and `b` have their own, `c` shares a's

@@ -708,8 +708,13 @@ impl Worktree {
     }
 
     pub fn detached(&self) -> bool {
-        self.branch == "HEAD" || self.branch.starts_with("HEAD (")
+        on_no_branch(&self.branch)
     }
+}
+
+/// What git says in the place of a branch where a commit is checked out: `HEAD`, or `HEAD (no branch)`.
+pub fn on_no_branch(branch: &str) -> bool {
+    branch == "HEAD" || branch.starts_with("HEAD (")
 }
 
 fn none(n: &u32) -> bool {

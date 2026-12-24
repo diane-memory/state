@@ -494,8 +494,7 @@ fn where_it_is(s: &State, cc: &ContractChange, res: &str, recipient: &str) -> (S
     // a clone of its own does not have the other's branches before they are pushed
     let mine = s.agents.get(recipient).and_then(|a| s.worktrees.get(a.worktree.as_ref()?));
     let apart = theirs.zip(mine).is_some_and(|(t, m)| t.store != m.store && !t.store.is_empty() && !m.store.is_empty());
-    // (on no branch: "HEAD (no branch)")
-    let named = !branch.is_empty() && !branch.contains(' ');
+    let named = !branch.is_empty() && !on_no_branch(&branch);
     let one_branch = named && agent_branch(s, recipient).as_ref() == Some(&branch);
     let meets = if one_branch {
         "you pull it".to_string()
