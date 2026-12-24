@@ -290,17 +290,20 @@ fn reread(engine: &Engine, info: &GitInfo, rel: &str, res: &str) -> Option<(Opti
 /// A file came or went. Who imported it before it was there depends on it from now on, and whose import
 /// leads elsewhere now (`./user` was user.ts and is user/index.ts), on that.
 fn link_again(engine: &Engine, info: &GitInfo, res: &str, came: bool) {
+    let place = crate::imports::same_place(index::path_of(res));
+    // (what imports a file that is gone, and nothing in its place, still depends on it: it has to change)
+    if !came && !place.iter().any(|p| Path::new(&info.root).join(p).is_file()) {
+        return;
+    }
     let importers = {
         let idx = engine.index.read().unwrap();
         let mut all = idx.led_here(res, &info.toplevel);
         all.extend(if came { idx.waiting_for(res, &info.toplevel) } else { vec![] });
         all
     };
-    let place = crate::imports::same_place(index::path_of(res));
     // (a hundred: `utils` or `types` may be missing in every file, and a hook waits for this)
     for rel in importers.into_iter().take(100) {
         let Some(again) = analyze_path(Path::new(&info.root), &rel).filter(|f| !f.broken).map(Arc::new) else { continue };
-        // (what imports a file that is gone, and nothing in its place, still depends on it: it has to change)
         if !came && !place.iter().any(|p| again.imports.contains(p)) {
             continue;
         }
@@ -657,7 +660,7 @@ fn judge(engine: &Engine, info: &GitInfo, o: &mut Open) -> Option<(String, Strin
         let reached = |n: &str| if source.ends_with(".rs") { text.contains(&format!("{module}::{n}")) } else { has.contains(&format!(".{n}")) };
         asks.retain(|a| !matches!(&a.what, What::Drop(n) if !n.starts_with('/') && !(a.exports && idx.takes(changed, f, n) == Some(true)) && !reached(n) && !(!a.exports && has.contains(&format!(".{n}")))));
     }
-    let uses = Uses { has: &|n| if let Some(path) = n.find('/').filter(|_| file.is_none()) { text.contains(&n[path..]) } else { idx.uses_name(changed, file.as_ref(), n, &|n| has.contains(n)) }, takes: &|n| if n == crate::contracts::STAR { idx.misses(changed, file.as_ref()?, cc.worktree.as_deref()?) } else { idx.takes(changed, file.as_ref()?, n) }, imports };
+    let uses = Uses { has: &|n| if let Some(path) = n.find('/').filter(|_| file.is_none()) { text.contains(&n[path..]) } else { idx.uses_name(changed, file.as_ref(), n, &|n| has.contains(n)) }, takes: &|n| idx.takes_in(changed, file.as_ref()?, n, cc.worktree.as_deref()), imports };
     Some(match check(&asks, &text, &uses) {
         (v, _) if v == "unknown" && pulled => ("ok".into(), "its copy has the change now".into()),
         (v, _) if v != "ok" && !linked && mine.is_some() => ("ok".into(), "it no longer uses that file".into()),

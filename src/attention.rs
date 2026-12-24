@@ -388,7 +388,7 @@ impl<'a> Desk<'a> {
 /// Kinds that stay urgent however long their agent has been silent.
 const PAUSED: &str = "Paused";
 pub const TO_YOU: &str = "Message to you";
-pub const REPORTS: &str = "Reports to you";
+const REPORTS: &str = "Reports to you";
 const LOCK_LEFT: &str = "Lock held by a quiet agent";
 
 fn stopped(a: &Agent) -> &'static str {

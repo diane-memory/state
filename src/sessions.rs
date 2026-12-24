@@ -118,7 +118,7 @@ pub fn works_on(engine: &Engine, agent: &str, named: &[String], resources: &[Str
     let theirs = |(n, r): (&String, &String)| parts_of(r).filter(|(repo, rel)| !repo.is_empty() && (n.starts_with("file:") || sure(repo, rel))).map(|(repo, _)| repo.to_string());
     let Some(repo) = named.iter().zip(resources).find_map(theirs) else { return };
     if a.repo.as_ref() != Some(&repo) && projects_at_work(engine).contains(&repo) {
-        let _ = engine.commit(agent, None, vec![Body::AgentSeen { agent: a.id, kind: a.kind, name: a.name, session: a.session, cwd: a.cwd, repo: Some(repo), worktree: None, branch: None }]);
+        let _ = engine.commit(agent, None, vec![Agent { repo: Some(repo), branch: None, ..a }.seen()]);
     }
 }
 

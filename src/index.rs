@@ -589,9 +589,15 @@ impl Index {
         (!out.is_empty()).then_some(out)
     }
 
+    /// `takes` for a change of `res` in the worktree `wt`, of which `STAR` may be a name: what came with an
+    /// `export * from` that is gone.
+    pub fn takes_in(&self, res: &str, file: &FileInfo, name: &str, wt: Option<&str>) -> Option<bool> {
+        if name == crate::contracts::STAR { self.misses(res, file, wt?) } else { self.takes(res, file, name) }
+    }
+
     /// Whether `file` takes a name from `res`, or from a file that hands it on, that nobody offers there any
     /// more in the worktree `wt`: it came through an `export * from` that is gone. None: it takes any name.
-    pub fn misses(&self, res: &str, file: &FileInfo, wt: &str) -> Option<bool> {
+    fn misses(&self, res: &str, file: &FileInfo, wt: &str) -> Option<bool> {
         let repo = repo_of(res);
         let gone = |p: &String, n: &String| {
             let from = self.sources(repo, p, [n.clone()].into(), Some(wt));

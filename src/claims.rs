@@ -72,13 +72,13 @@ pub fn acquire(engine: &Arc<Engine>, p: &Value) -> R {
         out["advisory"] = json!(code.iter().map(|r| bare(r)).collect::<Vec<_>>());
         out["note"] = json!("These are code files git merges line by line: your claim tells the others you work there, and it does not stop them or you. You do not need a lock to edit code: pull (git pull --rebase) before you push. Locks keep others out only of what git cannot merge, such as migrations, lockfiles and generated files.");
     }
-    no_such(engine, &agent, p, &mut out);
+    no_such(engine, &agent, p, &resources, &mut out);
     Ok(out)
 }
 
 /// Says which of the claimed names nothing goes by, as far as this machine can see.
-pub fn no_such(engine: &Engine, agent: &str, p: &Value, out: &mut Value) {
-    let names = crate::params::no_such(engine, agent, ps(p, "cwd").unwrap_or(""), &res_list(engine, agent, p, "resources"));
+pub fn no_such(engine: &Engine, agent: &str, p: &Value, claimed: &[String], out: &mut Value) {
+    let names = crate::params::no_such(engine, agent, ps(p, "cwd").unwrap_or(""), claimed);
     if !names.is_empty() {
         out["no_such"] = json!(names);
     }
@@ -87,7 +87,12 @@ pub fn no_such(engine: &Engine, agent: &str, p: &Value, out: &mut Value) {
 /// Whether somebody waits for the claim: whoever was refused it, while its session lasts. It was
 /// told that it will hear when the claim is free, and to do something else until then.
 pub fn waited_for(s: &State, c: &Claim) -> bool {
-    c.waiters.keys().any(|w| live(s, w) && !s.same_family(w, &c.agent))
+    waiting(s, c).next().is_some()
+}
+
+/// Those who wait for it, each with when it was refused last.
+pub fn waiting<'a>(s: &'a State, c: &'a Claim) -> impl Iterator<Item = (&'a String, Ms)> {
+    c.waiters.iter().filter(|(w, _)| live(s, w) && !s.same_family(w, &c.agent)).map(|(w, at)| (w, *at))
 }
 
 /// A claim as it is asked for.
@@ -131,7 +136,7 @@ pub fn claim_bodies(s: &State, w: &Wanted) -> Result<Vec<Body>, Vec<KeptOut>> {
         // the decision is `admits`; who keeps it out is only for the answer
         if !admits(&table, &claim, w.now) && !w.force {
             for ((b, _), _) in families.iter().zip(&table).filter(|(_, held)| keeps_out(held, &claim, w.now)) {
-                let mins = ((b.expires - w.now) / 60_000).max(1);
+                let mins = b.minutes_left(w.now);
                 let says = json!({"resource": r, "held_by": s.agent_label(&b.agent), "claim": b.id, "mode": b.mode, "reason": b.reason, "expires_in_min": mins, "renewed_while_active": b.lease_ms > 0 && !waited_for(s, b)});
                 kept_out.push(KeptOut { claim: b.id.clone(), resource: r.clone(), says });
             }
@@ -210,7 +215,7 @@ fn lifts(engine: &Engine, s: &State, agent: &str, p: &Value, c: &Claim) -> Resul
     if s.same_family(&c.agent, agent) {
         return Ok(());
     }
-    let what = format!("Nothing released: {} is locked by {}{} for {} min more", bare(&c.resource), s.agent_label(&c.agent), because(&c.reason), ((c.expires - now_ms()) / 60_000).max(1));
+    let what = format!("Nothing released: {} is locked by {}{} for {} min more", bare(&c.resource), s.agent_label(&c.agent), because(&c.reason), c.minutes_left(now_ms()));
     if is_operator(&c.agent) {
         return Err(format!("{what}, and only the human or their supervisor lifts that. Ask your human (state_tell to=human), or wait for it: state_claim with wait_s."));
     }

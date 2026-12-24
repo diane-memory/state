@@ -782,7 +782,7 @@ fn released(s: &State, now: Ms, id: &str, by: &str, reason: &str, out: &mut Vec<
         }
     }
     let owner = s.agent_label(&c.agent);
-    for w in c.waiters.keys().filter(|w| !s.same_family(w, &c.agent) && live(s, w)) {
+    for (w, _) in crate::claims::waiting(s, c) {
         if let Some(b) = s.blocking_claim(w, &c.resource, now) {
             // (it was told that it hears when it can have it: it waits for the lock that is still there)
             if !b.waiters.contains_key(w) {
@@ -811,7 +811,7 @@ impl Waits {
     fn since(s: &State, since: Ms) -> Waits {
         let mut all = Waits { pairs: BTreeSet::new(), who: BTreeMap::new() };
         for cl in s.claims.values() {
-            for (w, _) in cl.waiters.iter().filter(|(w, t)| **t >= since && live(s, w) && !s.same_family(w, &cl.agent)) {
+            for (w, _) in crate::claims::waiting(s, cl).filter(|(_, at)| *at >= since) {
                 let (waiter, holder) = (family(s, w), family(s, &cl.agent));
                 all.who.entry(waiter.clone()).or_insert_with(|| w.clone());
                 all.who.entry(holder.clone()).or_insert_with(|| cl.agent.clone());
@@ -838,7 +838,7 @@ fn refused(s: &State, now: Ms, agent: &str, claim: &String, out: &mut Vec<Body>)
     let Some(c) = s.claims.get(claim) else { return };
     // the holder hears that someone waits: its lock is no longer renewed by its activity
     if !is_operator(&c.agent) && live(s, &c.agent) && !s.same_family(agent, &c.agent) {
-        let mins = ((c.expires - now) / 60_000).max(1);
+        let mins = c.minutes_left(now);
         out.push(notify(&c.agent, "lock_wanted", "high", format!("{} is waiting for {}, which you hold. Finish what needs it and release it (state_release); it is no longer renewed and frees itself in about {mins} min.", s.agent_label(agent), short(&c.resource)), vec![c.resource.clone(), c.id.clone()], format!("wanted:{}:{agent}", c.id)));
     }
     // agents waiting for each other's locks wait forever while both keep working: gather

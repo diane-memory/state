@@ -437,7 +437,7 @@ impl Follower {
         let limit = limit.min(5_000) as u64;
         let since = before.saturating_sub(limit + 1);
         let v = self.ask("log.after", json!({"since": since, "limit": limit.min(before.saturating_sub(1))})).unwrap_or_default();
-        v["events"].as_array().into_iter().flatten().filter_map(|e| serde_json::from_value(e.clone()).ok()).filter(|e: &Event| e.seq < before).collect()
+        events_in(&v).filter(|e| e.seq < before).collect()
     }
 
     /// Queue a step for the cloud. Called instead of committing locally.
@@ -472,18 +472,13 @@ impl Follower {
             }
         }
         let batch = Batch { seq: self.next_seq.fetch_add(1, Relaxed), actor: actor.to_string(), idem, bodies, index, git, at: now, late_ms: 0, knows: *self.place.lock().unwrap() };
-        let store = self.store.lock().unwrap().clone();
-        if let Some(tx) = &store {
-            let _ = tx.send(StoreOp::Put(batch.clone()));
-        }
+        self.on_disk(StoreOp::Put(batch.clone()));
         let mut q = self.out.lock().unwrap();
         if q.len() >= OUTBOX_MAX {
             // shed what matters least first: reads and worktree snapshots, then the oldest
             let pos = q.iter().position(|b| b.index.is_empty() && b.git.is_empty() && b.bodies.iter().all(|x| matches!(x, Body::Touched { action, .. } if action == "read") || matches!(x, Body::WorktreeState { .. })));
             if let Some(shed) = q.remove(pos.unwrap_or(0)) {
-                if let Some(tx) = &store {
-                    let _ = tx.send(StoreOp::Del(vec![shed.seq]));
-                }
+                self.on_disk(StoreOp::Del(vec![shed.seq]));
             }
             if self.dropped.fetch_add(1, Relaxed) % 1000 == 0 {
                 eprintln!("state edge: {OUTBOX_MAX} steps wait for the cloud, no more fit: the least important (reads, folder states), then the oldest, are dropped");
@@ -493,13 +488,21 @@ impl Follower {
         self.cv.notify_one();
     }
 
+    /// What changes in the outbox changes on disk too, once there is a place for it (`attach_store`).
+    fn on_disk(&self, op: StoreOp) {
+        if let Some(tx) = self.store.lock().unwrap().as_ref() {
+            let _ = tx.send(op);
+        }
+    }
+
     /// Keep the outbox on disk under `dir`: load what an earlier run left unsent (it goes first),
     /// and from now on write every batch there until the cloud acknowledges it.
     pub fn attach_store(&self, dir: &std::path::Path) -> Result<usize, String> {
         // (opening it says when there is no such folder)
         let _ = std::fs::create_dir_all(dir);
         let (db, found) = open_outbox(dir, &mut self.problems.lock().unwrap());
-        *self.unsaved.lock().unwrap() = db.as_ref().err().cloned();
+        let failed = db.as_ref().err().cloned();
+        *self.unsaved.lock().unwrap() = failed.clone();
         let mut left: Vec<Batch> = found.iter().filter_map(|j| serde_json::from_str(j).ok()).collect();
         let n = left.len();
         if n < found.len() {
@@ -512,7 +515,7 @@ impl Follower {
             self.next_seq.fetch_max(top + 1, Relaxed);
         }
         let (tx, rx) = std::sync::mpsc::channel::<StoreOp>();
-        if db.is_err() {
+        if failed.is_some() {
             // (there is no telling what of it is on disk)
             left.iter().for_each(|b| drop(tx.send(StoreOp::Put(b.clone()))));
         }
@@ -522,10 +525,7 @@ impl Follower {
                 q.push_front(b);
             }
         }
-        let (db, failed) = match db {
-            Ok(db) => (Some(db), None),
-            Err(e) => (None, Some(e)),
-        };
+        let db = db.ok();
         let (dir, unsaved, problems) = (dir.to_path_buf(), self.unsaved.clone(), self.problems.clone());
         std::thread::Builder::new().name("edge-outbox".into()).spawn(move || outbox_writer(dir, db, rx, unsaved, problems)).map_err(|e| e.to_string())?;
         *self.store.lock().unwrap() = Some(tx);
@@ -549,9 +549,7 @@ impl Follower {
             match b {
                 Body::Touched { action, .. } if action == "delete" => v = None,
                 Body::Touched { file: Some(f), .. } => {
-                    let same = f.exports.is_empty() && v.as_ref().is_some_and(|v| v.contract == f.contract);
-                    let exports = if same { v.unwrap_or_default().exports } else { f.exports.clone() };
-                    v = Some(FileVer { exports, ..f.clone() });
+                    v.get_or_insert_with(Default::default).follow(f);
                 }
                 Body::ContractChanged { contract, exports, .. } => {
                     let f = v.get_or_insert_with(Default::default);
@@ -725,22 +723,17 @@ impl Follower {
     fn leave_outbox(&self, batches: &[Batch]) {
         let done: HashSet<u64> = batches.iter().map(|b| b.seq).collect();
         self.out.lock().unwrap().retain(|b| !done.contains(&b.seq));
-        if let Some(tx) = self.store.lock().unwrap().as_ref() {
-            let _ = tx.send(StoreOp::Del(done.into_iter().collect()));
-        }
+        self.on_disk(StoreOp::Del(done.into_iter().collect()));
     }
 
     /// The steps that wait were made under another log than the cloud has now. The events about an
     /// id of that log go: a message is told again, a lock renewed again. The work itself stays.
     fn drop_old_ids(&self) {
         let now = *self.place.lock().unwrap();
-        let store = self.store.lock().unwrap().clone();
         for b in self.out.lock().unwrap().iter_mut().filter(|b| b.knows != now) {
             b.bodies.retain(|x| !names_an_id(x));
             b.knows = now;
-            if let Some(tx) = &store {
-                let _ = tx.send(StoreOp::Put(b.clone()));
-            }
+            self.on_disk(StoreOp::Put(b.clone()));
         }
     }
 
@@ -749,15 +742,13 @@ impl Follower {
     fn introduce(&self, engine: &Engine, theirs: &State) {
         let bodies: Vec<Body> = engine.read(|s| {
             let unknown = s.agents.values().filter(|a| a.status != "ended" && engine.here(&a.cwd) && !theirs.agents.contains_key(&a.id)).cloned();
-            unknown.map(|a| Body::AgentSeen { agent: a.id, kind: a.kind, name: a.name, session: a.session, cwd: a.cwd, repo: a.repo, worktree: a.worktree, branch: a.branch }).collect()
+            unknown.map(Agent::seen).collect()
         });
         if bodies.is_empty() {
             return;
         }
         let batch = Batch { seq: self.next_seq.fetch_add(1, Relaxed), actor: "git".into(), idem: None, bodies, index: vec![], git: vec![], at: now_ms(), late_ms: 0, knows: None };
-        if let Some(tx) = self.store.lock().unwrap().as_ref() {
-            let _ = tx.send(StoreOp::Put(batch.clone()));
-        }
+        self.on_disk(StoreOp::Put(batch.clone()));
         self.out.lock().unwrap().push_front(batch);
         self.cv.notify_one();
     }
@@ -860,7 +851,7 @@ impl Follower {
     fn missed_wakes(&self, engine: &Arc<Engine>, rt: &tokio::runtime::Handle) {
         let since = engine.version().saturating_sub(2_000);
         if let Ok(v) = self.rpc("log.after", json!({"since": since, "limit": 2_000}), Duration::from_secs(60)) {
-            let events: Vec<Event> = v["events"].as_array().into_iter().flatten().filter_map(|e| serde_json::from_value(e.clone()).ok()).collect();
+            let events: Vec<Event> = events_in(&v).collect();
             engine.remember_older(&events);
             self.run_wakes(engine, rt, &events);
         }
@@ -927,9 +918,8 @@ impl Follower {
                 eprintln!("state edge: {} came back with an older log (restored from a backup?): what the team did after that is gone there; following it from a fresh snapshot, and sending what waits here", self.upstream);
                 return true;
             }
-            let raw = v["events"].as_array().cloned().unwrap_or_default();
-            let events: Vec<Event> = raw.iter().filter_map(|e| serde_json::from_value(e.clone()).ok()).collect();
-            let gap = events.len() != raw.len() || events.windows(2).any(|w| w[1].seq != w[0].seq + 1) || events.first().map(|e| e.seq != since + 1).unwrap_or(false);
+            let events: Vec<Event> = events_in(&v).collect();
+            let gap = events.len() != v["events"].as_array().map_or(0, Vec::len) || events.windows(2).any(|w| w[1].seq != w[0].seq + 1) || events.first().map(|e| e.seq != since + 1).unwrap_or(false);
             if restarted || gap {
                 eprintln!("state edge: replica out of line with the cloud ({}); taking a fresh snapshot", if gap { "gap" } else { "cloud restarted" });
                 return false;
@@ -950,23 +940,21 @@ impl Follower {
         self.recent_touch.lock().unwrap().retain(|_, t| *t > cutoff);
         // (or the cloud did not take it, and never will)
         let sent = self.out.lock().unwrap().is_empty();
-        let told = self.said.lock().unwrap().clone();
         let there = |v: &Option<FileVer>, has: Option<&FileVer>| match (v, has) {
             (Some(v), Some(h)) => v.hash == h.hash && (v.contract == h.contract || !crate::analyze::comparable(&v.contract, &h.contract)),
             (v, h) => v.is_none() && h.is_none(),
         };
-        let over: Vec<_> = engine.read(|s| told.into_iter().filter(|((res, wt), (v, at))| there(v, s.files.get(res).and_then(|m| m.get(wt))) || sent && *at < cutoff).collect());
-        let mut said = self.said.lock().unwrap();
-        for (k, (_, at)) in over {
-            if said.get(&k).is_some_and(|(_, last)| *last == at) {
-                said.remove(&k);
-            }
-        }
-        drop(said);
+        // (nobody waits for the state with `said` in hand)
+        engine.read(|s| self.said.lock().unwrap().retain(|(res, wt), (v, at)| !(there(v, s.files.get(res).and_then(|m| m.get(wt))) || sent && *at < cutoff)));
         let mut acked = self.delivered.lock().unwrap().clone();
         engine.read(|s| acked.retain(|id| s.notifications.get(id).is_some_and(|n| n.acked)));
         self.delivered.lock().unwrap().retain(|id| !acked.contains(id));
     }
+}
+
+/// The events in an answer of the cloud, those that this State can read.
+fn events_in(v: &Value) -> impl Iterator<Item = Event> + '_ {
+    v["events"].as_array().into_iter().flatten().filter_map(|e| serde_json::from_value(e.clone()).ok())
 }
 
 /// The wake-ups among `events` that the edge whose paths start with `prefix` carries out, as

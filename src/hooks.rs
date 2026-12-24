@@ -497,7 +497,7 @@ impl Step<'_> {
                     format!("[state] {file} is locked by {holder}{why}, in another workspace of this machine. Do not change it now: work on something else, and try again later.")
                 } else if block {
                     // (the session waits for it from here on, so it is not renewed)
-                    let min = ((c.expires - now) / 60_000).max(1);
+                    let min = c.minutes_left(now);
                     format!("[state] {file} is locked by {holder}{why}, for about {min} more min. Do not change it now: work on something else (you will be told when it frees); if there is nothing else, wait for it with state_claim and wait_s; or ask {holder} with state_tell.")
                 } else {
                     let then = if here { " Editing it will open a problem for both of you." } else { "" };

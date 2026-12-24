@@ -368,7 +368,7 @@ async fn health(AxState(hub): AxState<Hb>) -> Json<Value> {
 
 /// A hook tells of a file with its old text and its new one, and of an image that was read with the
 /// image: a payload that is refused is a lock that is not looked at.
-pub const PAYLOAD_MAX: usize = 64 << 20;
+const PAYLOAD_MAX: usize = 64 << 20;
 
 pub fn router(hub: Hb) -> Router {
     let ours: Vec<String> = ["STATE_ADDR", "STATE_PUBLIC_URL"].iter().filter_map(|k| std::env::var(k).ok()).map(|a| authority(&a).to_ascii_lowercase()).filter(|a| !a.is_empty()).collect();

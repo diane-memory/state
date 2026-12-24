@@ -54,7 +54,7 @@ const TOLD: &str = "alone.json";
 
 /// Those who were told so before the daemon stopped and have not heard otherwise.
 pub fn load(dir: &Path, s: &State) -> HashSet<String> {
-    let told: HashSet<String> = std::fs::read(dir.join(TOLD)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let told: HashSet<String> = crate::callers::kept(&dir.join(TOLD));
     told.into_iter().filter(|a| s.session_open(a)).collect()
 }
 

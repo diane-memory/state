@@ -37,7 +37,7 @@ pub const ABOUT_THE_CALL: &[&str] = &["agent", "kind", "cwd", "process", "ancest
 
 /// The table a daemon left behind.
 pub fn load(dir: &std::path::Path) -> HashMap<String, Bound> {
-    std::fs::read(dir.join(TABLE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    kept(&dir.join(TABLE))
 }
 
 /// Rarely: when a session starts, moves to another process or ends.
@@ -51,6 +51,11 @@ pub fn keep(path: &std::path::Path, what: &impl serde::Serialize) {
     if serde_json::to_vec(what).ok().and_then(|b| std::fs::write(&tmp, b).ok()).is_some() {
         let _ = std::fs::rename(&tmp, path);
     }
+}
+
+/// What `keep` wrote there; nothing if that cannot be read.
+pub fn kept<T: serde::de::DeserializeOwned + Default>(path: &std::path::Path) -> T {
+    std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
 /// End the sessions whose process is gone. An agent that was killed, or whose terminal was closed,

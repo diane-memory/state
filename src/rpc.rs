@@ -213,7 +213,8 @@ pub fn call(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
             let mut out = forward(engine, &f, method, p)?;
             let me = || caller(engine, p).unwrap_or_default();
             if out["granted"] == true {
-                claims::no_such(engine, &me(), p, &mut out);
+                let me = me();
+                claims::no_such(engine, &me, p, &res_list(engine, &me, p, "resources"), &mut out);
             }
             // and has no copy to look into for what an earlier holder left
             if method == "task.claim" && out["claimed"] == true {

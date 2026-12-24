@@ -49,7 +49,7 @@ fn change(engine: &Engine, agent: &str, how: impl FnOnce(&mut WakeRun)) {
 /// Take up the runs an earlier daemon left under way: each gets its end in the log, when its CLI is
 /// done, or now if that went with the daemon.
 pub fn take_up(engine: &Arc<Engine>) {
-    let left: Vec<WakeRun> = std::fs::read(engine.dir.join(TABLE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let left: Vec<WakeRun> = crate::callers::kept(&engine.dir.join(TABLE));
     for run in left {
         engine.wakes.lock().unwrap().runs.insert(run.agent.clone(), run.clone());
         let e = engine.clone();

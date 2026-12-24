@@ -41,6 +41,11 @@ pub fn git(dir: &str, args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
+/// The names in what git lists with `-z`.
+pub fn names(listed: &str) -> impl Iterator<Item = String> + '_ {
+    listed.split('\0').filter(|n| !n.is_empty()).map(str::to_string)
+}
+
 /// A commit as a text names it, short enough to read and long enough to be the only one.
 pub fn short_sha(sha: &str) -> &str {
     sha.get(..9).unwrap_or(sha)

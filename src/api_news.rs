@@ -412,7 +412,7 @@ pub(crate) fn asked_in(idx: &Index, res: &str, dep: &str, via: &str, wt: &str, a
         };
         return asks.into_iter().filter(|a| !given(a)).collect();
     }
-    crate::contracts::concerning(asks, &crate::contracts::Uses { has: &|n| idx.uses_name(res, Some(f), n, &|n| f.has(n)), takes: &|n| if n == crate::contracts::STAR { cc.worktree.as_deref().and_then(|wt| idx.misses(res, f, wt)) } else { idx.takes(res, f, n) }, imports })
+    crate::contracts::concerning(asks, &crate::contracts::Uses { has: &|n| idx.uses_name(res, Some(f), n, &|n| f.has(n)), takes: &|n| idx.takes_in(res, f, n, cc.worktree.as_deref()), imports })
 }
 
 /// The exports of `res` in `agent`'s own copy; none if that copy has no such file, None if the

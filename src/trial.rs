@@ -351,7 +351,7 @@ fn alone(g: &Git, base: &Base, path: Option<String>, head: String, name: String,
     if tree == base.tree {
         return Ok(Alone::Landed(b));
     }
-    b.files = g.at_root(&["diff", "--name-only", "-z", "--no-renames", &base.tree, &tree])?.split('\0').filter(|f| !f.is_empty()).map(str::to_string).collect();
+    b.files = crate::git::names(&g.at_root(&["diff", "--name-only", "-z", "--no-renames", &base.tree, &tree])?).collect();
     b.merged = g.commit(&tree, &[&base.commit, &b.tip])?;
     b.tree = tree;
     Ok(Alone::Clean(b))

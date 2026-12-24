@@ -78,6 +78,15 @@ pub struct FileVer {
     pub exports: Vec<String>,
 }
 
+impl FileVer {
+    /// The file is written: it is `f` now. One that comes without its surface, and with the same
+    /// contract, keeps the surface it had.
+    pub fn follow(&mut self, f: &FileVer) {
+        let keep = if f.exports.is_empty() && f.contract == self.contract { std::mem::take(&mut self.exports) } else { f.exports.clone() };
+        *self = FileVer { hash: f.hash.clone(), contract: f.contract.clone(), exports: keep };
+    }
+}
+
 pub use crate::changes::ContractChange;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -386,6 +395,11 @@ pub struct Agent {
 }
 
 impl Agent {
+    /// The event that introduces it as it is.
+    pub fn seen(self) -> Body {
+        Body::AgentSeen { agent: self.id, kind: self.kind, name: self.name, session: self.session, cwd: self.cwd, repo: self.repo, worktree: self.worktree, branch: self.branch }
+    }
+
     /// A subagent's session is "<parent session>/<subagent id>".
     pub fn is_subagent(&self) -> bool {
         self.session.contains('/')
@@ -438,6 +452,13 @@ pub struct Claim {
     /// that subagent's task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asker: Option<String>,
+}
+
+impl Claim {
+    /// For a text: how long it lasts yet, at least a minute.
+    pub fn minutes_left(&self, now: Ms) -> Ms {
+        ((self.expires - now) / 60_000).max(1)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1163,9 +1184,7 @@ impl State {
                 }
                 t.worktree = worktree.clone();
                 if let (Some(wt), Some(f)) = (worktree, file) {
-                    let slot = self.files.entry(resource.clone()).or_default().entry(wt.clone()).or_default();
-                    let keep = if f.exports.is_empty() && f.contract == slot.contract { std::mem::take(&mut slot.exports) } else { f.exports.clone() };
-                    *slot = FileVer { hash: f.hash.clone(), contract: f.contract.clone(), exports: keep };
+                    self.files.entry(resource.clone()).or_default().entry(wt.clone()).or_default().follow(f);
                 }
                 // a copy that is gone, or that got another name, is no version of the file
                 if let (true, Some(wt), Some(m)) = (action == "delete", worktree, self.files.get_mut(resource)) {

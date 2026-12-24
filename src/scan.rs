@@ -85,29 +85,34 @@ fn look(engine: &Engine, w: &mut WtScan) -> Option<Look> {
 struct Seen {
     index: Held,
     /// the version last told of each (`Engine::told_version`)
-    told: Vec<(String, Option<FileVer>)>,
+    told: HashMap<String, Told>,
+}
+
+/// Of a version: the hash of its text, if it has one, and its contract.
+type Told = (Option<String>, Option<String>);
+
+fn told(v: Option<&FileVer>) -> Told {
+    (v.map(|v| v.hash.clone()).filter(|h| !h.is_empty()), v.and_then(|v| v.contract.clone()))
 }
 
 impl Seen {
     fn look(&mut self, engine: &Engine, info: &GitInfo, rel: &str) -> Option<Arc<FileInfo>> {
         let (res, was) = held(engine, info, rel);
-        self.told.push((res.clone(), engine.told_version(&res, &info.toplevel)));
+        self.told.entry(res.clone()).or_insert_with(|| told(engine.told_version(&res, &info.toplevel).as_ref()));
         self.index.push((res, was.clone()));
         was
     }
 
     /// Whether `b` says of a file what was told of it since the scan looked: the hook of the edit came
     /// in between. `now`: the version last told.
-    fn said(&self, b: &Body, dir: &str, now: impl Fn(&str) -> Option<FileVer>) -> bool {
+    fn said(&self, b: &Body, dir: &str, now: impl Fn(&str) -> Told) -> bool {
         let (Body::Touched { resource, worktree: Some(wt), .. } | Body::ContractChanged { resource, worktree: Some(wt), .. }) = b else { return false };
-        let Some((_, was)) = self.told.iter().find(|(r, _)| r == resource).filter(|_| wt == dir) else { return false };
-        let now = now(resource);
-        let there = |v: &Option<FileVer>| v.as_ref().map(|v| v.hash.clone()).filter(|h| !h.is_empty());
-        let offers = |v: &Option<FileVer>| v.as_ref().and_then(|v| v.contract.clone());
+        let Some((was, offered)) = self.told.get(resource).filter(|_| wt == dir) else { return false };
+        let (there, offers) = now(resource);
         match b {
-            Body::Touched { action, .. } if action == "delete" => there(&now).is_none() && there(was).is_some(),
-            Body::Touched { file: Some(f), .. } => there(&now).as_ref() == Some(&f.hash) && there(was) != there(&now),
-            Body::ContractChanged { contract, .. } => offers(&now) == *contract && offers(was) != offers(&now),
+            Body::Touched { action, .. } if action == "delete" => there.is_none() && was.is_some(),
+            Body::Touched { file: Some(f), .. } => there.as_ref() == Some(&f.hash) && *was != there,
+            Body::ContractChanged { contract, .. } => offers == *contract && *offered != offers,
             _ => false,
         }
     }
@@ -120,12 +125,12 @@ fn record(engine: &Engine, info: &GitInfo, mut bodies: Vec<Body>, seen: Seen) ->
     let dir = &info.toplevel;
     let on_edge = engine.follower.lock().unwrap().is_some();
     let done = if on_edge {
-        bodies.retain(|b| !seen.said(b, dir, |r| engine.told_version(r, dir)));
+        bodies.retain(|b| !seen.said(b, dir, |r| told(engine.told_version(r, dir).as_ref())));
         engine.commit("git", None, bodies).map(drop)
     } else {
         // (looked at once more under the writer's lock: nobody logs in between)
         engine.commit_if("git", |s| {
-            bodies.retain(|b| !seen.said(b, dir, |r| s.files.get(r)?.get(dir).cloned()));
+            bodies.retain(|b| !seen.said(b, dir, |r| told(s.files.get(r).and_then(|m| m.get(dir)))));
             bodies
         }).map(drop)
     };
@@ -153,7 +158,7 @@ pub fn scan_one(engine: &Engine, w: &mut WtScan) {
         let since = engine.read(|s| s.worktrees.get(&w.info.toplevel).map(|o| o.updated)).unwrap_or(Ms::MAX);
         moves = head_moves(&w.info.root, &w.head, &look.head, since);
         let between = git(&w.info.root, &["diff", "--no-renames", "--name-only", "-z", &w.head, &look.head]).unwrap_or_default();
-        let between: Vec<String> = between.split('\0').filter(|l| !l.is_empty()).map(str::to_string).collect();
+        let between: Vec<String> = names(&between).collect();
         let bodies;
         (bodies, own) = commits(engine, w, &look, moves.as_deref(), &between);
         if !record(engine, &w.info, bodies, Seen::default()) {
@@ -218,7 +223,7 @@ fn new_commits(engine: &Engine, w: &WtScan, look: &Look, moves: Option<&[Move]>)
         let (said, files) = rec.split_once('\0').unwrap_or((rec, ""));
         let fields: Vec<&str> = said.split('\u{1f}').collect();
         let [sha, author, ts, subject, parents, ..] = fields[..] else { continue };
-        let files: Vec<String> = files.strip_prefix('\n').unwrap_or(files).split('\0').filter(|l| !l.is_empty()).map(str::to_string).collect();
+        let files: Vec<String> = names(files.strip_prefix('\n').unwrap_or(files)).collect();
         let made = moves.and_then(|m| m.iter().find(|m| m.made && m.to == sha));
         let mut c = CommitRec {
             sha: sha.to_string(),
