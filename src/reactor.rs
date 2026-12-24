@@ -913,6 +913,9 @@ fn merges(s: &State, wt: &Worktree, out: &mut Vec<Body>) {
 /// A problem is over: the others it was about hear so.
 fn closed(s: &State, id: &String, by: &str, note: &str, out: &mut Vec<Body>) {
     if let Some(c) = s.conflicts.get(id) {
+        // (that a file does not match yet is no longer true)
+        let check = format!("check:{id}");
+        out.extend(c.agents.iter().filter(|a| s.undelivered(a, &check).is_some()).map(|a| notify(a, "withdrawn", "info", String::new(), vec![], check.clone())));
         let key = format!("c:{}", c.key);
         for a in &c.agents {
             // (what is over by itself asks nothing of the human)
