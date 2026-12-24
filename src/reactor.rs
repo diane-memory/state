@@ -286,7 +286,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             merges(s, wt, &mut out);
         }
         // (whoever knew of the change hears that it was taken back, which says it all)
-        Body::ConflictResolved { note, .. } if note == TAKEN_BACK => {}
+        Body::ConflictResolved { id, note, .. } if note == TAKEN_BACK => unchecked(s, id, &mut out),
         Body::ConflictResolved { id, by, note } => closed(s, id, by, note, &mut out),
         _ => {}
     }
@@ -910,12 +910,17 @@ fn merges(s: &State, wt: &Worktree, out: &mut Vec<Body>) {
     }
 }
 
+/// That a file does not match a change yet is no longer known to be true: who has not heard it is spared it.
+pub(crate) fn unchecked(s: &State, id: &str, out: &mut Vec<Body>) {
+    let check = format!("check:{id}");
+    let agents = s.conflicts.get(id).into_iter().flat_map(|c| &c.agents);
+    out.extend(agents.filter(|a| s.undelivered(a, &check).is_some()).map(|a| notify(a, "withdrawn", "info", String::new(), vec![], check.clone())));
+}
+
 /// A problem is over: the others it was about hear so.
 fn closed(s: &State, id: &String, by: &str, note: &str, out: &mut Vec<Body>) {
     if let Some(c) = s.conflicts.get(id) {
-        // (that a file does not match yet is no longer true)
-        let check = format!("check:{id}");
-        out.extend(c.agents.iter().filter(|a| s.undelivered(a, &check).is_some()).map(|a| notify(a, "withdrawn", "info", String::new(), vec![], check.clone())));
+        unchecked(s, id, out);
         let key = format!("c:{}", c.key);
         for a in &c.agents {
             // (what is over by itself asks nothing of the human)

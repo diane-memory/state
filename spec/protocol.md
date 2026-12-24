@@ -941,7 +941,7 @@ copy or in one without that export: its code may use it. A change that was stash
   calls the function with the arguments it takes) and no longer uses what is gone, when it uses
   nothing of what changed, when it no longer depends on the changed file, and, where the text cannot
   show it, when its copy came to have the change. News that the file does not match, which the agent
-  has not seen when the conflict is resolved, MUST be withdrawn.
+  has not seen when the conflict is resolved or a later check no longer says so, MUST be withdrawn.
 - **[G-ROUTE-9]** A file that takes a name from a file that re-exports it (`export … from`, an
   imported name exported again, a name a Python module imported, `pub use`) depends directly
   on the file that defines the name, however many re-exporting files are in between. It MUST NOT

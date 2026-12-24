@@ -184,3 +184,38 @@ fn a_message_to_everyone_goes_with_a_commit() {
     let said = before(&s, "ben", "w2", "git commit -qam app");
     assert!(said.contains("4000"), "{said}");
 }
+
+/// Who changed the API puts it back: what was asked of the file is asked no more.
+#[test]
+fn a_change_that_was_taken_back_asks_nothing_of_a_file() {
+    let s = busy("back");
+    let was = std::fs::read_to_string(Path::new(&s.dir("w1")).join("src/list.js")).unwrap();
+    write(&s, "ana", "w1", "src/list.js", "export const items = [];\n");
+    assert!(s.edit("ben", "w2", "src/app.js", "// heard").contains(BROKEN));
+    s.scan("w2");
+    assert!(s.pending("ben").join(" ").contains(UNMATCHED), "{:?}", s.pending("ben"));
+    write(&s, "ana", "w1", "src/list.js", &was);
+    assert!(s.pending("ben").join(" ").contains("was taken back"), "{:?}", s.pending("ben"));
+    let said = later(130, || s.edit("ben", "w2", "src/app.js", "// the next thing"));
+    assert!(!said.contains(UNMATCHED) && !s.pending("ben").join(" ").contains(UNMATCHED), "{said}");
+}
+
+/// The file is changed so that its text no longer shows whether it matches: it is not said to miss what
+/// it missed before.
+#[test]
+fn what_state_cannot_tell_any_more_is_not_said() {
+    let s = neighbours("in-time-unknown");
+    for w in ["w1", "w2"] {
+        std::fs::write(Path::new(&s.dir(w)).join("src/list.js"), "export function add(a) {}\n").unwrap();
+        s.sh(if w == "w1" { "ana" } else { "ben" }, w, "git commit -qam add");
+        s.scan(w);
+    }
+    write(&s, "ben", "w2", "src/app.js", "import { add } from './list.js';\nadd(1);\n");
+    write(&s, "ana", "w1", "src/list.js", "export function add(a, b) {}\n");
+    assert!(s.edit("ben", "w2", "src/app.js", "// heard").contains(BROKEN));
+    s.edit("ben", "w2", "src/app.js", "// at it");
+    assert!(s.pending("ben").join(" ").contains(UNMATCHED), "{:?}", s.pending("ben"));
+    write(&s, "ben", "w2", "src/app.js", "import { add } from './list.js';\n[[1, 2]].forEach(pair => add(...pair));\n");
+    let said = later(130, || s.edit("ben", "w2", "src/app.js", "// the next thing"));
+    assert!(!said.contains(UNMATCHED), "{said}");
+}
