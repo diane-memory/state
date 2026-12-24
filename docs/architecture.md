@@ -68,7 +68,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | `dialects.rs` | Antigravity's and Grok Build's hooks, translated to and from the JSON that Claude Code and Codex speak |
 | `shell.rs` | what a shell line does, as far as it can be seen without running it: its commands, the files they read and write |
 | `goals.rs` | a session's goal and the files of the project it names, from its prompt, and its plan, from its own task list |
-| `delivery.rs`, `briefing.rs` | which news goes out with a step and which waits for the digest; what a session hears when it starts |
+| `delivery.rs`, `briefing.rs` | which news goes out with a step or a commit and which waits for the digest; what a session hears when it starts |
 | `callers.rs`, `process.rs` | who is calling: ties an MCP server's calls to the session whose hooks run in the same process (or to the subagent whose hook announced the call), and ends a session whose process is gone. The table is `processes.json` beside the log |
 | `company.rs` | who else works where an agent does: one that works alone is asked for nothing that only others need, and hears when they come |
 | `handover.rs` | what the last session in a folder leaves to the next (goal, the human's words, plan, task, uncommitted files), and what a subagent hears when it starts |
@@ -133,7 +133,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | task completed / cancelled | dependents are unblocked: whom each is meant for, or who made it, is told, and whoever finished the task reads it in the answer / `broken_dependency` conflict |
 | agent ended or quiet past the lease | its claimed tasks go back to the backlog; one it marked blocked stays marked, held by nobody |
 | session ended | its claims are released; who builds on files it committed on a branch not merged gets one `[fyi]` that it has finished, with these files and which of them nobody is on now |
-| message | a human's message, or one addressed to an agent, is urgent; an agent's message to everyone is news |
+| message | a human's message, or one addressed to an agent, is urgent; an agent's message to everyone is news, which waits two minutes at the most |
 
 ## When a dependency problem counts as resolved
 
@@ -181,10 +181,25 @@ enters an agent's context, because with many agents most news is about someone e
 
 - **Urgent** (`[act]`: a human's message, a lock taken away, a deadlock, an API change already in
   the agent's own copy) goes out on the agent's next step. The same subject is urgent once per
-  quiet period; later changes to it wait.
+  quiet period; later changes to it wait for a step on their file or a commit.
 - **About what the step works on**: news whose subject is a file the current tool call reads or
   writes (or the code that depends on it) goes out with that step: an API change on another
-  branch arrives when the agent opens the code that calls it.
+  branch arrives when the agent opens the code that calls it. One such line per file and quiet
+  period is enough to know that the file is busy, but not that something in it is broken: a changed
+  or removed API that the agent's code uses is told once for each change, however busy the file is.
+  That a file still does not match a change the agent has heard of is told when it had two minutes to
+  adapt it, and taken back once it matches.
+- **About work that is about to be committed.** A run of the project's code (tests, a build, a
+  script) counts as a step on all the agent changed and has not committed, for what is broken in it.
+  `git add` and `git commit` bring in addition what is held about these files and is `[act]`, or
+  `[check]` and new to the agent: that others change a file too is said there only to an agent that
+  has heard of nobody on any of them. `[fyi]` that was held stays held. The commit is neither
+  refused nor delayed. A model reads what a hook adds together with the tool's result, so what comes
+  up only at the commit is read right after it; the run of the tests before is the chance to read it
+  in time. Antigravity and Grok Build show nothing at all before a call: there it goes with the
+  answer to the commit, or with the next model call.
+- **An agent's message to everyone** waits two minutes at the most, or until the receiver commits:
+  the first step after that brings all such messages together.
 - **Everything else** waits for a digest: at the next prompt, on `state_sync`, or after
   `STATE_QUIET_MIN` minutes (default 10), at most a few lines at a time. The answer to a `state_*`
   call brings what a step on the files it names would bring; to an agent without hooks, everything.

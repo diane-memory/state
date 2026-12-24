@@ -689,6 +689,7 @@ agent news, or, for `PreToolUse`,
   change too in copies of their own MAY be one line that names the files. What a server holds back
   from the steps because the agent heard of that file lately MUST still come with the next prompt and
   with `state.sync` (without `resources`), which MUST NOT say that nothing is new while news waits.
+  It SHOULD NOT hold back in this way that an API which the agent's code uses was changed or removed.
 
 - **[HOOK-12]** `PostToolUseFailure` is how Claude Code reports a call that failed (`error` says
   why). It MUST NOT be recorded as an edit or a read, and its answer names it as `hookEventName`.
@@ -939,7 +940,8 @@ copy or in one without that export: its code may use it. A change that was stash
   resolve the conflict. It is `ok` when the file gives what the change asks (names the new field,
   calls the function with the arguments it takes) and no longer uses what is gone, when it uses
   nothing of what changed, when it no longer depends on the changed file, and, where the text cannot
-  show it, when its copy came to have the change.
+  show it, when its copy came to have the change. News that the file does not match, which the agent
+  has not seen when the conflict is resolved, MUST be withdrawn.
 - **[G-ROUTE-9]** A file that takes a name from a file that re-exports it (`export … from`, an
   imported name exported again, a name a Python module imported, `pub use`) depends directly
   on the file that defines the name, however many re-exporting files are in between. It MUST NOT
