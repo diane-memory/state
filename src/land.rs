@@ -137,6 +137,10 @@ impl Landing {
                 merged = " (Your branch has the merge.)".into();
             }
             let head = self.sha("HEAD").ok_or("HEAD is gone")?;
+            // (whatever git was told, by its configuration or by a hook: main only ever goes forward)
+            if !self.contains(&head, &tip) {
+                return Err(format!("{} ({}) is not in your branch, although git merged it. Nothing was moved. Look at git status and git log, commit the merge, and run this again.", self.target, short_sha(&tip)));
+            }
             match self.need(&head, &tip) {
                 Need::Nothing(why) => match self.moves(&head, &tip)? {
                     true => return Ok(format!("Landed: {} is now {}{}. {why}", self.target, short_sha(&head), self.remote.as_ref().map(|r| format!(", also at {r}")).unwrap_or_default())),
@@ -200,7 +204,8 @@ impl Landing {
     fn merge(&self, tip: &str) -> Result<(), String> {
         let target = &self.target;
         let message = format!("Merge branch '{target}' into {}", self.branch);
-        let Err(said) = self.change(&self.root, &["merge", "--no-edit", "-m", &message, tip]) else { return Ok(()) };
+        // (`branch.NAME.mergeOptions` may ask for a merge that is none)
+        let Err(said) = self.change(&self.root, &["merge", "--no-edit", "--commit", "--no-squash", "--no-ff", "-m", &message, tip]) else { return Ok(()) };
         let open = git(&self.root, &["diff", "--name-only", "--diff-filter=U", "-z"]).unwrap_or_default();
         let files: Vec<String> = crate::git::names(&open).map(|f| name(&f, 200)).collect();
         if files.is_empty() {

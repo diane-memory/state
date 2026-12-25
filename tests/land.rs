@@ -259,3 +259,40 @@ fn two_clones_land_on_a_remote() {
     assert!(s.lands("ana", &["--check", RUNS, "--push"]).0);
     assert_eq!(s.sh("ana", "git rev-parse main"), s.sh("origin.git", "git rev-parse main"));
 }
+
+impl Shop {
+    /// A hook of git's.
+    fn hook(&self, at: &str, text: &str) {
+        let at = self.dir(at);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(&at, format!("#!/bin/sh\n{text}\n")).unwrap();
+        self.sh("repo", &format!("chmod +x '{}'", at.display()));
+    }
+}
+
+/// `branch.NAME.mergeOptions` can say `--squash` or `--no-commit`: git reports a merge, and HEAD has none.
+#[test]
+fn main_never_loses_what_landed_whatever_git_is_told_of_merges() {
+    for option in ["--squash", "--no-commit", "--ff-only"] {
+        let s = Shop::new(&format!("options{option}"), &["ana", "ben"]);
+        s.commit("ana", "a.py", "def a():\n    return 1\n");
+        s.commit("ben", "b.py", "def b():\n    return 1\n");
+        assert!(s.lands("ana", &[]).0);
+        s.sh("repo", &format!("git config branch.ben.mergeOptions {option}"));
+        let (ok, text) = s.lands("ben", &[]);
+        assert!(ok, "{option}: {text}");
+        s.sh("repo", "git merge-base --is-ancestor ana main && git merge-base --is-ancestor ben main");
+    }
+}
+
+#[test]
+fn a_merge_that_is_not_there_moves_nothing() {
+    let s = Shop::new("undone", &["ana", "ben"]);
+    s.commit("ana", "a.py", "def a():\n    return 1\n");
+    s.commit("ben", "b.py", "def b():\n    return 1\n");
+    assert!(s.lands("ana", &[]).0);
+    s.hook("repo/.git/hooks/post-merge", "git reset -q --hard HEAD^");
+    let (ok, text) = s.lands("ben", &[]);
+    assert!(!ok && text.contains("is not in your branch, although git merged it. Nothing was moved."), "{text}");
+    s.sh("repo", "git merge-base --is-ancestor ana main");
+}
