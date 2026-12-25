@@ -207,7 +207,7 @@ struct Open<'t> {
 
 /// What the walk asks of a kind of node, once for each kind of a grammar: a tree has far more nodes, and
 /// this runs with every edit.
-mod is {
+pub(super) mod is {
     /// nothing of it counts: a comment, a quote, `;`
     pub const NOTHING: u16 = 1;
     pub const STRING: u16 = 2;
@@ -243,7 +243,7 @@ fn asked_of(kind: &str) -> u16 {
 }
 
 /// `asked_of` for each kind of the grammar, by its number.
-fn table(l: Lang) -> &'static [u16] {
+pub(super) fn table(l: Lang) -> &'static [u16] {
     static TABLES: [std::sync::OnceLock<Vec<u16>>; 5] = [const { std::sync::OnceLock::new() }; 5];
     TABLES[l as usize].get_or_init(|| {
         let of = language(l);
@@ -252,7 +252,7 @@ fn table(l: Lang) -> &'static [u16] {
 }
 
 /// The names in front of a function's own: its class, the object it is a member of. `around`: the node it is in.
-fn scope_of(n: Node, around: Option<Node>, b: &[u8]) -> Option<String> {
+pub(super) fn scope_of(n: Node, around: Option<Node>, b: &[u8]) -> Option<String> {
     let variable = || around.filter(|p| p.kind() == "variable_declarator").and_then(|p| field(p, "name"));
     let name = match n.kind() {
         "class_declaration" | "abstract_class_declaration" | "class_definition" | "trait_item" => field(n, "name")?,
@@ -286,7 +286,7 @@ fn js_function_in(v: Node) -> Option<Node> {
 }
 
 /// The function that begins with this node: its name, and where its print begins.
-fn function_at(n: Node, b: &[u8]) -> Option<(String, usize)> {
+pub(super) fn function_at(n: Node, b: &[u8]) -> Option<(String, usize)> {
     let declared = || {
         let name = field(n, "name")?;
         field(n, "body")?;
@@ -340,7 +340,7 @@ const BINDERS: &[&str] = &[
 
 /// Whether the child at `field` of a node of this kind is where names are made (true), or is not though
 /// what is around it is (false). None: as around it.
-fn binding(parent: &str, field: Option<&str>, child: &str) -> Option<bool> {
+pub(super) fn binding(parent: &str, field: Option<&str>, child: &str) -> Option<bool> {
     match (parent, field) {
         ("pair_pattern", Some("value")) => Some(true),
         // a type, a default value or a key in the middle of a pattern
@@ -359,12 +359,12 @@ fn binding(parent: &str, field: Option<&str>, child: &str) -> Option<bool> {
 }
 
 /// Whether a string has code in it (`${x}`, an f-string's `{x}`).
-fn has_code(n: Node) -> bool {
+pub(super) fn has_code(n: Node) -> bool {
     n.named_child_count() > 0 && named(n).iter().any(|c| matches!(c.kind(), "template_substitution" | "interpolation"))
 }
 
 /// A docstring: the string that a Python body begins with.
-fn docstring(n: Node, around: Node) -> bool {
+pub(super) fn docstring(n: Node, around: Node) -> bool {
     n.named_child_count() == 1 && n.named_child(0).is_some_and(|s| s.kind() == "string") && matches!(around.kind(), "block" | "module") && around.named_child(0) == Some(n)
 }
 

@@ -14,6 +14,7 @@ use tree_sitter::{Language, Node, Parser, Tree};
 pub mod functions;
 mod go;
 mod js;
+pub mod parts;
 mod python;
 mod rust;
 
@@ -120,7 +121,7 @@ type Members = HashMap<String, BTreeSet<String>>;
 /// A local name → the import it came from (index in `Facts::imports`) and its name there.
 type Locals = HashMap<String, (usize, String)>;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Lang {
     Ts,
     Tsx,
@@ -154,21 +155,33 @@ fn parse(l: Lang, src: &str) -> Option<Tree> {
     })
 }
 
-/// None: a language without a grammar here (the caller falls back to its own scan).
-pub fn facts(ext: &str, src: &str) -> Option<Facts> {
-    let (lang, code) = match ext {
+/// The grammar for a file's extension, and the text it reads: of a single-file component the
+/// `<script>` blocks, at their own offsets. None: a language without a grammar here.
+fn reads_as(ext: &str, src: &str) -> Option<(Lang, String)> {
+    Some(match ext {
         "ts" | "mts" | "cts" => (Lang::Ts, src.to_string()),
         "tsx" | "js" | "jsx" | "mjs" | "cjs" => (Lang::Tsx, src.to_string()),
-        // single-file components: the <script> blocks, at their own offsets
         "vue" | "svelte" => (Lang::Tsx, js::script_blocks(src)),
         "py" | "pyi" => (Lang::Py, src.to_string()),
         "rs" => (Lang::Rs, src.to_string()),
         "go" => (Lang::Go, src.to_string()),
         _ => return None,
-    };
+    })
+}
+
+/// None: a language without a grammar here (the caller falls back to its own scan).
+pub fn facts(ext: &str, src: &str) -> Option<Facts> {
+    let (lang, code) = reads_as(ext, src)?;
     let tree = parse(lang, &code)?;
-    let root = tree.root_node();
-    let b = code.as_bytes();
+    let mut f = facts_of(tree.root_node(), code.as_bytes(), lang, ext);
+    // (a stub has no bodies)
+    if ext == "pyi" {
+        f.functions = Default::default();
+    }
+    Some(f)
+}
+
+fn facts_of(root: Node, b: &[u8], lang: Lang, ext: &str) -> Facts {
     let mut f = Facts { broken: root.has_error(), ..Default::default() };
     match lang {
         Lang::Ts | Lang::Tsx => js::read(root, b, ext == "vue", &mut f),
@@ -176,9 +189,8 @@ pub fn facts(ext: &str, src: &str) -> Option<Facts> {
         Lang::Rs => rust::read(root, b, &mut f),
         Lang::Go => go::read(root, b, &mut f),
     }
-    // (a stub has no bodies)
-    f.functions = if ext == "pyi" { Default::default() } else { functions::read(root, b, lang) };
-    Some(f)
+    f.functions = functions::read(root, b, lang);
+    f
 }
 
 fn text<'a>(n: Node, b: &'a [u8]) -> &'a str {
