@@ -149,7 +149,7 @@ pub fn blobs(root: &str, ids: BTreeSet<&str>) -> Option<HashMap<String, String>>
 /// The parts of texts that were read lately: twelve agents that merge one main read the same files.
 fn read(ext: &str, text: &str) -> Option<Arc<Parts>> {
     static LATELY: OnceLock<Mutex<(HashMap<u64, Arc<Parts>>, usize)>> = OnceLock::new();
-    const KEPT: usize = 6 * 1024 * 1024;
+    const KEPT: usize = 2 * 1024 * 1024;
     let key = fnv64(text.as_bytes()) ^ fnv64(ext.as_bytes()).rotate_left(7);
     let lately = LATELY.get_or_init(Default::default);
     let known = lately.lock().unwrap_or_else(|e| e.into_inner()).0.get(&key).cloned();
@@ -168,43 +168,61 @@ fn read(ext: &str, text: &str) -> Option<Arc<Parts>> {
 
 fn side(root: &str, files: Vec<Raw>, texts: &HashMap<String, String>) -> Side {
     let mut s = Side { code: vec![], everywhere: vec![], unknown: false };
-    for (path, old, new) in files {
-        let family = match kind(&path) {
-            Kind::Harmless => continue,
-            Kind::Everywhere(what) => {
-                s.everywhere.push((path, what));
-                continue;
-            }
-            Kind::Unknown => {
-                s.unknown = true;
-                continue;
-            }
-            Kind::Code(f) => f,
-        };
-        let ext = path.rsplit('.').next().unwrap_or("");
-        let mut lost = false;
-        let mut text = |id: &str| -> Option<Text> {
-            let disk;
-            let t = match id {
-                "" => return None,
-                "-" => {
-                    disk = std::fs::read_to_string(Path::new(root).join(&path)).ok().filter(|t| t.len() as u64 <= MAX_FILE);
-                    disk.as_ref()
-                }
-                id => texts.get(id),
-            };
-            let read = t.and_then(|t| Some(Text { lines: t.lines().map(|l| fnv64(l.trim().as_bytes())).collect(), parts: read(ext, t)? }));
-            lost |= read.is_none();
-            read
-        };
-        let (old, new) = (text(&old), text(&new));
-        let c = Changed { path, old, new };
-        lost |= half_read(&c);
-        // (one that does not parse, or is too large, may say less than there is)
+    let mut code: Vec<(Family, Raw)> = Vec::new();
+    for f in files {
+        match kind(&f.0) {
+            Kind::Harmless => {}
+            Kind::Everywhere(what) => s.everywhere.push((f.0, what)),
+            Kind::Unknown => s.unknown = true,
+            Kind::Code(family) => code.push((family, f)),
+        }
+    }
+    // (an agent waits for the answer: many files are read by several threads)
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
+    let changed = |part: &[(Family, Raw)]| part.iter().map(|(family, f)| (*family, changed(root, f, texts))).collect::<Vec<_>>();
+    let all: Vec<_> = if code.len() < 8 || threads == 1 {
+        changed(&code)
+    } else {
+        let parts: Vec<_> = code.chunks(code.len().div_ceil(threads)).collect();
+        std::thread::scope(|scope| {
+            let running: Vec<_> = parts.into_iter().map(|part| scope.spawn(|| changed(part))).collect();
+            running.into_iter().flat_map(|r| r.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
+        })
+    };
+    for (family, (c, lost)) in all {
         s.unknown |= lost;
         s.code.push((family, c));
     }
     s
+}
+
+/// Reads a file before and after. True: not all of it could be read (it does not parse, or is too large),
+/// so there may be more in it than is seen.
+fn changed(root: &str, (path, old, new): &Raw, texts: &HashMap<String, String>) -> (Changed, bool) {
+    let ext = path.rsplit('.').next().unwrap_or("");
+    let mut lost = false;
+    let mut text = |id: &str| -> Option<Text> {
+        let disk;
+        let t = match id {
+            "" => return None,
+            "-" => {
+                disk = std::fs::read_to_string(Path::new(root).join(path)).ok().filter(|t| t.len() as u64 <= MAX_FILE);
+                disk.as_ref()
+            }
+            id => texts.get(id),
+        };
+        let read = t.and_then(|t| text_of(ext, t));
+        lost |= read.is_none();
+        read
+    };
+    let (old, new) = (text(old), text(new));
+    let c = Changed { path: path.clone(), old, new };
+    lost |= half_read(&c);
+    (c, lost)
+}
+
+fn text_of(ext: &str, t: &str) -> Option<Text> {
+    Some(Text { lines: t.lines().map(|l| fnv64(l.trim().as_bytes())).collect(), parts: read(ext, t)? })
 }
 
 /// A name that a change altered.
@@ -395,10 +413,12 @@ fn uses(s: &Side) -> Vec<Uses<'_>> {
         let lines = lines_only_in(c.new.as_ref(), c.old.as_ref());
         let mut by_name: HashMap<&str, Vec<&Use>> = HashMap::new();
         for u in parts.uses.iter().chain(&parts.methods).filter(|u| lines.contains(&u.line)) {
-            by_name.entry(&u.name).or_default().push(u);
-            for (_, of) in parts.aliases.iter().filter(|(alias, _)| !u.member && *alias == *u.name) {
-                by_name.entry(of).or_default().push(u);
+            let mut of = parts.aliases.iter().filter(|(alias, _)| !u.member && *alias == *u.name).map(|(_, of)| of).peekable();
+            // (`import { a as b }`: `b` is `a`. A default import may have the name that the thing has there)
+            if of.peek().is_none_or(|of| of.starts_with("default ")) {
+                by_name.entry(&u.name).or_default().push(u);
             }
+            of.for_each(|of| by_name.entry(of).or_default().push(u));
         }
         Uses { family, file: &c.path, parts, by_name }
     }).collect()
@@ -452,7 +472,7 @@ fn means(a: &Altered, by: &Uses, u: &Use) -> bool {
         _ => {}
     }
     // a file that has one of this name itself means that (in Go the whole package shares its names)
-    if !u.member && a.family != Family::Go && (by.parts.functions.contains_key(a.name) || [Item::Type, Item::Value].iter().any(|k| by.parts.others.contains_key(&(*k, a.name.to_string())))) {
+    if !u.member && a.family != Family::Go && (by.parts.functions.contains_key(a.name) && !by.parts.local.contains(a.name) || [Item::Type, Item::Value].iter().any(|k| by.parts.others.contains_key(&(*k, a.name.to_string())))) {
         return false;
     }
     if u.defines || u.member && common(a.name) {
@@ -604,7 +624,7 @@ pub fn altered_by<'a>(root: &str, commits: impl Iterator<Item = &'a str>, m: &Me
         _ => return None,
     };
     let ext = m.file.rsplit('.').next().unwrap_or("");
-    let text = |spec: String| texts.get(&spec).and_then(|t| Some(Text { lines: t.lines().map(|l| fnv64(l.trim().as_bytes())).collect(), parts: read(ext, t)? }));
+    let text = |spec: String| texts.get(&spec).and_then(|t| text_of(ext, t));
     commits.into_iter().find(|c| {
         let one = Changed { path: m.file.clone(), old: text(spec(c, true)), new: text(spec(c, false)) };
         match m.how {

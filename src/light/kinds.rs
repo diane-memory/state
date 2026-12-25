@@ -43,7 +43,7 @@ pub fn kind(path: &str) -> Kind {
     }
     // how it is built and run
     const BUILD: &[&str] = &["makefile", "gnumakefile", "justfile", "cmakelists.txt", "dockerfile", "turbo.json", "nx.json", "lerna.json", "build.gradle", "build.gradle.kts", "settings.gradle", "pom.xml", "build", "build.bazel", "workspace", "meson.build", "tsconfig.json", "jsconfig.json", ".swcrc", ".babelrc", "babel.config.json", ".gitattributes", ".gitmodules"];
-    if BUILD.contains(&name) || matches!(ext, "mk" | "cmake" | "gradle" | "bzl") || begins(&["tsconfig.", "vite.config.", "webpack.", "rollup.config.", "esbuild.", "babel.config.", "next.config.", "tsup.config.", "docker-compose", "gulpfile.", "dockerfile."]) || name == "build.rs" && !folder("src") || matches!(name, "compose.yml" | "compose.yaml") || folder(".cargo") || folder(".github/workflows") {
+    if BUILD.contains(&name) || matches!(ext, "mk" | "cmake" | "gradle" | "bzl") || begins(&["tsconfig.", "vite.config.", "webpack.", "rollup.config.", "esbuild.", "babel.config.", "next.config.", "tsup.config.", "docker-compose", "gulpfile.", "dockerfile."]) || name == "build.rs" && !["src", "tests", "examples", "benches"].iter().any(|f| folder(f)) || matches!(name, "compose.yml" | "compose.yaml") || folder(".cargo") || folder(".github/workflows") {
         return Kind::Everywhere("the build");
     }
     // how it is tested and checked
@@ -70,7 +70,7 @@ pub fn kind(path: &str) -> Kind {
         "py" | "pyi" => Kind::Code(Family::Py),
         "rs" => Kind::Code(Family::Rs),
         "go" => Kind::Code(Family::Go),
-        "md" | "mdx" | "rst" | "adoc" | "png" | "jpg" | "jpeg" | "gif" | "webp" | "ico" | "svg" | "avif" | "pdf" | "woff" | "woff2" | "ttf" | "otf" | "css" | "scss" | "sass" | "less" | "drawio" => Kind::Harmless,
+        "md" | "mdx" | "rst" | "adoc" | "png" | "jpg" | "jpeg" | "gif" | "webp" | "ico" | "svg" | "avif" | "pdf" | "woff" | "woff2" | "ttf" | "otf" | "1" | "5" | "8" | "scd" | "css" | "scss" | "sass" | "less" | "drawio" => Kind::Harmless,
         "txt" if begins(&["readme", "changes", "changelog", "news", "authors", "contributors", "license", "notice", "todo", "history"]) || folder("docs") || folder("doc") => Kind::Harmless,
         _ if matches!(name, "readme" | "license" | "licence" | "copying" | "notice" | "authors" | "contributors" | "changelog" | "changes" | "news" | "todo" | "codeowners" | ".gitignore" | ".gitkeep" | ".dockerignore" | ".editorconfig" | ".mailmap" | ".gitblameignore" | ".git-blame-ignore-revs" | ".npmignore" | ".prettierignore") => Kind::Harmless,
         _ if begins(&["license", "copying"]) && ext != "json" || folder(".github/issue_template") || folder(".changeset") => Kind::Harmless,
@@ -111,7 +111,7 @@ mod tests {
         for path in ["README.md", "docs/api.rst", "LICENSE", "CHANGES.txt", "web/logo.svg", "web/app.css", ".gitignore"] {
             assert_eq!(kind(path), Kind::Harmless, "{path}");
         }
-        for (path, family) in [("a/b.tsx", Family::Js), ("config.ts", Family::Js), ("src/compose.ts", Family::Js), ("src/cmd/build.rs", Family::Rs), ("shop/settings.py", Family::Py), ("src/schema/mod.rs", Family::Rs), ("a.go", Family::Go)] {
+        for (path, family) in [("a/b.tsx", Family::Js), ("config.ts", Family::Js), ("src/compose.ts", Family::Js), ("src/cmd/build.rs", Family::Rs), ("tests/testsuite/build.rs", Family::Rs), ("shop/settings.py", Family::Py), ("src/schema/mod.rs", Family::Rs), ("a.go", Family::Go)] {
             assert_eq!(kind(path), Kind::Code(family), "{path}");
         }
         for path in ["tests/fixtures/orders.json", "run.sh", "Shop.java", "data.csv", "templates/page.html", "notes.txt"] {

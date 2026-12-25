@@ -125,6 +125,10 @@ fn a_name_goes_by_another_where_it_is_imported() {
     assert_eq!(of("import { retry as again } from './net';\nimport Front from './net';\nexport const a = () => again(x);\n"), ["retry() > my a()"]);
     assert_eq!(of("import { retry as again } from './net';\nimport Front from './net';\nexport const b = () => Front();\n"), ["Page() > my b()"]);
     assert_eq!(meet(&[("net.py", "def retry(): return 1\n", "def retry(): return 2\n")], &[("a.py", "from net import retry as again\n", "from net import retry as again\n\ndef a(): return again()\n")]), ["retry() > my a()"]);
+    // (and what has the name here is another thing)
+    assert_eq!(meet(&[("net.ts", &net(1), &net(2))], &[("a.ts", "", "import { wait as retry } from './b';\nexport const a = () => retry(x);\n")]), NONE);
+    let inner = "test('a', () => { const retry = () => 1; retry() });\n";
+    assert_eq!(meet(&[("net.ts", &net(1), &net(2))], &[("a.test.ts", inner, &format!("{inner}export const a = () => retry(x);\n"))]), ["retry() > my a()"], "one made in a callback is there for that callback");
     // an import that is gone, and code beside it that begins to use it
     assert_eq!(meet(&[("s.py", "import os\nx = 1\n", "x = 1\n")], &[("s.py", "import os\nx = 1\n", "import os\nx = 1\n\ndef a(): return os.name\n")]), ["os > my a()"]);
     // a module that is gone

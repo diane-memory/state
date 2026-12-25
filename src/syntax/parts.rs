@@ -96,8 +96,8 @@ pub fn parts(ext: &str, src: &str) -> Option<Parts> {
     }
     p.functions.values_mut().for_each(|v| v.sort_unstable());
     walk(root, b, lang, &mut p);
-    // (a file without an `export` may be a script, whose names are everybody's)
-    if matches!(lang, Lang::Ts | Lang::Tsx) && f.exports.iter().any(|l| l.starts_with("export ")) {
+    // (a file without an `export` may be a script, whose names are everybody's; what a component has is its own)
+    if matches!(ext, "vue" | "svelte") || matches!(lang, Lang::Ts | Lang::Tsx) && f.exports.iter().any(|l| l.starts_with("export ")) {
         let top = p.functions.keys().chain(p.others.keys().map(|(_, n)| n)).filter(|n| !n.contains('.'));
         p.private = top.filter(|n| !p.exported.contains(*n) && !p.default.contains(*n)).cloned().collect();
     }

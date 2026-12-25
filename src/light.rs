@@ -270,9 +270,10 @@ impl Job {
         }).collect()
     }
 
-    /// The branch a commit was made on, as State knows it; None: it is not known, or is `of` itself.
+    /// The branch a commit was made on, as State knows it; None: it is not known, or is `of` itself. (One
+    /// that State first saw where it was pulled goes by that branch there, and by no agent.)
     fn branch(&self, sha: &str, of: &str) -> Option<String> {
-        self.engine.read(|s| s.commits.iter().find(|c| c.sha == sha).map(|c| c.branch.clone())).filter(|b| !b.is_empty() && b != of && !b.starts_with("HEAD")).map(|b| name(&b, 60))
+        self.engine.read(|s| s.commits.iter().find(|c| c.sha == sha && c.agent.is_some()).map(|c| c.branch.clone())).filter(|b| !b.is_empty() && b != of && !b.starts_with("HEAD")).map(|b| name(&b, 60))
     }
 
     /// `commits`: all that was held against the branch; `new`: those of this step.
