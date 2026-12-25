@@ -393,3 +393,14 @@ fn a_check_that_passed_counts_without_a_reflog() {
     assert!(ok && text.contains("None of it alters what your branch"), "{text}");
     assert_eq!(runs(&s), 1);
 }
+
+#[test]
+fn a_pipe_does_not_hide_that_the_check_failed() {
+    let s = Shop::new("pipe", &["ben"]);
+    s.commit("ben", "b.py", "def b():\n    return 1\n");
+    let main = s.main();
+    let (ok, text) = s.lands("ben", &["--check", "(echo '1 failed'; exit 1) | tail -5"]);
+    assert!(!ok && text.contains("The check fails") && text.ends_with("1 failed"), "{text}");
+    assert_eq!(s.main(), main);
+    assert!(s.lands("ben", &["--check", "echo '1 passed' | tail -5"]).0);
+}

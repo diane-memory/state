@@ -302,11 +302,12 @@ impl Landing {
         println!("{why}\nChecking your branch merged with {}: {} ({how})", self.target, check.run);
         let _ = std::io::stdout().flush();
         let mut out = Output::new(&self.common)?;
-        let shell = if Path::new("/bin/bash").exists() { "/bin/bash" } else { "/bin/sh" };
+        // (`pytest | tail -5` fails when pytest does)
+        let (shell, options): (&str, &[&str]) = if Path::new("/bin/bash").exists() { ("/bin/bash", &["-o", "pipefail", "-c"]) } else { ("/bin/sh", &["-c"]) };
         let to = |f: &File| f.try_clone().map(Stdio::from).map_err(|e| e.to_string());
         // (one that was given is run where it was given, the others know the root)
         let dir = if how.starts_with("as you") { &self.dir } else { &self.root };
-        let done = std::process::Command::new(shell).args(["-c", &check.run]).current_dir(dir).stdin(Stdio::null()).stdout(to(&out.0)?).stderr(to(&out.0)?).status().map_err(|e| format!("{shell} does not run: {e}"))?;
+        let done = std::process::Command::new(shell).args(options).arg(&check.run).current_dir(dir).stdin(Stdio::null()).stdout(to(&out.0)?).stderr(to(&out.0)?).status().map_err(|e| format!("{shell} does not run: {e}"))?;
         if !done.success() {
             self.owe(true);
             return Err(format!("The check fails on your branch merged with {}. Nothing was moved. Your branch has the merge: repair it, commit, and run this again. The end of the check:\n{}", self.target, out.end()));
