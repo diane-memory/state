@@ -24,6 +24,7 @@ use crate::words::{name, quote, quote_to};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 mod calls;
 mod state;
@@ -268,6 +269,8 @@ struct Survey {
     left: Vec<(Option<String>, Part)>,
     /// copies that only have it from an older state of the base branch, which has it no more
     behind: BTreeSet<String>,
+    /// git took too long to say whether what these have is their own work: they are told by a later look
+    late: BTreeSet<String>,
     /// everything that was found, wherever it is
     all: Vec<Part>,
     /// the worktrees of the repository, also those that no scan has listed
@@ -303,7 +306,7 @@ struct Look<'a> {
 }
 
 impl<'a> Look<'a> {
-    const HOLD: std::time::Duration = std::time::Duration::from_micros(500);
+    const HOLD: Duration = Duration::from_micros(500);
 
     fn over(engine: &'a Engine) -> Look<'a> {
         Look { engine, held: None, turn: 0 }
@@ -400,16 +403,22 @@ struct Before<'a> {
     commits: HashMap<String, Option<String>>,
     /// a file in a commit -> what it says, or that it is not there
     texts: HashMap<(String, String), Option<FileInfo>>,
-    began: std::time::Instant,
+    until: std::time::Instant,
 }
 
 /// Longer than this git is not asked: the call that waits has to be answered.
-const ASK_GIT: std::time::Duration = std::time::Duration::from_secs(4);
+const ASK_GIT: Duration = Duration::from_secs(4);
+/// Nobody waits for the look that State takes by itself.
+const ASK_LONG: Duration = Duration::from_secs(60);
 
 impl Before<'_> {
+    fn is_late(&self) -> bool {
+        std::time::Instant::now() > self.until
+    }
+
     /// Whether the part was there already. None: git is not here to say.
     fn had(&mut self, w: &Worktree, since: Ms, p: &Part) -> Option<bool> {
-        if self.began.elapsed() > ASK_GIT {
+        if self.is_late() {
             return None;
         }
         let root = Some(self.engine.real(&w.path)).filter(|r| !self.engine.remote && self.engine.here(&w.path) && Path::new(r).is_dir())?;
@@ -464,8 +473,9 @@ impl Firsts {
 }
 
 /// Looks the whole repository over. `sure`: what cannot be held against the commit it began from is not
-/// taken for an agent's own (asked again by itself, State must not tell a story it does not know).
-fn survey(engine: &Engine, r: &Recall, sure: bool) -> Survey {
+/// taken for an agent's own (asked again by itself, State must not tell a story it does not know). `patience`:
+/// how long git may be asked.
+fn survey(engine: &Engine, r: &Recall, sure: bool, patience: Duration) -> Survey {
     let (versions, mut found) = holders(engine, r);
     let others = other_forms(&engine.index.read().unwrap(), r);
     let mut all = everywhere(engine, r, &versions);
@@ -486,12 +496,14 @@ fn survey(engine: &Engine, r: &Recall, sure: bool) -> Survey {
     };
     let bases: BTreeSet<&String> = trees.values().filter(|w| on_base(w)).map(|w| &w.path).filter(|w| engine.index.read().unwrap().scanned.contains(*w)).collect();
     let on_a_base: HashSet<(&str, &str, &str, &str)> = all.iter().filter(|(p, _)| bases.contains(&p.worktree)).map(|(p, _)| p.place()).collect();
-    let mut before = Before { engine, r, commits: HashMap::new(), texts: HashMap::new(), began: std::time::Instant::now() };
+    let mut before = Before { engine, r, commits: HashMap::new(), texts: HashMap::new(), until: std::time::Instant::now() + patience };
     // what is an agent's own, and what was there when it began
     let (mut mine, mut there): (Vec<(&Part, f32)>, Vec<&Part>) = Default::default();
-    for (p, much) in &all {
+    // (whom it may be told first: git may take longer over all the others than anybody waits)
+    let mut looked: Vec<(&Part, f32, Vec<&String>)> = all.iter().map(|(p, much)| (p, *much, wrote(p))).collect();
+    looked.sort_by_key(|(.., by)| by.is_empty());
+    for (p, much, by) in looked {
         let w = trees.get(&p.worktree);
-        let by = wrote(p);
         if by.is_empty() && bases.contains(&p.worktree) {
             there.push(p);
             continue;
@@ -504,13 +516,18 @@ fn survey(engine: &Engine, r: &Recall, sure: bool) -> Survey {
         let since = engine.read(|s| by.iter().filter_map(|a| s.agents.get(*a)).filter(|a| a.status != "ended").map(|a| a.first_seen).min().unwrap_or(now_ms()));
         match w.and_then(|w| before.had(w, since, p)) {
             Some(true) => there.push(p),
-            Some(false) => mine.push((p, *much)),
+            Some(false) => mine.push((p, much)),
+            None if before.is_late() && !by.is_empty() => found.late.extend(by.into_iter().cloned()),
+            None if before.is_late() => {
+                found.no_base |= bases.is_empty();
+                there.push(p);
+            }
             None if sure && (bases.is_empty() || bases.contains(&p.worktree)) => {}
             None if by.is_empty() && bases.is_empty() => {
                 found.no_base = true;
                 there.push(p);
             }
-            None => mine.push((p, *much)),
+            None => mine.push((p, much)),
         }
     }
     // what was there and the base branch has no more is only in copies that are behind it
@@ -563,7 +580,7 @@ fn survey(engine: &Engine, r: &Recall, sure: bool) -> Survey {
         }
         for a in s.active_agents().filter(|a| a.repo.as_deref() == Some(repo.as_str())) {
             let family = |o: &String| s.same_family(o, &a.id);
-            if s.same_family(&a.id, &r.by) || found.concerned.contains_key(&a.id) || a.is_subagent() && found.concerned.keys().any(family) {
+            if s.same_family(&a.id, &r.by) || found.concerned.contains_key(&a.id) || found.late.contains(&a.id) || a.is_subagent() && found.concerned.keys().any(family) {
                 continue;
             }
             let read = s.touches.get(&r.resource).and_then(|t| t.get(&a.id)).filter(|t| t.last_read > 0);
@@ -607,7 +624,7 @@ pub fn look_again(engine: &Arc<Engine>) {
     let e = engine.clone();
     std::thread::spawn(move || {
         for r in open {
-            let _ = tell(&e, "system", &r.id, &survey(&e, &r, true));
+            let _ = tell(&e, "system", &r.id, &survey(&e, &r, true, ASK_LONG));
         }
     });
 }

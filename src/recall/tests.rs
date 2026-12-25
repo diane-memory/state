@@ -258,7 +258,7 @@ fn a_copy_that_is_repaired_is_not_found_anew() {
     let now = t.show();
     assert!(names(&now).is_empty() && now["id"] == v["id"], "{}", now["text"]);
     let r = t.engine.read(|s| s.recalls.values().next().unwrap().clone());
-    assert!(super::tell(&t.engine, "system", &r.id, &super::survey(&t.engine, &r, true)).unwrap().is_empty());
+    assert!(super::tell(&t.engine, "system", &r.id, &super::survey(&t.engine, &r, true, super::ASK_LONG)).unwrap().is_empty());
 }
 
 #[test]
@@ -338,6 +338,26 @@ fn news_that_was_not_read_is_taken_back_when_it_is_closed() {
     assert_eq!(t.human("recall.list", json!({})).unwrap()["text"], "No recall is open.");
 }
 
+/// A popular function in many copies: git says of each what was there before, and has only so much time.
+#[test]
+fn whom_git_had_no_time_to_judge_is_not_told() {
+    let t = Team::new("late", &["passerby", "caller"]);
+    // (no copy of the main branch says what was always there)
+    sh(&t.dir("shop"), &["checkout", "-q", "-b", "elsewhere"]);
+    t.scan("shop");
+    let user = std::fs::read_to_string(t.dir("shop").join("src/user.ts")).unwrap();
+    t.writes("passerby", "src/user.ts", &format!("{user}export const LIMIT = 5;\n"));
+    t.writes("caller", "src/order.ts", USE);
+    t.recall();
+    let r = t.engine.read(|s| s.recalls.values().next().unwrap().clone());
+    let found = super::survey(&t.engine, &r, false, std::time::Duration::ZERO);
+    assert!(found.concerned.is_empty() && found.left.is_empty() && found.others == 0, "{:?} {:?}", found.concerned, found.left);
+    assert_eq!(found.late.iter().cloned().collect::<Vec<_>>(), sorted(&["passerby", "caller"]));
+    // and with time enough
+    let found = super::survey(&t.engine, &r, true, super::ASK_LONG);
+    assert_eq!((found.concerned.keys().cloned().collect::<Vec<_>>(), found.late.len()), (sorted(&["caller"]), 0));
+}
+
 #[test]
 fn sessions_in_one_folder_hear_of_their_own() {
     let t = Team::new("folder", &[]);
@@ -373,7 +393,7 @@ fn what_no_edit_told_is_found_later_and_a_restart_forgets_nothing() {
     crate::observe::observe_write(&t.engine, None, &t.engine.git_info(&t.dir("caller").to_string_lossy()).unwrap(), "src/order.ts", "git");
     assert!(!t.steps("caller").contains("recalled"));
     let r = t.engine.read(|s| s.recalls.values().next().unwrap().clone());
-    let told = super::tell(&t.engine, "system", &r.id, &super::survey(&t.engine, &r, true)).unwrap();
+    let told = super::tell(&t.engine, "system", &r.id, &super::survey(&t.engine, &r, true, super::ASK_LONG)).unwrap();
     assert_eq!(told, [id("caller")]);
     assert!(t.steps("caller").contains("add in src/order.ts uses it"));
     // the log alone holds it

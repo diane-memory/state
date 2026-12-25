@@ -423,7 +423,8 @@ refused with the branches of each.
 Params: `resource` (or a recall's id), `worktree`. Result `{text, id: string|null, resource, name, line, concerned:
 [{agent, label, parts}], readers: [agent], alike, main, left, same_on: [branch], other_on: [branch], unknown: [worktree],
 others: n}`: whom a recall would be told, who read the function and has nothing of it, what only looks like it, what
-is on the base branch, what sessions left that are over, and how many agents it does not concern.
+is on the base branch, what sessions left that are over, and how many agents it does not concern. `late` (opt): agents
+that have some of it, where the server had no time to find out whether that is their own work; none of them is told by this call.
 - **[M-RECALL-1]** It tells nobody and appends no `recalled`.
 
 ### `recall.open` — caller. Durable.

@@ -134,13 +134,13 @@ fn look_here(engine: &Engine, res: &str, at: &str) {
 /// `recall.show`: what a recall of a function would find, or how an open one (`r12`) stands.
 pub fn show(engine: &Arc<Engine>, p: &Value) -> R {
     if let Some(r) = ps(p, "resource").and_then(|id| engine.read(|s| s.recalls.get(id).cloned())) {
-        return Ok(answer(engine, &r, &survey(engine, &r, false), None));
+        return Ok(answer(engine, &r, &survey(engine, &r, false, ASK_GIT), None));
     }
     let r = target(engine, p)?;
     // (one that is open already is asked about as that)
     let open = engine.read(|s| s.open_recalls(&r.resource).find(|o| same_code(o, &r)).cloned());
     let r = open.unwrap_or(r);
-    Ok(answer(engine, &r, &survey(engine, &r, false), None))
+    Ok(answer(engine, &r, &survey(engine, &r, false, ASK_GIT), None))
 }
 
 fn same_code(a: &Recall, b: &Recall) -> bool {
@@ -168,7 +168,7 @@ pub fn open(engine: &Arc<Engine>, p: &Value) -> R {
     let new = events.into_iter().find_map(|e| if let Body::Recalled { recall } = e.body { Some(recall) } else { None });
     let r = standing.clone().or(new).ok_or("the recall was not recorded")?;
     // (each edit is held against it from here on, so nobody slips through while the rest is looked over)
-    let found = survey(engine, &r, false);
+    let found = survey(engine, &r, false, ASK_GIT);
     let told = tell(engine, &by, &r.id, &found)?;
     let r = engine.read(|s| s.recalls.get(&r.id).cloned()).unwrap_or(r);
     let mut out = answer(engine, &r, &found, Some(&told));
@@ -225,7 +225,7 @@ pub fn list(engine: &Arc<Engine>, p: &Value) -> R {
     // (each looks over the whole repository, mostly waiting for git)
     let looked: Vec<Survey> = std::thread::scope(|sc| {
         let part = open.len().div_ceil(4).max(1);
-        let all: Vec<_> = open.chunks(part).map(|some| sc.spawn(|| some.iter().map(|r| survey(engine, r, true)).collect::<Vec<_>>())).collect();
+        let all: Vec<_> = open.chunks(part).map(|some| sc.spawn(|| some.iter().map(|r| survey(engine, r, true, ASK_GIT)).collect::<Vec<_>>())).collect();
         all.into_iter().flat_map(|t| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
     });
     for (r, found) in open.iter().zip(looked) {
@@ -245,7 +245,7 @@ pub fn list(engine: &Arc<Engine>, p: &Value) -> R {
             if !here.is_empty() {
                 line.push_str(&format!("\n   nobody is there to be told of this, so it is for the human:\n     {}", here.join("\n     ")));
             }
-            let over = at.left.is_empty() && here.is_empty() && found.concerned.is_empty() && !found.forms.values().any(|f| *f) && found.unknown.is_empty();
+            let over = at.left.is_empty() && here.is_empty() && found.concerned.is_empty() && !found.forms.values().any(|f| *f) && found.unknown.is_empty() && found.late.is_empty();
             if over {
                 line.push_str(&format!("\n   nothing of it is left that State sees. Close it: state recall --close {}", r.id));
             }
@@ -393,6 +393,9 @@ fn answer(engine: &Engine, r: &Recall, found: &Survey, told: Option<&[String]>) 
         if !found.unknown.is_empty() {
             t.push(format!("Not all is known of {}: a State older than recalls runs there, or its API is kept on its machine ({})", plural(found.unknown.len(), "folder"), some(&found.unknown.iter().map(|w| found.branch(w)).collect::<Vec<_>>(), 4)));
         }
+        if !found.late.is_empty() {
+            t.push(format!("Not looked at in time: whether what {} has of it is its own work. State looks again within some minutes and tells who builds on it.", some(&found.late.iter().map(label).collect::<Vec<_>>(), 6)));
+        }
         t.push(match found.others {
             0 => "No other agent works here.".into(),
             1 => "1 other agent has nothing to do with it.".into(),
@@ -415,6 +418,7 @@ fn answer(engine: &Engine, r: &Recall, found: &Survey, told: Option<&[String]>) 
             "same_on": same,
             "other_on": other,
             "unknown": found.unknown,
+            "late": found.late,
             "others": found.others,
         })
     })
