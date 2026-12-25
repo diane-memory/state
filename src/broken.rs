@@ -26,6 +26,8 @@ pub struct Outcome {
     /// where it ran
     pub at: GitInfo,
     pub command: String,
+    /// the same as it was written: it does not leave the machine
+    pub here: String,
     pub ok: bool,
     pub error: String,
     pub ts: Ms,
@@ -151,9 +153,10 @@ pub fn outcome(engine: &Engine, agent: &str, cmd: &str, cwd: &str, input: &Value
     if !ok && not_installed(Path::new(&at.root), dir, &out) {
         return None;
     }
+    let here = clip(&command, 200);
     let (command, error) = if engine.edge.is_some() { sealed(&command, &error) } else { (command, error) };
     let command = if below.is_empty() { command } else { format!("cd {below} && {command}") };
-    Some(Outcome { agent: agent.into(), at, command: clip(&command, 200), ok, error, ts: now_ms() })
+    Some(Outcome { agent: agent.into(), at, command: clip(&command, 200), here, ok, error, ts: now_ms() })
 }
 
 /// Whether a check failed for a package that this copy has not installed: a new worktree or clone has

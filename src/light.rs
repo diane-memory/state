@@ -185,9 +185,9 @@ impl Job {
         let head = self.sha("HEAD")?;
         if let Some(o) = &self.checked {
             if o.ok {
-                let p = passed::passed(&self.root, &o.command, o.ts, &self.line, &came, &head, began, self.length);
+                let p = passed::passed(&self.root, &o.here, o.ts, &self.line, &came, &head, began, self.length);
                 // (the same command once more takes the place of the one before)
-                seat.passed.retain(|q| p.is_none() || q.command != o.command);
+                seat.passed.retain(|q| p.is_none() || q.command != o.here);
                 seat.passed.extend(p);
                 let more = seat.passed.len().saturating_sub(KEPT);
                 seat.passed.drain(..more);

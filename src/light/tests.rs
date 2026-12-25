@@ -18,8 +18,12 @@ struct Team {
 impl Team {
     /// Each of `who` has a worktree on a branch of its name.
     fn new(name: &str, who: &[&str]) -> Team {
+        Team::with(name, who, |data| Engine::open(data).unwrap())
+    }
+
+    fn with(name: &str, who: &[&str], open: impl Fn(&std::path::Path) -> Arc<Engine>) -> Team {
         let tmp = std::fs::canonicalize(crate::scratch::dir(&format!("light-{name}"))).unwrap();
-        let t = Team { engine: Engine::open(&tmp.join("data")).unwrap(), scan: TestScanner::new().into(), tmp };
+        let t = Team { engine: open(&tmp.join("data")), scan: TestScanner::new().into(), tmp };
         std::fs::create_dir_all(t.tmp.join("bin")).unwrap();
         // (what the project's tests say is not what is tested here)
         std::fs::write(t.tmp.join("bin/pytest"), "#!/bin/sh\n[ -e fail ] && { echo '1 failed, 2 passed in 0.01s'; exit 1; }\necho '3 passed in 0.01s'\n").unwrap();
@@ -202,6 +206,19 @@ fn a_conflict_solved_by_hand_is_not_green() {
     t.put("ben", "more.py", "import os\n\n\ndef other():\n    return 7\n");
     let said = t.run("ben", "git commit -qam merged");
     assert_eq!(said, "[check] main brought 1 commit (ana). ana changed other(), and so did you. Run the check on the merged state before you push.");
+}
+
+/// A machine of a team: its folders go by its name there, and what others hear of a command is a
+/// fingerprint, but its own agent reads what it ran. Nothing of it is in the log.
+#[test]
+fn on_a_machine_of_a_team() {
+    let t = Team::with("edge", &["ana", "ben"], |data| Engine::open_edge(data, "laptop").unwrap());
+    t.put("ben", "report.py", "def report(orders):\n    return len(orders)\n");
+    t.run("ben", "git add -A && git commit -qm report && pytest -q tests/one.py");
+    t.lands("ana", "more.py", "import os\n\n\ndef other():\n    return 2\n");
+    assert_eq!(timeless(&t.run("ben", "git merge -q --no-edit main")), "[fyi] main brought 1 commit (ana). None alters what your branch changed or uses: your `pytest -q tests/one.py` of NOW still holds, so push.");
+    let log = t.engine.history_after(0, 10_000).iter().map(|e| serde_json::to_string(&**e).unwrap()).collect::<String>();
+    assert!(!log.contains("still holds") && !log.contains("None alters"));
 }
 
 #[test]
