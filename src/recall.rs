@@ -45,6 +45,11 @@ const WHY: usize = 600;
 const LOOK_AGAIN: Ms = 5 * 60_000;
 
 impl Part {
+    /// The text in this place was the recalled one, or like it: `self` says that it is like it now.
+    fn was(&self, o: &Part) -> bool {
+        self.how == "alike" && o.how != "uses" && (&self.worktree, &self.file, &self.name) == (&o.worktree, &o.file, &o.name)
+    }
+
     /// The same place in any worktree.
     fn place(&self) -> (&str, &str, &str, &str) {
         (&self.file, &self.name, &self.how, &self.of)
@@ -94,7 +99,8 @@ pub fn met(s: &State, agent: &str, recalled: &[Part], out: &mut Vec<Body>) {
 /// What `agent` is told of its `parts`, but for those that it, or somebody at work beside it in the same
 /// copy, was told of. None: nothing is left of them, or the recall is its own.
 fn notice(s: &State, r: &Recall, agent: &str, mut parts: Vec<Part>) -> Option<Body> {
-    let knows = |p: &Part| r.told.iter().any(|(a, told)| (a == agent || live(s, a)) && told.iter().any(|t| t.is(p)));
+    // (a copy that was changed since it was told is seen to, not found anew)
+    let knows = |p: &Part| r.told.iter().any(|(a, told)| (a == agent || live(s, a)) && told.iter().any(|t| t.is(p) || p.was(t)));
     parts.retain(|p| !knows(p));
     if parts.is_empty() || !live(s, agent) || is_operator(agent) || s.same_family(agent, &r.by) {
         return None;
@@ -217,7 +223,8 @@ pub fn begins(engine: &Engine, agent: &str, wt: &str, res: &str, old: Option<&Fi
             continue;
         }
         let before = old.map(|o| parts_in(&idx, r, res, o, wt)).unwrap_or_default();
-        now.retain(|(p, _)| !before.iter().any(|(b, _)| b.place() == p.place()));
+        // (a copy that gets another text is being repaired: it does not begin to be one)
+        now.retain(|(p, _)| !before.iter().any(|(b, _)| b.place() == p.place() || p.was(b)));
         if now.iter().any(|(p, _)| p.how == "alike") {
             let others = other_forms(&idx, r);
             drop(idx);
@@ -392,9 +399,11 @@ impl Firsts {
         out
     }
 
-    /// Whether somebody of the family of `agent` read the original before `agent` changed the file `copy` last.
-    fn read_before(&self, s: &State, original: &str, agent: &str, copy: &str) -> bool {
-        let Some(wrote) = s.touches.get(copy).and_then(|t| t.get(agent)).map(|t| t.last_write) else { return false };
+    /// Whether somebody of the family of `agent` read the original before `agent` wrote the copy in the file
+    /// `copy`: at `born`, if it came with a change of the file, or else with the file.
+    fn read_before(&self, s: &State, original: &str, agent: &str, copy: &str, born: Option<Ms>) -> bool {
+        let first = born.or_else(|| self.wrote.get(&(agent.to_string(), copy.to_string())).copied());
+        let Some(wrote) = first.or_else(|| Some(s.touches.get(copy)?.get(agent)?.last_write)) else { return false };
         let first = |a: &String, t: &Touch| self.read.get(a).copied().unwrap_or(t.last_read);
         s.touches.get(original).into_iter().flatten().any(|(a, t)| t.last_read > 0 && s.same_family(a, agent) && first(a, t) <= wrote)
     }
@@ -408,7 +417,9 @@ fn survey(engine: &Engine, r: &Recall, sure: bool) -> Survey {
     let mut all = everywhere(engine, r, &versions);
     // (a copy of the repaired version is not one of this)
     let near = |p: &Part, much: f32| versions.iter().filter(|v| v.res == p.file && v.places.contains(&p.worktree)).filter_map(|v| v.file.function(&p.name)).all(|f| nearest(f, much, &others));
-    all.retain(|(p, much)| p.how != "alike" || near(p, *much));
+    // (nor is one that was told and has another text since)
+    let seen_to = |p: &Part| r.told.values().flatten().any(|t| p.was(t) && t.shape != p.shape);
+    all.retain(|(p, much)| p.how != "alike" || near(p, *much) && !seen_to(p));
     found.all = all.iter().map(|(p, _)| p.clone()).collect();
 
     let repo = parts_of(&r.resource).map(|x| x.0).unwrap_or("").to_string();
@@ -460,6 +471,11 @@ fn survey(engine: &Engine, r: &Recall, sure: bool) -> Survey {
 
     let firsts = Firsts::of(engine, &r.resource, &files);
     let form = u64::from_str_radix(&r.print.shape, 16).ok().and_then(|s| engine.index.read().unwrap().born(&r.resource, s));
+    // when the changed copies came into files that were there
+    let copied: HashMap<String, Ms> = {
+        let idx = engine.index.read().unwrap();
+        mine.iter().filter(|(p, _)| p.how == "alike").filter_map(|(p, _)| Some((p.shape.clone(), idx.born(&p.file, u64::from_str_radix(&p.shape, 16).ok()?)?))).collect()
+    };
     engine.survey(|s| {
         // (in the copy of somebody who merged it, it is still the work of who wrote it)
         let written: HashSet<_> = mine.iter().filter(|(p, _)| !wrote(p).is_empty()).map(|(p, _)| p.place()).collect();
@@ -470,7 +486,7 @@ fn survey(engine: &Engine, r: &Recall, sure: bool) -> Survey {
             }
             if p.how == "alike" {
                 let last = by.last().map(|a| a.to_string());
-                by.retain(|a| firsts.read_before(s, &r.resource, a, &p.file));
+                by.retain(|a| firsts.read_before(s, &r.resource, a, &p.file, copied.get(&p.shape).copied()));
                 if by.is_empty() {
                     found.alike.push((last, p.clone(), much));
                     continue;

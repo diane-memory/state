@@ -240,6 +240,25 @@ fn a_changed_copy_counts_only_for_who_had_read_it() {
 }
 
 #[test]
+fn a_copy_that_is_repaired_is_not_found_anew() {
+    let t = Team::new("mended", &["copier"]);
+    t.reads("copier", "src/net.ts");
+    t.writes("copier", "src/util.ts", COPY);
+    let v = t.recall();
+    assert!(t.steps("copier").contains("tryAgain in src/util.ts is a copy of it"));
+    // (what it is now is still much like the recalled one)
+    let mended = COPY.replace("n >= most)", "n >= most || !opts.safe)");
+    assert!(!t.writes("copier", "src/util.ts", &mended).contains("recalled"));
+    assert!(!t.writes("copier", "src/util.ts", &mended.replace("pause *= 2", "pause *= 3")).contains("recalled"));
+    let l = t.list();
+    assert_eq!((&l["told"], &l["clean"]), (&json!(1), &json!(1)), "{l}");
+    let now = t.show();
+    assert!(names(&now).is_empty() && now["id"] == v["id"], "{}", now["text"]);
+    let r = t.engine.read(|s| s.recalls.values().next().unwrap().clone());
+    assert!(super::tell(&t.engine, "system", &r.id, &super::survey(&t.engine, &r, true)).unwrap().is_empty());
+}
+
+#[test]
 fn a_repair_makes_clean_and_a_copy_of_the_repaired_is_none() {
     let fixed = NET.replace("const answer = await send();", "const answer = await send();\n    if (options.method !== 'GET') return answer;");
     let t = Team::new("fixed", &["caller", "fixer", "copier"]);
