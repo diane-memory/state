@@ -116,6 +116,8 @@ fn look_here(engine: &Engine, res: &str, at: &str) {
         return;
     }
     let Some(info) = engine.git_info(&engine.real(at)).filter(|i| parts_of(res).is_some_and(|(repo, _)| repo == i.repo)) else { return };
+    // (what is not committed there, and which branch it is on)
+    engine.request_scan(&info.toplevel);
     let missed = crate::observe::index_worktree(engine, &info);
     let rel = path_of(res);
     let now = std::fs::read_to_string(Path::new(&info.root).join(rel)).ok().map(|t| crate::index::hash_hex(t.as_bytes()));

@@ -27,7 +27,7 @@ pub const MIN_COPY: u32 = 30;
 const MIN_SKETCH: usize = 40;
 
 /// How much of two texts is the same when one is taken for a changed copy of the other.
-pub const ALIKE: f32 = 0.5;
+pub const ALIKE: f32 = 0.6;
 
 /// Tokens in a window, and hashes in a sketch.
 const WINDOW: usize = 5;

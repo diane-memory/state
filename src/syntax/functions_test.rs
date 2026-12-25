@@ -126,7 +126,7 @@ fn prints_of_real_code() {
     for dir in std::env::var("STATE_CORPUS").unwrap().split(':') {
         let all = corpus(std::path::Path::new(dir));
         println!("== {dir}: {} functions, {} of at least {MIN_COPY} tokens", all.len(), all.iter().filter(|f| f.1.tokens >= MIN_COPY).count());
-        for min in [15, 20, 25, 30, 35, 40, 50, 60] {
+        for min in [15, 20, 30, 40, 60] {
             let mut by: HashMap<u64, Vec<&(String, Func)>> = HashMap::new();
             all.iter().filter(|f| f.1.tokens >= min).for_each(|f| by.entry(f.1.shape).or_default().push(f));
             let groups: Vec<_> = by.values().filter(|g| g.len() > 1).collect();
@@ -150,8 +150,10 @@ fn prints_of_real_code() {
         if std::env::var("NO_TESTS").is_ok() {
             near.retain(|(l, i, j)| !is_test(long[*i]) && !is_test(long[*j]) && *l >= 0.4);
         }
+        let with: BTreeSet<usize> = near.iter().filter(|n| n.0 >= ALIKE).flat_map(|n| [n.1, n.2]).collect();
+        println!("  {} of the {} with a sketch have another one that is alike (>= {ALIKE})", with.len(), long.iter().filter(|f| std::env::var("NO_TESTS").is_err() || !is_test(f)).count());
         let pairs = long.len() * long.len().saturating_sub(1) / 2;
-        for t in [0.3, 0.4, 0.5, 0.6, 0.7, 0.8] {
+        for t in [0.4, 0.5, 0.6, 0.7] {
             println!("  alike >= {t}: {} of {pairs} pairs", near.iter().filter(|n| n.0 >= t).count());
         }
         near.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -166,6 +168,9 @@ fn prints_of_real_code() {
             all.iter().filter(|f| f.1.tokens >= 15).for_each(|f| by.entry(f.1.shape).or_default().push(f));
             let mut g: Vec<_> = by.values().filter(|g| g.len() > 1).collect();
             g.sort_by_key(|g| std::cmp::Reverse(g[0].1.tokens));
+            if std::env::var("OTHER_NAMES").is_ok() {
+                g.retain(|g| g[0].1.tokens >= MIN_COPY && g.iter().any(|f| f.1.last_name() != g[0].1.last_name()));
+            }
             for g in g.iter().take(show) {
                 println!("    same: {}", g.iter().take(4).map(|f| format!("{}:{} {} ({})", f.0, f.1.line, f.1.name, f.1.tokens)).collect::<Vec<_>>().join(" = "));
             }
