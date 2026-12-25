@@ -198,7 +198,7 @@ touched, which its own tests show. Pairs that collide in git are not compared, n
 last touched; `compared` says how many pairs there were with a change of an API in them.
 
 How far to trust it (2026-12-25): of 622 such breaks planted in seven repositories it found 618, 425 of
-them as `high`. Held against ten commits' work at a time, 282 times, 80,000 files that had gone on unchanged gave
+them as `high`. Held against ten commits' work at a time, 314 times, 80,000 files that had gone on unchanged gave
 22 different `high` ones: 20 were scripts that a move had really broken, 2 were wrong. `check` came up 270
 times there. Among 987 past moments of agents' branches under way in five repositories it named nothing.
 
