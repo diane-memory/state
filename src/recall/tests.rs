@@ -364,7 +364,8 @@ fn news_that_was_not_read_is_taken_back_when_it_is_closed() {
 #[test]
 fn a_file_that_got_another_name_is_nobodys_new_work() {
     const CALLER: &str = "git mv src/user.ts src/account.ts";
-    const ITSELF: &str = "git mv src/net.ts src/http.ts && sed -i 's/net/http/' src/user.ts";
+    // (`-i` alone is not known to the sed of a Mac)
+    const ITSELF: &str = "git mv src/net.ts src/http.ts && sed -i.old 's/net/http/' src/user.ts && rm src/user.ts.old";
     let t = Team::new("moved", &["before", "itself", "after", "anew", "writes"]);
     t.runs("before", CALLER);
     t.runs("itself", ITSELF);
