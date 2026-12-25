@@ -196,11 +196,17 @@ pub fn forget(engine: &Engine, agent: &str) {
     if let Some(k) = engine.live.lock().unwrap().knows.get_mut(agent) {
         k.full.clear();
     }
+    crate::known::forget(engine, agent);
 }
 
 /// The agent was just shown the decision or note `id`.
 pub fn shown(engine: &Engine, agent: &str, id: &str) {
     knows(engine, agent, |k| k.full.insert(id.to_string(), now_ms()));
+}
+
+/// Whether it was, lately.
+pub fn was_shown(engine: &Engine, agent: &str, id: &str) -> bool {
+    knows(engine, agent, |k| k.full.get(id).is_some_and(|t| now_ms() - t < REMEMBERS_MS))
 }
 
 fn knows<T>(engine: &Engine, agent: &str, f: impl FnOnce(&mut Knows) -> T) -> T {

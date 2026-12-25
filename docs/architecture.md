@@ -81,6 +81,8 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | `builton.rs` | the mirror of it: code on a branch nobody merged uses the file that an agent changes, for that agent; and which such branches wait when a session starts |
 | `landed.rs` | what others have committed or pushed, for an agent that waits for it (`state_sync` with `wait_s`) |
 | `broken.rs` | which commit does not build or pass its tests, from runs in folders with nothing uncommitted: who is told, who is on it, where it passed again |
+| `failed.rs` | what failed, from the output of a command: the tests of the common tools by name, the error, the files it names |
+| `known.rs`, `noted.rs` | a failure others know: who met it and what became of it, the note that speaks of it |
 | `changes.rs` | the record of an API change: how an author's edits add up, and what of it is news to a copy |
 | `contracts.rs` | whether a change to a file's API asks anything of the code that uses it |
 | `rpc.rs`, `params.rs` | internal API shared by HTTP, MCP, and CLI: the table of methods; what a call carries, and the files and ids it names |
@@ -116,6 +118,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | an edit that takes out an export another agent (a sibling subagent too) added in the same folder and had not committed | the one who edited is told to put it back if that was not meant (`[act]`), the one who added it that it is gone |
 | a git command that takes or throws away what is in a folder, or a failed test there | the agent is told which uncommitted files there others changed, and who |
 | a test or a build fails in a folder with nothing uncommitted | each agent whose folder has that commit is told once, at its next shell command: which command failed, at which commit, for whom, since when, with which error, and who said it is on it. Those who met the failure themselves also hear where it passed again. A command that also passed at that commit is a flaky test or one machine's trouble: nobody is told |
+| the output of a shell step names a failed test or an error, whatever its exit code | the agent hears at that step what others know of it, one line: the note that speaks of it, or who else met it on a branch without the agent's changes, and what became of it. Kept with the worktree (`fails`) |
 | write to a resource under another agent's exclusive claim | PreToolUse refuses it (`STATE_LOCKS=warn`: warns); a write that got through anyway (a script, a lagging replica) opens a `claim_violation` conflict and notifies both |
 | an agent waits for a lock held by an agent that waits for one of its own | `deadlock` conflict, notify each; it closes when a lock is let go and nobody waits in a circle any more |
 | a lock is released, expires or is taken away | the owner is told if it was not its own doing; those waiting are told it is free |

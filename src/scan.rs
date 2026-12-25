@@ -25,6 +25,7 @@ pub struct WtScan {
     head: String,
     dirty: BTreeSet<String>,
     pub runs: Vec<Run>,
+    pub fails: Vec<Failure>,
 }
 
 /// What git says of a worktree at one moment.
@@ -169,7 +170,8 @@ pub fn scan_one(engine: &Engine, w: &mut WtScan) {
     let Some((mut bodies, seen)) = read_again(engine, w, &look, &check, &own, moves.as_deref()) else { return };
     let committed = moves.as_ref().and_then(|m| m.iter().find(|m| m.verb == "commit")).map(|m| m.to.as_str());
     let runs = crate::broken::runs(engine, &w.info, &w.runs, &look.head, look.files.is_empty() && !look.busy, look.at, committed);
-    if let Some(wt) = worktree_state(engine, &w.info, &look, &runs) {
+    let fails = crate::known::keep(engine, &w.info, &w.fails, &look.head);
+    if let Some(wt) = worktree_state(engine, &w.info, &look, &runs, (&w.fails, &fails)) {
         bodies.insert(0, Body::WorktreeState { wt });
     }
     let changed = bodies.iter().any(|b| matches!(b, Body::ContractChanged { .. }));
@@ -185,6 +187,7 @@ pub fn scan_one(engine: &Engine, w: &mut WtScan) {
         w.dirty = dirty;
     }
     w.runs = runs;
+    w.fails = fails;
     engine.metrics.git_scans.fetch_add(1, Relaxed);
     engine.metrics.git_scan_us.fetch_add(t0.elapsed().as_micros() as u64, Relaxed);
 }
@@ -380,7 +383,8 @@ fn tell_replaced(engine: &Engine, dir: &str, m: &Move, replaced: &[Replaced]) ->
 // ---------------------------------------------------------------- the worktree's own state
 
 /// The row of this worktree in the shared state, if it is not the one that is there.
-fn worktree_state(engine: &Engine, info: &GitInfo, look: &Look, runs: &[Run]) -> Option<Worktree> {
+/// `fails`: what it had, and what it has.
+fn worktree_state(engine: &Engine, info: &GitInfo, look: &Look, runs: &[Run], fails: (&[Failure], &[Failure])) -> Option<Worktree> {
     let (dirty, more) = listed(engine, info, look);
     let now = now_ms();
     let mut wt = Worktree {
@@ -404,6 +408,7 @@ fn worktree_state(engine: &Engine, info: &GitInfo, look: &Look, runs: &[Run]) ->
         store: crate::project::store(info),
         more,
         runs: runs.to_vec(),
+        fails: fails.1.to_vec(),
         gone: false,
         was: String::new(),
     };
@@ -417,7 +422,7 @@ fn worktree_state(engine: &Engine, info: &GitInfo, look: &Look, runs: &[Run]) ->
             // what is said of a change goes by whether the row is younger than it
             let since = |c: &ContractChange| c.ts > was.updated + ahead && c.worktree.as_deref() == Some(wt.path.as_str());
             let found = s.contract_changes.values().chain(s.other_changes.values().flatten()).any(since);
-            was.dirty != wt.dirty && !typing || found || differs(was, &wt)
+            was.dirty != wt.dirty && !typing || found || differs(was, &wt) || fails.0 != fails.1
         }
     });
     // (while the cloud has not answered that the project has another id, the row says it again: it must
@@ -487,8 +492,8 @@ pub fn open_worktree(engine: &Engine, info: GitInfo) -> WtScan {
     let logged = engine.read(|s| s.worktrees.get(&info.toplevel).cloned());
     let head = || git(&info.root, &["rev-parse", "HEAD"]).map(|s| s.trim().to_string()).unwrap_or_default();
     match logged {
-        Some(w) => WtScan { info, head: w.head, dirty: w.dirty.into_iter().map(|d| d.path).collect(), runs: w.runs },
-        None => WtScan { head: head(), info, dirty: BTreeSet::new(), runs: vec![] },
+        Some(w) => WtScan { info, head: w.head, dirty: w.dirty.into_iter().map(|d| d.path).collect(), runs: w.runs, fails: w.fails },
+        None => WtScan { head: head(), info, dirty: BTreeSet::new(), runs: vec![], fails: vec![] },
     }
 }
 

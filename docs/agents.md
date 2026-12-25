@@ -13,6 +13,13 @@ Several sessions in one folder are separate agents: State ties each session's to
 
 When a test or build fails in a folder with nothing uncommitted, the commit is what is broken, and everyone who pulls it meets the same failure. State tells each agent that has the commit, once: the command, the commit, who met it, the first line of the error, and who has said they are on it (by naming the commit in `state_intend`). Whoever met it themselves also hears where it passed again. State reads the result of commands such as `cargo test`, `npm run build` or `pytest`, also through a pipe where the output shows it (`cargo test 2>&1 | tail`).
 
+A failure may be an old acquaintance. When the output of a command shows a failed test or an error, State looks at that step for what others know of it, and adds one line:
+
+- **a note that speaks of it**, with its text, who wrote it and how many others met the failure. State goes by what is specific: the name of the test, an identifier in the error, or the test's file and the error's own words. An agent gets a note this way once, one note for a failure, and never its own;
+- without a note, **that it fails for others too**, and what became of it: still open, or passed again, after which change or at which commit. Only agents whose copy has none of this agent's changes count, and not those who changed the same file that the test is in or uses. That the failure probably does not come from the agent's own change is said only when at least two others have it open and the agent changed neither the test nor what it imports.
+
+Nothing is said of a program or package that is not installed, of a run in which more than five tests fail, or in a project where many tests fail for many agents. The exit code does not matter: agents pipe their tests into `tail` or run them in scripts of their own.
+
 When the Claude Code process of a session is gone (killed, a closed terminal), State ends the session within 5 seconds and puts its task back.
 
 Subagents are agents of their own, with their own plan, tasks and messages. They end when they finish or with their session. A lock belongs to the whole session; a task a subagent leaves unfinished goes to the session that started it. Subagents working in one folder with their session are one party: State does not report their edits to each other. The same goes for the teammates of a Claude Code [agent team](https://code.claude.com/docs/en/agent-teams) that run inside their lead's process (its default): their hooks carry the session of the lead. Teammates in panes of their own are sessions of their own. A subagent with a worktree of its own hears of the others' API changes, overlapping edits and migration numbers as any other session does.

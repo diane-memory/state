@@ -423,6 +423,37 @@ def a_broken_commit_is_told_once_to_who_has_it(srv):
         repo.close()
 
 
+@check("HOOK-21", profiles=("local",), needs=("shared_fs",))
+def a_failure_brings_the_note_that_speaks_of_it(srv):
+    repo = Repo(srv, ["a", "u", "o"])
+    try:
+        A, B, C = repo.agent("claude", "a"), repo.agent("claude", "u"), repo.agent("claude", "o")
+        test = f"test_margin_of_{srv.uniq('acme').replace('-', '_')}"
+        out = f"E   AssertionError: 3 not less than 2\nFAILED tests/test_cart.py::TestCart::{test}\n1 failed, 3 passed in 0.2s"
+
+        def fails(agent, out=out):
+            # (the exit status is that of `tail`)
+            r = agent.hook("PostToolUse", tool_name="Bash", tool_use_id=srv.uniq("t"), tool_input={"command": "sh check.sh | tail -5"}, tool_response={"stdout": out, "stderr": "", "interrupted": False})
+            return "\n".join(l for l in answer(r).get("additionalContext", "").splitlines() if test in l)
+
+        def met():
+            return {m["by"] for w in srv.snapshot()["state"]["worktrees"].values() for f in w.get("fails", []) for m in f["met"] if test in f.get("test", "")}
+
+        for w in ("a", "u", "o"):
+            repo.write(w, f"notes_{w}.txt", "x\n")
+        expect(not fails(A), "told of a failure nobody else knows")
+        expect(wait_for(lambda: met() == {A.id}, 20), f"not kept: {met()}")
+        said = fails(B)
+        expect(said and "note" not in said, f"that it fails for another agent: {said!r}")
+        r = srv.ok("memory.remember", {"title": f"{test} fails when it runs alone", "body": "Load the prices first.", "anchors": ["tests/test_cart.py"]}, A)
+        said = fails(C)
+        expect("Load the prices first." in said and r["id"] in said, f"the note and its text: {said!r}")
+        expect(not fails(C) and not fails(A), "said again, or to its author")
+        expect(not fails(C, "12 passed in 0.2s"), "nothing failed")
+    finally:
+        repo.close()
+
+
 @check("HOOK-14", "HOOK-15", "HOOK-16", "HOOK-17", profiles=("local",), needs=("shared_fs",))
 def work_belongs_to_who_did_it(srv):
     repo = Repo(srv, ["a", "u"])

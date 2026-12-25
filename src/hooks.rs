@@ -298,7 +298,11 @@ impl Step<'_> {
                 engine.request_scan(&i.toplevel);
             }
         }
-        if self.hold { String::new() } else { self.news_after(checked.as_ref()) }
+        if self.hold {
+            self.known(checked.as_ref(), false);
+            return String::new();
+        }
+        self.news_after(checked.as_ref())
     }
 
     fn turn_ends(&self, mut bodies: Vec<Body>) -> String {
@@ -543,8 +547,12 @@ impl Step<'_> {
     /// News after a tool call, and what this very command makes worth knowing.
     fn news_after(&self, checked: Option<&crate::broken::Outcome>) -> String {
         let engine = self.engine;
-        let news = self.news();
         let command = self.command.as_deref().unwrap_or("");
+        // a command may have moved HEAD to a commit that is broken, or found it broken
+        let at = checked.map(|o| &o.at).or(self.place.as_ref()).filter(|_| !command.is_empty());
+        let broken = at.and_then(|i| crate::broken::news(engine, &self.agent, i, checked));
+        let known = self.known(checked, broken.is_some());
+        let news = self.news();
         let note = if let Some(at) = self.failure.as_ref().and_then(|_| code_run(engine, command, self.cwd)) {
             // tests that fail in a shared folder may fail for what the others have half done
             self.unfinished_note(&at, "failure").map(|n| format!("{n} They may be why this failed."))
@@ -552,11 +560,15 @@ impl Step<'_> {
             // (an agent whose CLI shows nothing before a call hears it here)
             git_work(engine, command, self.cwd).filter(|(verb, _)| verb == "status" || verb == "add").and_then(|(_, at)| self.commit_note(&at))
         };
-        // a command may have moved HEAD to a commit that is broken, or found it broken
-        let at = checked.map(|o| &o.at).or(self.place.as_ref()).filter(|_| !command.is_empty());
-        let broken = at.and_then(|i| crate::broken::news(engine, &self.agent, i, checked));
-        let notes = broken.into_iter().chain(note).map(|n| format!("[state] {n}"));
+        let notes = known.into_iter().chain(broken).chain(note).map(|n| format!("[state] {n}"));
         Some(news).filter(|n| !n.is_empty()).into_iter().chain(notes).collect::<Vec<_>>().join("\n")
+    }
+
+    /// What others know of what this command shows to have failed.
+    fn known(&self, checked: Option<&crate::broken::Outcome>, broken: bool) -> Option<String> {
+        let (at, command) = (self.place.as_ref()?, self.command.as_deref()?);
+        let failed = crate::failed::of(command, self.cwd, self.response, &at.root)?;
+        crate::known::step(self.engine, &self.agent, at, self.response, &failed, checked, broken, self.hold)
     }
 
     fn commit_note(&self, place: &str) -> Option<String> {

@@ -91,6 +91,7 @@ mod index;
 mod intake;
 mod keepjson;
 mod knowledge;
+mod known;
 mod landed;
 #[cfg(test)]
 mod landed_test;
@@ -98,6 +99,7 @@ mod mcp;
 mod memory;
 mod model;
 mod observe;
+mod noted;
 mod overlap;
 mod params;
 mod persist;
@@ -180,6 +182,8 @@ mod in_time_test;
 mod builton_test;
 #[cfg(test)]
 mod broken_test;
+#[cfg(test)]
+mod known_test;
 #[cfg(test)]
 mod replay_test;
 #[cfg(test)]

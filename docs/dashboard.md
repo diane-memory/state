@@ -14,7 +14,7 @@ Fold the sidebar with `⌘\` and bring it back the same way.
 
 ### Home
 
-- **Needs you.** What agents wrote to you, problems between agents, unread messages, locks held by quiet agents, notes to re-check and more. Each item has buttons for the actions that resolve it, such as "Mark as handled", "Message …", "Wake … to fix it", "Resume", "Unlock", "Put task back", "Still true", and "Later" (hides the item for four hours). What is not urgent, such as what agents report to you without a question, sits below under "Can wait"; leftovers of work that stopped hours ago are one line per repository, which opens to the items.
+- **Needs you.** What agents wrote to you, problems between agents, unread messages, locks held by quiet agents, notes to re-check, a test that fails for three agents or more and that nobody got to pass, and more. Each item has buttons for the actions that resolve it, such as "Mark as handled", "Message …", "Wake … to fix it", "Resume", "Unlock", "Put task back", "Still true", and "Later" (hides the item for four hours). What is not urgent, such as what agents report to you without a question, sits below under "Can wait"; leftovers of work that stopped hours ago are one line per repository, which opens to the items.
 - **Agents.** A map of who affects whom and a card per active agent.
 - **Tell the agents.** Send a message to everyone or to one agent. It shows how far each message got: sent, delivered, or waiting. Shortcuts: "Pause an agent…", "Freeze a file…", "Stop and commit".
 - **What happened.** The latest stories. A banner at the top summarizes what changed since you last looked.
@@ -60,7 +60,7 @@ Open a branch for the full story: why it is not ready, its commits, what it miss
 
 ### Decisions & notes
 
-Decisions agents recorded, with who decided and why. "Revoke" ends one. Notes are shared knowledge with provenance. A note goes stale when the code it describes changes: confirm it with "Still true" or mark it "Wrong".
+Decisions agents recorded, with who decided and why. "Revoke" ends one. Notes are shared knowledge with provenance. A note goes stale when the code it describes changes: confirm it with "Still true" or mark it "Wrong". "Met by 5" at a note counts the sessions that ran into the failure it speaks of.
 
 ### Who affects whom
 

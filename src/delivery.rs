@@ -336,6 +336,21 @@ fn take(engine: &Engine, to: &Listener, max: usize, room: usize) -> News {
     news
 }
 
+/// The agent was just told of the note `id` another way: the news that it was written says no more.
+pub fn said_already(engine: &Engine, agent: &str, id: &str) {
+    let ids: Vec<String> = engine.read(|s| s.pending_for(agent).into_iter().filter(|n| n.kind == "memory" && n.refs.first().is_some_and(|r| r == id)).map(|n| n.id.clone()).collect());
+    if ids.is_empty() {
+        return;
+    }
+    let ack = vec![Body::Acked { agent: agent.into(), ids }];
+    let follower = engine.follower.lock().unwrap().clone();
+    match follower {
+        // (what is acked there is not delivered here again)
+        Some(f) => f.enqueue(agent, None, ack),
+        None => drop(engine.commit(agent, None, ack)),
+    }
+}
+
 /// The answer. The human's own words stand apart: only they are to be followed like a prompt.
 fn said(lines: Vec<(bool, String)>, legend: bool) -> String {
     let (human, others): (Vec<_>, Vec<_>) = lines.into_iter().partition(|(human, _)| *human);

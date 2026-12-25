@@ -680,6 +680,9 @@ pub struct Worktree {
     /// the last tests and builds here that say something about a commit (`broken.rs`)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub runs: Vec<Run>,
+    /// the tests and errors that failed for agents here, and what became of them (`known.rs`)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fails: Vec<Failure>,
     /// it was removed: the row leaves the state (never set on a row of the state itself)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub gone: bool,
@@ -749,6 +752,49 @@ pub struct Run {
     /// of one that passed: the commits in its history where it had failed
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mends: Vec<String>,
+}
+
+/// A test or an error that failed for agents, whatever they had changed. From a machine in a cloud
+/// workspace `file`, `test`, `error` and the commands come as fingerprints (`#…`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Failure {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub file: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub test: String,
+    /// without its numbers, folders and values; empty: not known
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub error: String,
+    /// the note that speaks of it, where one was found for who met it
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    pub met: Vec<Met>,
+}
+
+/// Who met a failure, once for each agent.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Met {
+    pub by: String,
+    pub ts: Ms,
+    /// where HEAD was
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub commit: String,
+    /// the command, if it is one that tests or builds the code and nothing else did there
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub command: String,
+    /// it passed again for them
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub over: Option<Over>,
+}
+
+/// How a failure ended for who met it: when, at which commit, and the files they had changed since.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Over {
+    pub ts: Ms,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub commit: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

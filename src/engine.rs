@@ -174,6 +174,10 @@ pub struct Live {
     pub ran: crate::steps::Steps,
     /// worktree -> tests and builds that ran there since its last scan (see broken.rs)
     pub checks: HashMap<String, Vec<crate::broken::Outcome>>,
+    /// worktree -> what failed and passed for its agents since its last scan (see known.rs)
+    pub fails: HashMap<String, Vec<crate::known::Step>>,
+    /// project -> the sessions in whose runs many tests failed, and when last (see known.rs)
+    pub red: HashMap<String, HashMap<String, Ms>>,
     /// folder and HEAD (or a commit) -> which commits its history has, and when HEAD had moved last
     pub reach: HashMap<String, (Ms, HashMap<String, bool>)>,
     /// agent -> notices this machine gives it itself, connected to a cloud (which takes none from it)
@@ -249,6 +253,8 @@ pub type Keeper = Box<dyn Fn(&crate::git::GitInfo) -> Option<Arc<Engine>> + Send
 
 pub struct Engine {
     pub inner: Mutex<Inner>,
+    /// which notes have which words (noted.rs)
+    pub noted: Mutex<crate::noted::Words>,
     /// the state as `survey` reads it, and when it last did
     copy: Mutex<(Option<State>, Ms)>,
     /// the log again, on a connection of its own: long reads of old events hold nobody up
@@ -395,6 +401,7 @@ impl Engine {
         let engine = Arc::new(Engine {
             live: Mutex::new(Live { processes: if remote { HashMap::new() } else { crate::callers::load(dir) }, alone: if remote { HashSet::new() } else { crate::company::load(dir, &start.state) }, ..Default::default() }),
             inner: Mutex::new(Inner::new(start)),
+            noted: Default::default(),
             copy: Mutex::new((None, 0)),
             past: Mutex::new(None),
             cfg: cfg.clone(),

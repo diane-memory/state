@@ -748,6 +748,16 @@ may work in one. `PreToolUse` and `PostToolUse` say when a session's command ran
   program's, nor when the command ran on other code than the commit's: in another folder, or before
   the same command line put files back or moved HEAD. What an edge appends of such a run MUST NOT hold the command's arguments or its error,
   only fingerprints of them.
+- **[HOOK-21]** What failed for an agent is read from the output of its shell step, whatever the exit
+  status: the names of the failed tests and the first error. A server SHOULD keep it (`fails` of the
+  worktree) and answer that very step with what others know of it: the text of a live note that
+  speaks of the failure, or else who else met it and what became of it for them. An agent gets a note once this
+  way, and one note for a failure; not its own, nor one it has just read. A server MUST NOT say that
+  others met a failure if theirs may come from the agent's own change: when they work in its folder
+  or its family, or their commit has one of its commits or cannot be compared. It SHOULD be silent on what is no news: a
+  program or package that is not installed, or a test in a project where many tests fail for many.
+  An edge MUST NOT append the name of a test, its file, the error or the command, only fingerprints of them;
+  so a note is matched where the command ran.
 
 ## 10. Edges
 

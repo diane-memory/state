@@ -102,6 +102,8 @@ pub fn items_in(engine: &Engine, s: &State, labels: &BTreeMap<String, String>) -
     }
     out.extend(s.memories.values().filter(|m| m.status == "stale").map(stale_note));
     out.extend(s.tasks.values().filter(|t| t.status == "blocked").map(|t| blocked_task(s, t)));
+    let failing: BTreeSet<&str> = s.worktrees.values().filter(|w| !w.fails.is_empty()).map(|w| w.repo.as_str()).collect();
+    out.extend(failing.into_iter().flat_map(|repo| failing_for_many(engine, s, repo)));
     out.iter_mut().for_each(|item| desk.place(item));
     out.sort_by_key(|item| (item.rank, item.since));
     // every item can be put off; snoozed ones stay hidden until their time
@@ -377,7 +379,7 @@ impl<'a> Desk<'a> {
         v["repo"] = json!(repo);
         if dormant {
             v["dormant"] = json!(true);
-            if item.rank < 2 && ![PAUSED, LOCK_LEFT, TO_YOU].iter().any(|k| v["kind"] == *k) {
+            if item.rank < 2 && ![PAUSED, LOCK_LEFT, TO_YOU, FAILS_FOR_MANY].iter().any(|k| v["kind"] == *k) {
                 item.rank = 2;
                 v["severity"] = json!("info");
             }
@@ -390,6 +392,7 @@ const PAUSED: &str = "Paused";
 pub const TO_YOU: &str = "Message to you";
 const REPORTS: &str = "Reports to you";
 const LOCK_LEFT: &str = "Lock held by a quiet agent";
+const FAILS_FOR_MANY: &str = "Fails for several agents";
 
 fn stopped(a: &Agent) -> &'static str {
     if a.status == "ended" { "ended" } else { "went quiet" }
@@ -408,6 +411,47 @@ fn blocked_task(s: &State, t: &Task) -> Item {
     let detail = if waits.is_empty() { crate::backlog::last_note(s, t).trim_start_matches(" — ").to_string() } else { format!("Waits for {}", waits.join(", ")) };
     Item { rank: 2, since: t.updated, v: json!({"id": format!("blocked:{}", t.id), "kind": "Blocked task", "severity": "info", "title": quote(&t.title), "detail": detail, "agents": [], "resources": [], "since": t.updated,
         "actions": [act("Unblock", "task.update", json!({"id": t.id, "status": "open"})), act("Cancel", "task.update", json!({"id": t.id, "status": "cancelled"}))]}) }
+}
+
+/// So many sessions that met one failure are no longer each one's own affair.
+const MANY: usize = 3;
+/// More such failures than this are one item: the project's tests are what is broken.
+const EACH: usize = 3;
+
+/// What fails for many agents and nobody got to pass: they can only work around it.
+fn failing_for_many(engine: &Engine, s: &State, repo: &str) -> Vec<Item> {
+    let open = crate::known::met_by_many(s, repo, MANY);
+    let print = |t: &str| crate::index::hash_hex(t.as_bytes())[..8].to_string();
+    let item = |id: String, title: String, detail: String, met: &[&Met]| {
+        let agents: Vec<&str> = met.iter().map(|m| m.by.as_str()).collect();
+        let since = met.iter().map(|m| m.ts).min().unwrap_or(0);
+        let task = json!({"title": format!("Repair or skip: {title}"), "detail": detail});
+        let leave = json!({"id": id, "hours": 24 * 14});
+        Item { rank: 2, since, v: json!({"id": id, "kind": FAILS_FOR_MANY, "severity": "warn", "title": title, "detail": detail, "agents": agents, "resources": [], "since": since,
+            "actions": [act("Make it a task", "task.create", task), act("Leave it for two weeks", "attention.snooze", leave)]}) }
+    };
+    // (where many fail for everybody, the human knows: it can wait)
+    let red = crate::known::is_red(s, repo, crate::known::reds(engine, repo));
+    if open.len() > EACH || red && !open.is_empty() {
+        let names: Vec<String> = open.iter().filter_map(|o| o.failure.title()).collect();
+        let met: Vec<&Met> = open.iter().flat_map(|o| o.by.iter().copied()).collect();
+        let mut one_each = BTreeSet::new();
+        let met: Vec<&Met> = met.into_iter().filter(|m| one_each.insert(&m.by)).collect();
+        let mut one = item(format!("failing:{repo}"), format!("{} for {MANY} agents or more, and nobody has got them to pass", if open.len() == 1 { "1 test fails".into() } else { format!("{} tests fail", open.len()) }), crate::reactor::few(&names), &met);
+        if red {
+            one.v["severity"] = json!("info");
+        }
+        return vec![one];
+    }
+    let one = |o: crate::known::Open| {
+        let f = o.failure;
+        let what = f.title().unwrap_or_else(|| "One test or build (its name stays on their machines)".into());
+        let error = if f.test.is_empty() || f.error.is_empty() || f.error.starts_with('#') { String::new() } else { format!("{}. ", quote_to(&f.error, 160)) };
+        let note = s.memories.get(o.note).map(|m| format!(" Note {}: {}", m.id, quote_to(&if m.body.is_empty() { m.title.clone() } else { format!("{}: {}", m.title, m.body) }, 400))).unwrap_or_default();
+        let id = format!("failing:{repo}:{}", print(&if f.test.is_empty() { format!("{} {}", f.file, f.error) } else { f.test.clone() }));
+        item(id, format!("{what} fails for {} agents, and nobody has got it to pass", o.by.len()), format!("{error}Met by {}.{note}", crate::known::who(s, &o.by)), &o.by)
+    };
+    open.into_iter().map(one).collect()
 }
 
 fn open_act(label: &str, page: &str, arg: &str) -> Value {

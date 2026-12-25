@@ -34,7 +34,7 @@ changed hands.
 
 **Edge** `{from, rel, to, by (opt "")}`: a declared dependency, `rel` usually `depends_on` or `uses`.
 
-**Worktree** `{path, repo, name, branch, head, subject, dirty: [{path, status, add, del}], agent (opt), updated, base (opt ""), ahead (opt 0), behind (opt 0), origin (opt ""), upstream (opt ""), unpushed (opt 0), unpulled (opt 0), trial (opt): {files, since (opt 0)}, store (opt ""), more (opt 0), runs (opt []): [Run], gone (opt false), was (opt "")}`. `store` names the git repository the worktree belongs to on its machine: two worktrees with the same one see each other's branches, clones do not. `dirty` lists the uncommitted files; `more` counts those it leaves out: a server MAY leave out untracked files that no agent touched. `gone` says that the worktree was removed: no worktree in the state has it. `was` is the identifier the project had until now, when it got another one; no worktree in the state has it either.
+**Worktree** `{path, repo, name, branch, head, subject, dirty: [{path, status, add, del}], agent (opt), updated, base (opt ""), ahead (opt 0), behind (opt 0), origin (opt ""), upstream (opt ""), unpushed (opt 0), unpulled (opt 0), trial (opt): {files, since (opt 0)}, store (opt ""), more (opt 0), runs (opt []): [Run], fails (opt []): [Failure], gone (opt false), was (opt "")}`. `store` names the git repository the worktree belongs to on its machine: two worktrees with the same one see each other's branches, clones do not. `dirty` lists the uncommitted files; `more` counts those it leaves out: a server MAY leave out untracked files that no agent touched. `gone` says that the worktree was removed: no worktree in the state has it. `was` is the identifier the project had until now, when it got another one; no worktree in the state has it either.
 
 A **Run** is `{command, commit, ok, open (opt false), error (opt ""), by, ts, mends (opt [])}`: how
 a command that tests or builds the code last went in that worktree ([HOOK-19](protocol.md#94-observing-edits)).
@@ -42,6 +42,13 @@ a command that tests or builds the code last went in that worktree ([HOOK-19](pr
 committed yet is `open`, and once they are, unedited since, `commit` is theirs. When a worktree is
 removed, another one of the repository on that machine takes over its runs. `error` is the first line of the
 error; `mends` lists the commits in the history of `commit` where such a command had failed.
+
+A **Failure** is `{file (opt ""), test (opt ""), error (opt ""), note (opt ""), met: [{by, ts, commit (opt ""),
+command (opt ""), over (opt): {ts, commit (opt ""), files (opt [])}}]}`: a test or an error that failed for agents
+in that worktree, committed or not ([HOOK-21](protocol.md#94-observing-edits)). `test` is its name in `file`;
+`error` is the error without its numbers, folders and long values; `note` is the note that speaks of it.
+`met` has each agent once: when it first met the failure, where HEAD was, and `over` once it passed again
+for it, with the files it had changed in between. A removed worktree's failures go to another one, as its runs do.
 
 **Commit** `{sha, repo, worktree, branch, subject, author, ts, files, agent (opt)}`.
 

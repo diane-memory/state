@@ -681,6 +681,53 @@ fn a_broken_commit_is_told_on_another_machine() {
     assert!(said.contains("passed again for"), "{said}");
 }
 
+/// A failure that agents of three machines met: each hears of the others by its own output, and the
+/// name of the test, the error and the command stay where they are. A note is found where it fails.
+#[test]
+fn a_known_failure_is_told_on_another_machine_and_its_name_is_not() {
+    let (url, c) = cloud("known");
+    let machines = ["laptop", "desk", "tower"].map(|name| edge(&url, &c, name).0);
+    let first = repo(tmp("known-0"));
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).output().unwrap().status.success(), "{args:?}");
+    git(&["-C", &first, "remote", "add", "origin", "https://git.example/team/shop.git"]);
+    let folders = [1, 2, 3].map(|i| {
+        let at = tmp(&format!("known-{i}")).join("shop").to_string_lossy().to_string();
+        git(&["clone", "-q", &first, &at]);
+        git(&["-C", &at, "remote", "set-url", "origin", "https://git.example/team/shop.git"]);
+        // (with something uncommitted, so that it is no word on the commit)
+        std::fs::write(PathBuf::from(&at).join(format!("work{i}.ts")), "export const x = 1;\n").unwrap();
+        at
+    });
+    let sessions = ["ana", "ben", "cleo"];
+    (0..3).for_each(|i| drop(hook_of(&machines[i], sessions[i], &folders[i], "SessionStart", json!({}))));
+    let mut scan = crate::scan::TestScanner::new();
+    let mut fails = |i: usize| {
+        let out = "tests/test_acme.py:9: AssertionError\nE   AssertionError: 3 not less than 2, says margin_of_acme\nFAILED tests/test_acme.py::test_margin_of_acme\n1 failed";
+        let said = hook_of(&machines[i], sessions[i], &folders[i], "PostToolUse", json!({"tool_name": "Bash", "tool_input": {"command": "pytest tests/test_acme.py | tail"}, "tool_response": {"stdout": out}}));
+        scan.scan(&machines[i], &folders[i]);
+        said
+    };
+    let met = |e: &Engine| e.read(|s| s.worktrees.values().flat_map(|w| w.fails.iter().flat_map(|f| f.met.iter().map(|m| m.by.clone()))).collect::<std::collections::BTreeSet<_>>().len());
+    fails(0);
+    until("the second machine to know", || met(&machines[1]) == 1);
+    let said = fails(1);
+    assert!(said.contains("test_margin_of_acme fails for") && said.contains("too (first"), "{said}");
+    until("the third machine to know", || met(&machines[2]) == 2);
+    // a note that ana wrote is matched on cleo's machine, with who met it
+    crate::rpc::call(&machines[0], "memory.remember", &json!({"agent": crate::sessions::agent_id("claude", "ana"), "title": "test_margin_of_acme fails since the prices moved", "body": "Run tools/prices.py first.", "anchors": ["tests/test_acme.py"]})).unwrap();
+    until("the note to arrive", || machines[2].read(|s| !s.memories.is_empty()));
+    let said = fails(2);
+    assert!(said.contains("There is a note on this failure of test_margin_of_acme") && said.contains("2 others met it") && said.contains("Run tools/prices.py first."), "{said}");
+    // the team's server has who and when, and no names
+    let team = c.engine("team").unwrap();
+    until("the server to know", || met(&team) == 3);
+    let rows = team.read(|s| serde_json::to_string(&s.worktrees.values().map(|w| &w.fails).collect::<Vec<_>>()).unwrap());
+    assert!(!rows.contains("acme") && !rows.contains("AssertionError") && rows.contains("\"#"), "{rows}");
+    let items: Vec<Value> = crate::attention::queue(&team).into_iter().filter(|v| v["kind"] == "Fails for several agents").collect();
+    assert!(items.len() == 1 && items[0]["title"] == "One test or build (its name stays on their machines) fails for 3 agents, and nobody has got it to pass", "{items:?}");
+    assert!(items[0]["detail"].as_str().unwrap().contains("Run tools/prices.py first."), "{items:?}");
+}
+
 /// The cloud does not have the names in a file's text, so it cannot tell who reads a field two files
 /// away: it tells nobody, not everybody.
 #[test]

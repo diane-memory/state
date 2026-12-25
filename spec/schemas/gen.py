@@ -68,10 +68,12 @@ DEFS = {
     "Edge": obj({"from": S, "rel": S, "to": S}, {"by": S}),
     "DirtyFile": obj({"path": S, "status": S, "add": I, "del": I}),
     "Run": obj({"command": S, "commit": S, "ok": B, "by": S, "ts": I}, {"open": B, "error": S, "mends": arr()}),
+    "Failure": obj({"met": arr(ref("Met"))}, {"file": S, "test": S, "error": S, "note": S}),
+    "Met": obj({"by": S, "ts": I}, {"commit": S, "command": S, "over": opt(obj({"ts": I}, {"commit": S, "files": arr()}))}),
     "Trial": obj({"files": arr()}, {"since": I}),
     "Worktree": obj(
         {"path": S, "repo": S, "name": S, "branch": S, "head": S, "subject": S, "dirty": arr(ref("DirtyFile")), "updated": I},
-        {"agent": opt(S), "base": S, "ahead": I, "behind": I, "origin": S, "upstream": S, "unpushed": I, "unpulled": I, "trial": opt(ref("Trial")), "store": S, "more": I, "runs": arr(ref("Run")), "gone": B, "was": S},
+        {"agent": opt(S), "base": S, "ahead": I, "behind": I, "origin": S, "upstream": S, "unpushed": I, "unpulled": I, "trial": opt(ref("Trial")), "store": S, "more": I, "runs": arr(ref("Run")), "fails": arr(ref("Failure")), "gone": B, "was": S},
     ),
     "Commit": obj({"sha": S, "repo": S, "worktree": S, "branch": S, "subject": S, "author": S, "ts": I, "files": arr()}, {"agent": opt(S)}),
     "Conflict": obj(

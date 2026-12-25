@@ -474,6 +474,80 @@
     "ts"
    ]
   },
+  "Failure": {
+   "type": "object",
+   "properties": {
+    "met": {
+     "type": "array",
+     "items": {
+      "$ref": "https://github.com/one-state/state/spec/schemas/event.schema.json#/$defs/Met"
+     }
+    },
+    "file": {
+     "type": "string"
+    },
+    "test": {
+     "type": "string"
+    },
+    "error": {
+     "type": "string"
+    },
+    "note": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "met"
+   ]
+  },
+  "Met": {
+   "type": "object",
+   "properties": {
+    "by": {
+     "type": "string"
+    },
+    "ts": {
+     "type": "integer"
+    },
+    "commit": {
+     "type": "string"
+    },
+    "command": {
+     "type": "string"
+    },
+    "over": {
+     "anyOf": [
+      {
+       "type": "object",
+       "properties": {
+        "ts": {
+         "type": "integer"
+        },
+        "commit": {
+         "type": "string"
+        },
+        "files": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        }
+       },
+       "required": [
+        "ts"
+       ]
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "by",
+    "ts"
+   ]
+  },
   "Trial": {
    "type": "object",
    "properties": {
@@ -572,6 +646,12 @@
      "type": "array",
      "items": {
       "$ref": "https://github.com/one-state/state/spec/schemas/event.schema.json#/$defs/Run"
+     }
+    },
+    "fails": {
+     "type": "array",
+     "items": {
+      "$ref": "https://github.com/one-state/state/spec/schemas/event.schema.json#/$defs/Failure"
      }
     },
     "gone": {

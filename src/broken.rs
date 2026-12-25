@@ -197,7 +197,7 @@ pub(crate) fn output(resp: &Value) -> String {
 }
 
 /// What a text is known by on other machines.
-fn print(text: &str) -> String {
+pub(crate) fn print(text: &str) -> String {
     format!("#{}", &crate::index::hash_hex(text.as_bytes())[..8])
 }
 
@@ -217,7 +217,7 @@ fn program(command: &str) -> &str {
 /// Whether `failed` passes too when `passed` does: the same command, or a wider one (`cargo test`
 /// for `cargo test cart`, not for `cargo test --workspace`). Tests of a compiled language that pass
 /// were built.
-fn covers(passed: &str, failed: &str) -> bool {
+pub(crate) fn covers(passed: &str, failed: &str) -> bool {
     if passed == failed || program(passed) != program(failed) {
         return passed == failed;
     }
@@ -255,7 +255,7 @@ fn mended<'a>(s: &'a State, repo: &'a str, f: &Run) -> Option<(&'a Worktree, &'a
 }
 
 /// Which of `commits` the history of `head` has. Asked of git once, HEAD's again when it moved.
-fn reached(engine: &Engine, root: &str, head: &str, commits: BTreeSet<&str>) -> BTreeSet<String> {
+pub(crate) fn reached(engine: &Engine, root: &str, head: &str, commits: BTreeSet<&str>) -> BTreeSet<String> {
     let (key, moved) = (format!("{root}\u{1}{head}"), if head == "HEAD" { head_moved(root) } else { Some(0) });
     let (_, mut known) = engine.live.lock().unwrap().reach.get(&key).filter(|(at, _)| Some(*at) == moved).cloned().unwrap_or_default();
     // (a commit's id comes from other machines, too)

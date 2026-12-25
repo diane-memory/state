@@ -1070,7 +1070,7 @@ function knowledge() {
   <h2>Notes <span class="n">${ms.length}${S.memories_archived ? ` · ${S.memories_archived} archived` : ""}</span></h2>
   ${S.memories_archived ? `<div class="faint small" style="margin:-4px 0 8px">Notes marked wrong leave after 14 days, outdated ones nobody re-confirmed after 30. Archived notes stay in the history; your assistant can find and restore them (state_recall with all).</div>` : ""}
   ${ms.length ? ms.map(m => `<div class="row">
-      <div class="main"><span class="title">${esc(m.title)}</span> <span class="tags">${m.status !== "active" ? st(m.status) : ""}${m.confirmations ? tag("confirmed by " + (m.confirmations + 1), "green") : ""}</span>
+      <div class="main"><span class="title">${esc(m.title)}</span> <span class="tags">${m.status !== "active" ? st(m.status) : ""}${m.confirmations ? tag("confirmed by " + (m.confirmations + 1), "green") : ""}${(S.met || {})[m.id] ? tag("met by " + S.met[m.id], "orange") : ""}</span>
         <div class="muted ${clc("m:" + m.id)}" data-cl="m:${esc(m.id)}">${esc(m.body)}</div>
         ${m.status_reason ? `<div class="small" style="color:var(--orange);margin-top:2px">${esc(m.status_reason)}</div>` : ""}
         <div class="meta"><span><b>From</b> ${m.provenance.map(agentLink).join(", ")}</span>${m.anchors.length ? `<span><b>About</b> ${m.anchors.map(a => fileLink(a.resource)).join(", ")}</span>` : ""}</div>
@@ -1396,7 +1396,7 @@ function bind(root) {
     if (a.method === "conflict.resolve" && !a.params.note) return ask(item.id, "How was it handled? (optional)", "Mark as handled", t => doAct("conflict.resolve", {agent: "human", id: a.params.id, note: t || "handled by you"}, "Marked as handled"), true);
     if (a.method === "ui.open") return go(a.params.page, a.params.arg);
     if (a.method === "agent.wake") return wakeAsk(item.id, a.params.id, a.params.text);
-    if (a.method === "attention.snooze") return doAct(a.method, a.params, "Hidden for 4 hours");
+    if (a.method === "attention.snooze") return doAct(a.method, a.params, a.params.hours > 24 ? "Hidden for two weeks" : "Hidden for 4 hours");
     doAct(a.method, Object.assign({agent: "human"}, a.params), a.label);
   });
   const runInline = () => { const i = document.getElementById("inline-input"); if (!i || !openInput) return; const t = i.value.trim(); if (!t && !openInput.allowEmpty) return; openInput.run(t); };
