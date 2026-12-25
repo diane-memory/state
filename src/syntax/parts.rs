@@ -34,14 +34,20 @@ pub struct Use {
     pub line: u32,
     /// the outermost function or type it stands in; empty: none
     pub holder: Arc<str>,
+    /// it is what a `raise` or `throw` makes
+    pub raised: bool,
+    /// it is a method's own name, which may stand in for one of a class above
+    pub defines: bool,
 }
 
 #[derive(Debug, Default)]
 pub struct Parts {
-    /// part of the text does not parse
-    pub broken: bool,
+    /// the lines that do not parse, from and to
+    pub broken: Vec<(u32, u32)>,
     /// the outermost functions: path and print. One path may stand for several (an `impl` for two traits).
     pub functions: BTreeMap<String, Vec<u64>>,
+    /// the names each of them uses (`Func::uses`)
+    pub calls: BTreeMap<String, Vec<u32>>,
     /// everything else that has a name, as the hashes of its tokens
     pub others: BTreeMap<(Kind, String), Vec<u64>>,
     pub uses: Vec<Use>,
@@ -49,8 +55,18 @@ pub struct Parts {
     pub fields: BTreeSet<String>,
     /// the names an import makes here, and where
     pub imported: Vec<(String, u32)>,
+    /// what a name of an import stands for: `retry as again`; of a default import `default` and the module
+    pub aliases: Vec<(String, String)>,
     /// the names it offers others
     pub exported: BTreeSet<String>,
+    /// the words of its default export
+    pub default: BTreeSet<String>,
+    /// what stands at the top of the file, and only this file (or in Rust what is below it) can name
+    pub private: BTreeSet<String>,
+    /// functions that nobody can take from the file: made inside a callback, or in an object given to a call
+    pub local: BTreeSet<String>,
+    /// Go: the package
+    pub package: String,
     /// what a function raises or answers as an error: its path, and the error's name
     pub errors: BTreeSet<(String, String)>,
     /// methods of a class that has others above it: they may stand in for a method of those
@@ -63,8 +79,11 @@ pub fn parts(ext: &str, src: &str) -> Option<Parts> {
     let tree = parse(lang, &code)?;
     let (root, b) = (tree.root_node(), code.as_bytes());
     let f = facts_of(root, b, lang, ext);
-    let mut p = Parts { broken: f.broken, ..Default::default() };
+    let mut p = Parts::default();
     p.exported = f.exports.iter().filter_map(|l| crate::analyze::exported_name(l)).map(String::from).collect();
+    for l in f.exports.iter().filter_map(|l| l.strip_prefix("export default ").or(l.strip_prefix("module.exports = "))) {
+        p.default.extend(l.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')).filter(|w| !w.is_empty()).take(4).map(String::from));
+    }
     let mut inside: Option<&str> = None;
     for x in f.functions.all.iter() {
         // (one made in another is part of it)
@@ -73,9 +92,15 @@ pub fn parts(ext: &str, src: &str) -> Option<Parts> {
         }
         inside = Some(&x.name);
         p.functions.entry(x.name.clone()).or_default().push(x.exact);
+        p.calls.entry(x.name.clone()).or_default().extend(&x.uses);
     }
     p.functions.values_mut().for_each(|v| v.sort_unstable());
     walk(root, b, lang, &mut p);
+    // (a file without an `export` may be a script, whose names are everybody's)
+    if matches!(lang, Lang::Ts | Lang::Tsx) && f.exports.iter().any(|l| l.starts_with("export ")) {
+        let top = p.functions.keys().chain(p.others.keys().map(|(_, n)| n)).filter(|n| !n.contains('.'));
+        p.private = top.filter(|n| !p.exported.contains(*n) && !p.default.contains(*n)).cloned().collect();
+    }
     if matches!(ext, "vue" | "svelte") {
         markup(src, &code, &mut p);
     }
@@ -91,7 +116,7 @@ fn markup(src: &str, code: &str, p: &mut Parts) {
         }
         for w in line.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')).filter(|w| w.starts_with(|c: char| c.is_alphabetic() || c == '_')) {
             let name: Arc<str> = w.into();
-            p.uses.extend([false, true].map(|member| Use { name: name.clone(), member, line: i as u32 + 1, holder: none.clone() }));
+            p.uses.extend([false, true].map(|member| Use { name: name.clone(), member, line: i as u32 + 1, holder: none.clone(), raised: false, defines: false }));
         }
     }
 }
@@ -104,6 +129,8 @@ struct Open<'t> {
     begins: bool,
     /// it opened the function that is open
     function: bool,
+    /// it opened a room
+    room: bool,
     /// as they were before it
     scopes: usize,
     holders: usize,
@@ -111,9 +138,15 @@ struct Open<'t> {
 }
 
 /// The outermost function that is open.
-struct Function<'b> {
+#[derive(Clone, Copy)]
+struct Function {
     /// from here on its tokens are in its print; None: it has no name, and belongs to what is around it
     print: Option<usize>,
+}
+
+/// A function that is open, the outermost or one in it: what it names itself is not used in it.
+#[derive(Default)]
+struct Room<'b> {
     /// the names it makes itself
     bound: HashSet<&'b str>,
     /// how many uses there were before it
@@ -164,6 +197,7 @@ fn derives(n: Node) -> bool {
 }
 
 const ANONYMOUS: &[&str] = &["arrow_function", "function_expression", "generator_function", "lambda", "func_literal", "closure_expression"];
+const DECLARED: &[&str] = &["function_declaration", "generator_function_declaration", "method_definition", "function_definition", "function_item", "method_declaration"];
 const IMPORTS: &[&str] = &["import_statement", "import_from_statement", "use_declaration", "import_spec", "extern_crate_declaration"];
 
 /// Whether a leaf of an import is the name it makes here.
@@ -210,7 +244,8 @@ struct Walk<'t, 'p> {
     open: Vec<Open<'t>>,
     scopes: Vec<String>,
     holders: Vec<Arc<str>>,
-    function: Option<Function<'t>>,
+    function: Option<Function>,
+    rooms: Vec<Room<'t>>,
     /// how many import statements are open (one, or none)
     importing: usize,
     /// the token before, for what stands behind a dot
@@ -219,12 +254,15 @@ struct Walk<'t, 'p> {
 
 fn walk(root: Node, b: &[u8], lang: Lang, p: &mut Parts) {
     let table = table(lang);
-    let mut w = Walk { b, lang, p, items: vec![], item: None, open: vec![], scopes: vec![], holders: vec![], function: None, importing: 0, last: b"" };
+    let mut w = Walk { b, lang, p, items: vec![], item: None, open: vec![], scopes: vec![], holders: vec![], function: None, rooms: vec![], importing: 0, last: b"" };
     let mut c = root.walk();
     loop {
         let n = c.node();
         let kind = table.get(n.kind_id() as usize).copied().unwrap_or(0);
         let around = w.open.last();
+        if n.is_error() || n.is_missing() {
+            w.p.broken.push((n.start_position().row as u32 + 1, n.end_position().row as u32 + 1));
+        }
         let skip = kind & is::NOTHING != 0 || kind & is::STATEMENT != 0 && lang == Lang::Py && around.is_some_and(|o| docstring(n, o.node));
         if !skip {
             let binds = w.function.is_some() && around.is_some_and(|o| if o.binds || o.kind & is::BINDER != 0 { binding(o.node.kind(), c.field_name(), n.kind()).unwrap_or(o.binds) } else { false });
@@ -265,29 +303,46 @@ impl<'t> Walk<'t, '_> {
         self.item = Some(self.items.len() - 1);
     }
 
+    /// Rust: without a `pub` of any kind only the module and those in it can name it. (Macros go by another
+    /// rule, and what is in an `impl` or a trait by that of its type.)
+    fn is_private(&mut self, n: Node, path: &str) {
+        let visible = || kids(n).iter().any(|k| k.kind() == "visibility_modifier");
+        if self.lang == Lang::Rs && !path.contains('.') && n.kind() != "macro_definition" && !visible() {
+            self.p.private.insert(path.to_string());
+        }
+    }
+
     fn in_type(&self) -> bool {
         self.function.is_none() && self.item.is_some_and(|i| self.items[i].0 .0 == Kind::Type)
     }
 
     fn enter(&mut self, n: Node<'t>, kind: u16, binds: bool) {
         let b = self.b;
-        let mut o = Open { node: n, kind, binds, begins: false, function: false, scopes: self.scopes.len(), holders: self.holders.len(), item: self.item };
+        let mut o = Open { node: n, kind, binds, begins: false, function: false, room: false, scopes: self.scopes.len(), holders: self.holders.len(), item: self.item };
         self.importing += usize::from(IMPORTS.contains(&n.kind()));
+        if self.function.as_ref().is_some_and(|f| f.print.is_none()) && kind & is::FUNCTION != 0 {
+            self.p.local.extend(function_at(n, b).map(|(name, _)| self.path(&name)));
+        }
         // (what is in a function is part of it)
         if self.function.is_none() {
             let of_file = self.item.is_none();
             if let Some((name, print)) = Some(n).filter(|_| kind & is::FUNCTION != 0).and_then(|n| function_at(n, b)) {
                 let full = self.path(&name);
                 if self.open.iter().rev().find(|o| o.kind & is::SCOPE != 0).is_some_and(|o| derives(o.node)) {
-                    self.p.methods.push(Use { name: last_name(&full).into(), member: true, line: n.start_position().row as u32 + 1, holder: full.as_str().into() });
+                    self.p.methods.push(Use { name: last_name(&full).into(), member: true, line: n.start_position().row as u32 + 1, holder: full.as_str().into(), raised: false, defines: true });
                 }
+                if matches!(n.kind(), "pair" | "method_definition") && !full.contains('.') && !self.open.iter().any(|o| o.node.kind() == "assignment_expression" || o.node.kind() == "export_statement") {
+                    self.p.local.insert(full.clone());
+                }
+                self.is_private(n, &full);
                 self.begin(Kind::Head, full);
-                self.function = Some(Function { print: Some(print), bound: HashSet::new(), uses: self.p.uses.len() });
+                self.function = Some(Function { print: Some(print) });
                 (o.function, o.begins) = (true, true);
             } else if ANONYMOUS.contains(&n.kind()) {
-                self.function = Some(Function { print: None, bound: HashSet::new(), uses: self.p.uses.len() });
+                self.function = Some(Function { print: None });
                 o.function = true;
             } else if let Some((kind, name)) = declared(n, b).filter(|(k, _)| *k == Kind::Type || of_file) {
+                self.is_private(n, &self.path(name));
                 self.begin(kind, self.path(name));
                 o.begins = true;
             } else if n.kind() == "impl_item" {
@@ -306,15 +361,22 @@ impl<'t> Walk<'t, '_> {
                 self.holders.push(self.scopes.join(".").as_str().into());
             }
         }
+        o.room = o.function || ANONYMOUS.contains(&n.kind()) || DECLARED.contains(&n.kind());
+        if o.room {
+            self.rooms.push(Room { bound: HashSet::new(), uses: self.p.uses.len() });
+        }
         self.open.push(o);
     }
 
     fn leave(&mut self) {
         let Some(o) = self.open.pop() else { return };
         self.importing -= usize::from(IMPORTS.contains(&o.node.kind()));
-        if let Some(f) = self.function.take_if(|_| o.function) {
-            let inside = self.p.uses.split_off(f.uses);
-            self.p.uses.extend(inside.into_iter().filter(|u| u.member || !f.bound.contains(&*u.name)));
+        if let Some(r) = o.room.then(|| self.rooms.pop()).flatten().filter(|r| !r.bound.is_empty()) {
+            let inside = self.p.uses.split_off(r.uses);
+            self.p.uses.extend(inside.into_iter().filter(|u| u.member || !r.bound.contains(&*u.name)));
+        }
+        if o.function {
+            self.function = None;
         }
         self.scopes.truncate(o.scopes);
         self.holders.truncate(o.holders);
@@ -323,7 +385,8 @@ impl<'t> Walk<'t, '_> {
 
     fn used(&mut self, name: &str, member: bool, line: u32) {
         let holder = self.holders.last().cloned().unwrap_or_default();
-        self.p.uses.push(Use { name: name.into(), member, line, holder });
+        let raised = self.open.iter().rev().take_while(|o| !o.function).any(|o| matches!(o.node.kind(), "raise_statement" | "throw_statement"));
+        self.p.uses.push(Use { name: name.into(), member, line, holder, raised, defines: false });
     }
 
     fn leaf(&mut self, n: Node<'t>, kind: u16, field_name: Option<&str>, binds: bool, string: bool) {
@@ -339,12 +402,14 @@ impl<'t> Walk<'t, '_> {
             }
             if self.importing > 0 {
                 // (`./net` and `example.com/shop/net` are the module `net`)
-                let module = word.trim_matches(['"', '\'', '`']).rsplit('/').next().unwrap_or("").split('.').next().unwrap_or("");
+                let module = module_of(word);
                 self.used(module, false, line);
                 if self.lang == Lang::Go && around.is_some_and(|(p, _)| field(p, "name").is_none()) {
                     self.p.imported.push((module.to_string(), line));
                 }
             }
+        } else if n.kind() == "package_identifier" && around.is_some_and(|(p, _)| p.kind() == "package_clause") {
+            self.p.package = word.to_string();
         } else if kind & (is::NAME | is::MEMBER) != 0 {
             if let Some((parent, begins)) = around {
                 self.name(n, parent, begins, kind, field_name, binds, word, line);
@@ -364,6 +429,21 @@ impl<'t> Walk<'t, '_> {
 
     #[allow(clippy::too_many_arguments)]
     fn name(&mut self, n: Node, parent: Node, begins: bool, kind: u16, field_name: Option<&str>, binds: bool, word: &'t str, line: u32) {
+        match (parent.kind(), field_name) {
+            ("import_specifier" | "export_specifier", Some("alias")) if field(parent, "name").is_some_and(|o| text(o, self.b) == "default") => {
+                let from = self.open.iter().rev().find_map(|o| field(o.node, "source")).map(|s| text(s, self.b)).unwrap_or("");
+                self.p.aliases.push((word.to_string(), format!("default {}", module_of(from))));
+            }
+            ("import_specifier" | "aliased_import" | "use_as_clause", Some("alias")) => {
+                let of = field(parent, "name").or(field(parent, "path")).map(|o| text(o, self.b)).unwrap_or("");
+                self.p.aliases.push((word.to_string(), of.rsplit(['.', ':']).next().unwrap_or("").to_string()));
+            }
+            ("import_clause", _) => {
+                let from = parent.parent().and_then(|p| field(p, "source")).map(|s| text(s, self.b)).unwrap_or("");
+                self.p.aliases.push((word.to_string(), format!("default {}", module_of(from))));
+            }
+            _ => {}
+        }
         let declared = declares(n, parent, field_name, self.in_type(), self.b);
         if declared.is_some() {
             self.p.fields.insert(word.to_string());
@@ -379,15 +459,17 @@ impl<'t> Walk<'t, '_> {
         let argument = matches!((parent.kind(), field_name), ("keyword_argument", Some("name")) | ("pair" | "pair_pattern", Some("key")) | ("field_initializer", Some("field")));
         let member = argument || shorthand || matches!(self.last, b"." | b"?." | b"::" | b"->") || kind & is::MEMBER != 0 && n.kind() != "type_identifier";
         if binds && (!member || shorthand) {
-            if let Some(f) = self.function.as_mut() {
-                f.bound.insert(word);
+            // (a function's name is there for what is around it)
+            let own = usize::from(field_name == Some("name") && DECLARED.contains(&parent.kind()));
+            if let Some(r) = self.rooms.len().checked_sub(1 + own).and_then(|i| self.rooms.get_mut(i)) {
+                r.bound.insert(word);
             }
         }
         if member || !binds {
             self.used(word, member, line);
-            let raised = || self.open.iter().rev().take_while(|o| !o.function).any(|o| matches!(o.node.kind(), "raise_statement" | "throw_statement"));
+            let raised = self.p.uses.last().is_some_and(|u| u.raised);
             let named_so = word.contains("Error") || word.contains("Exception") || word.strip_prefix("Err").is_some_and(|r| r.starts_with(|c: char| c.is_ascii_uppercase()));
-            if self.function.is_some() && (named_so || !member && raised()) {
+            if self.function.is_some() && (named_so || !member && raised) {
                 let of = self.holders.last().map(|h| h.to_string()).unwrap_or_default();
                 self.p.errors.insert((of, word.to_string()));
             }
@@ -397,6 +479,13 @@ impl<'t> Walk<'t, '_> {
             self.used(word, false, line);
         }
     }
+}
+
+/// The name of the module that an import or a path leads to: `net` of `./net`, `net/index.ts` and `x.com/net`.
+pub fn module_of(path: &str) -> &str {
+    let mut parts = path.trim_matches(['"', '\'', '`']).rsplit('/').map(|p| p.split('.').next().unwrap_or(p)).filter(|p| !p.is_empty());
+    let last = parts.next().unwrap_or("");
+    if matches!(last, "index" | "mod" | "__init__" | "lib") { parts.next().unwrap_or(last) } else { last }
 }
 
 fn last_name(path: &str) -> &str {
@@ -433,15 +522,15 @@ class Shop(Base):
 "), [": .net", ": retry", "Shop: Base", "Shop.buy: price", "Shop.buy: .tax", "Shop.buy: LIMIT", "Shop.buy: .stock", "Shop.buy: .take"]);
         assert_eq!(uses("ts", "import { retry as again } from './net';
 export const one = (x: Req) => { const { minimum, max: top } = again(x); return minimum + top };
-describe('a', () => { const r = load(); expect(r.size) });
-"), [": retry", ": again", ": net", "one: Req", "one: .minimum", "one: .max", "one: again", ": describe", ": load", ": expect", ": .size"]);
+describe('a', () => { const r = load(); expect(r.size); f(() => { const load = 1; g(load) }) });
+"), [": retry", ": again", ": net", "one: Req", "one: .minimum", "one: .max", "one: again", ": describe", ": load", ": expect", ": .size", ": f", ": g"]);
         assert_eq!(uses("rs", "use crate::net::{retry, Client};
 fn go(c: &Client) -> u8 { let n = retry(c); println!(\"{}\", total(n)); Shape::Circle { r: n }.area() }
 "), [": .net", ": retry", ": Client", "go: Client", "go: retry", "go: println", "go: total", "go: Shape", "go: .Circle", "go: .r", "go: .area"]);
         assert_eq!(uses("go", "package a
 import \"x.com/shop/net\"
 func (s *Shop) Buy(n int) error { c := net.Get(n); return s.take(c) }
-"), [": net", "Shop.Buy: Shop", "Shop.Buy: net", "Shop.Buy: .Get", "Shop.Buy: .take"]);
+"), [": net", "Shop.Buy: Shop", "Shop.Buy: int", "Shop.Buy: error", "Shop.Buy: net", "Shop.Buy: .Get", "Shop.Buy: .take"]);
         // (a mock names code by its path)
         assert_eq!(uses("py", "patch('shop.net.retry')
 "), [": patch", ": .retry"]);

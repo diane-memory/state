@@ -3,12 +3,12 @@
 //! only happens to be the same, and it does not see what goes through several calls, through data, or
 //! through a name that is put together at run time.
 
-use super::kinds::{kind, Family, Kind};
+use super::kinds::{is_test, kind, to_whom, Family, Kind};
 use crate::analyze::MAX_FILE;
 use crate::git::{command, git};
 use crate::index::fnv64;
-use crate::syntax::functions::last_name;
-use crate::syntax::parts::{parts, Kind as Item, Parts, Use};
+use crate::syntax::functions::{last_name, name_hash};
+use crate::syntax::parts::{module_of, parts, Kind as Item, Parts, Use};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
@@ -80,13 +80,13 @@ struct Text {
 /// One side: the code files it changed, and the others.
 struct Side {
     code: Vec<(Family, Changed)>,
-    everywhere: Option<(String, &'static str)>,
+    everywhere: Vec<(String, &'static str)>,
     unknown: bool,
 }
 
 impl Side {
     fn is_empty(&self) -> bool {
-        self.code.is_empty() && self.everywhere.is_none() && !self.unknown
+        self.code.is_empty() && self.everywhere.is_empty() && !self.unknown
     }
 }
 
@@ -167,12 +167,12 @@ fn read(ext: &str, text: &str) -> Option<Arc<Parts>> {
 }
 
 fn side(root: &str, files: Vec<Raw>, texts: &HashMap<String, String>) -> Side {
-    let mut s = Side { code: vec![], everywhere: None, unknown: false };
+    let mut s = Side { code: vec![], everywhere: vec![], unknown: false };
     for (path, old, new) in files {
         let family = match kind(&path) {
             Kind::Harmless => continue,
             Kind::Everywhere(what) => {
-                s.everywhere.get_or_insert((path, what));
+                s.everywhere.push((path, what));
                 continue;
             }
             Kind::Unknown => {
@@ -194,13 +194,15 @@ fn side(root: &str, files: Vec<Raw>, texts: &HashMap<String, String>) -> Side {
                 id => texts.get(id),
             };
             let read = t.and_then(|t| Some(Text { lines: t.lines().map(|l| fnv64(l.trim().as_bytes())).collect(), parts: read(ext, t)? }));
-            lost |= read.as_ref().is_none_or(|t| t.parts.broken);
+            lost |= read.is_none();
             read
         };
         let (old, new) = (text(&old), text(&new));
+        let c = Changed { path, old, new };
+        lost |= half_read(&c);
         // (one that does not parse, or is too large, may say less than there is)
         s.unknown |= lost;
-        s.code.push((family, Changed { path, old, new }));
+        s.code.push((family, c));
     }
     s
 }
@@ -215,8 +217,16 @@ struct Altered<'a> {
     path: String,
     call: bool,
     gone: bool,
+    /// a type that has all it had, and more
+    more: bool,
+    /// an error that its function no longer raises
+    error: bool,
+    /// what it is that was altered, when that is only a part of it that nobody else can name
+    through: Option<&'a str>,
     family: Family,
     file: &'a str,
+    /// the file's last version that has it
+    parts: &'a Parts,
 }
 
 /// What stands for its class when it is altered: who makes one calls the class.
@@ -229,20 +239,16 @@ fn altered<'a>(family: Family, c: &'a Changed) -> Vec<Altered<'a>> {
     let Some(old) = c.old.as_ref().map(|t| &*t.parts) else { return vec![] };
     let new = c.new.as_ref().map(|t| &*t.parts).unwrap_or_else(|| NONE.get_or_init(Default::default));
     let mut out: BTreeMap<String, Altered> = BTreeMap::new();
-    let mut add = |path: &'a str, gone: bool, call: bool| {
-        let (class, last) = path.rsplit_once('.').map(|(c, l)| (Some(last_name(c)), l)).unwrap_or((None, path));
-        let (name, member) = match class {
-            Some(class) if makes(last) => (class, false),
-            Some(_) => (last, true),
-            None => (last, false),
-        };
-        let a = out.entry(path.to_string()).or_insert(Altered { name, member, here_only: false, path: path.to_string(), call, gone, family, file: &c.path });
+    let mut add = |path: &'a str, gone: bool, call: bool, more: bool| {
+        let (name, member) = named(path);
+        let a = out.entry(path.to_string()).or_insert(Altered { name, member, here_only: false, path: path.to_string(), call, gone, more: false, error: false, through: None, family, file: &c.path, parts: old });
         a.gone |= gone;
+        a.more = more;
     };
     for (path, prints) in &old.functions {
         let now = new.functions.get(path);
         if now != Some(prints) {
-            add(path, now.is_none(), true);
+            add(path, now.is_none(), true, false);
         }
     }
     for ((kind, path), tokens) in &old.others {
@@ -251,23 +257,24 @@ fn altered<'a>(family: Family, c: &'a Changed) -> Vec<Altered<'a>> {
             continue;
         }
         match kind {
-            Item::Head if new.functions.contains_key(path) || !old.functions.contains_key(path) => add(path, false, old.functions.contains_key(path)),
+            Item::Head if new.functions.contains_key(path) || !old.functions.contains_key(path) => add(path, false, old.functions.contains_key(path), false),
             // (it went with its function)
             Item::Head => {}
-            Item::Type => add(path, now.is_none(), false),
-            Item::Impl => add(path.split(' ').next().unwrap_or(""), false, false),
+            Item::Type => add(path, now.is_none(), false, now.is_some_and(|n| grew(tokens, n))),
+            Item::Impl => add(path.split(' ').next().unwrap_or(""), false, false, false),
             // a list that only grew is as good as it was
             Item::Value if now.is_some_and(|n| grew(tokens, n)) => {}
-            Item::Value => add(path, now.is_none(), false),
+            Item::Value => add(path, now.is_none(), false, false),
         }
     }
     let have: HashSet<&str> = out.values().map(|a| a.name).collect();
-    let loose = |name: &'a String, member: bool, here_only: bool| Altered { name, member, here_only, path: name.clone(), call: false, gone: true, family, file: &c.path };
+    let loose = |name: &'a String, member: bool, here_only: bool| Altered { name, member, here_only, path: name.clone(), call: false, gone: true, more: false, error: false, through: None, family, file: &c.path, parts: old };
     let mut more: Vec<Altered> = old.fields.difference(&new.fields).filter(|f| !have.contains(f.as_str())).map(|f| loose(f, true, false)).collect();
     more.extend(old.exported.difference(&new.exported).filter(|n| !have.contains(n.as_str())).map(|n| loose(n, false, false)));
     // what catches an error by its name waits for one that no longer comes
-    let errors = old.errors.iter().filter(|e| !new.errors.contains(e) && new.functions.contains_key(&e.0));
-    more.extend(errors.map(|(of, error)| Altered { name: error, member: false, here_only: false, path: format!("{of} {error}"), call: false, gone: true, family, file: &c.path }));
+    // (`except Exception` catches what comes instead, too)
+    let errors = old.errors.iter().filter(|e| !matches!(e.1.as_str(), "Exception" | "BaseException" | "Error")).filter(|e| !new.errors.contains(e) && new.functions.contains_key(&e.0));
+    more.extend(errors.map(|(of, error)| Altered { name: error, member: false, here_only: false, path: format!("{of} {error}"), call: false, gone: true, more: false, error: true, through: None, family, file: &c.path, parts: old }));
     let imports = |p: &'a Parts| p.imported.iter().map(|(n, _)| n).collect::<BTreeSet<&'a String>>();
     if c.new.is_some() {
         let now: BTreeSet<&str> = new.imported.iter().map(|(n, _)| n.as_str()).collect();
@@ -275,9 +282,73 @@ fn altered<'a>(family: Family, c: &'a Changed) -> Vec<Altered<'a>> {
     } else {
         // the module itself
         let stem = c.path.rsplit('/').next().and_then(|f| f.split('.').next()).unwrap_or("");
-        more.push(Altered { name: stem, member: false, here_only: false, path: stem.to_string(), call: false, gone: true, family, file: &c.path });
+        more.push(Altered { name: stem, member: false, here_only: false, path: stem.to_string(), call: false, gone: true, more: false, error: false, through: None, family, file: &c.path, parts: old });
     }
-    out.into_values().chain(more).filter(|a| !a.name.is_empty()).collect()
+    let mut all: Vec<Altered> = out.into_values().chain(more).filter(|a| !a.name.is_empty()).collect();
+    through(&mut all, new);
+    made_by(&mut all, new);
+    all
+}
+
+/// Whether the language keeps it to its file or its package.
+fn is_private(a: &Altered) -> bool {
+    match a.family {
+        _ if a.error || a.here_only => false,
+        Family::Py => false,
+        Family::Go => last_name(&a.path).starts_with(|c: char| c.is_lowercase()),
+        Family::Js | Family::Rs => a.parts.private.contains(&a.path),
+    }
+}
+
+/// Whether it is there for its file alone, by the language or by its name.
+fn is_inner(a: &Altered) -> bool {
+    let name = last_name(&a.path);
+    is_private(a) || !a.error && !a.here_only && name.starts_with('_') && !name.ends_with("__")
+}
+
+/// What is there for its file alone reaches others through the functions of the file that use it. (A
+/// method of that kind is there for the classes below its own, too, and is met by its name: only who
+/// calls it directly counts.)
+fn through<'a>(all: &mut Vec<Altered<'a>>, new: &'a Parts) {
+    let mut i = 0;
+    while i < all.len() {
+        let a = &all[i];
+        i += 1;
+        if !a.call || !is_inner(a) || a.member && a.through.is_some() {
+            continue;
+        }
+        let (plain, member) = (name_hash(last_name(&a.path)), name_hash(&format!(".{}", last_name(&a.path))));
+        let of = a.through.unwrap_or(last_name_in(&a.path, a.parts));
+        let (family, file, parts) = (a.family, a.file, a.parts);
+        let users: Vec<&String> = new.calls.iter().filter(|(f, uses)| (uses.contains(&plain) || uses.contains(&member)) && !all.iter().any(|b| b.path == **f)).map(|(f, _)| f).collect();
+        for path in users {
+            let (name, member) = named(path);
+            all.push(Altered { name, member, here_only: false, path: path.clone(), call: true, gone: false, more: false, error: false, through: Some(of), family, file, parts });
+        }
+    }
+}
+
+/// A constant that a function of the file makes (`export const load = build(…)`) is altered with it.
+fn made_by<'a>(all: &mut Vec<Altered<'a>>, new: &'a Parts) {
+    for u in new.uses.iter().filter(|u| !u.member && !u.holder.is_empty()) {
+        let Some((name, family, file, parts)) = all.iter().find(|a| a.call && !a.member && a.name == &*u.name).map(|a| (a.name, a.family, a.file, a.parts)) else { continue };
+        if new.others.contains_key(&(Item::Value, u.holder.to_string())) && !all.iter().any(|a| a.path == *u.holder) {
+            all.push(Altered { name: &u.holder, member: false, here_only: false, path: u.holder.to_string(), call: true, gone: false, more: false, error: false, through: Some(name), family, file, parts });
+        }
+    }
+}
+
+fn last_name_in<'a>(path: &str, parts: &'a Parts) -> &'a str {
+    parts.functions.get_key_value(path).map(|(k, _)| last_name(k)).unwrap_or("")
+}
+
+/// The name that others use for what is at this path, and whether behind a dot.
+fn named(path: &str) -> (&str, bool) {
+    match path.rsplit_once('.') {
+        Some((class, last)) if makes(last) => (last_name(class), false),
+        Some((_, last)) => (last, true),
+        None => (path, false),
+    }
 }
 
 fn all_altered(s: &Side) -> Vec<Altered<'_>> {
@@ -290,13 +361,24 @@ fn grew(old: &[u64], new: &[u64]) -> bool {
     old.iter().all(|t| new.any(|n| n == t))
 }
 
-/// The lines of the new text that the old one has not (or not as often).
-fn added(c: &Changed) -> HashSet<u32> {
+/// The lines of `new` that `old` has not, or not as often. (A line that only moved or was indented is the
+/// same: whoever changes what it uses meets it where it was, in git.)
+fn lines_only_in(new: Option<&Text>, old: Option<&Text>) -> HashSet<u32> {
     let mut count: HashMap<u64, i32> = HashMap::new();
-    let Some(new) = &c.new else { return HashSet::new() };
+    let Some(new) = new else { return HashSet::new() };
     new.lines.iter().for_each(|l| *count.entry(*l).or_default() += 1);
-    c.old.iter().flat_map(|o| &o.lines).for_each(|l| *count.entry(*l).or_default() -= 1);
+    old.iter().flat_map(|o| &o.lines).for_each(|l| *count.entry(*l).or_default() -= 1);
     new.lines.iter().enumerate().filter(|(_, l)| count[l] > 0).map(|(i, _)| i as u32 + 1).collect()
+}
+
+/// Whether what changed in a file lies where it does not parse, or most of it does not.
+fn half_read(c: &Changed) -> bool {
+    let bad = |a: Option<&Text>, b: Option<&Text>| {
+        let Some(t) = a.filter(|t| !t.parts.broken.is_empty()) else { return false };
+        let lines: u32 = t.parts.broken.iter().map(|(from, to)| to - from + 1).sum();
+        lines as usize * 5 > t.lines.len() || lines_only_in(a, b).iter().any(|l| t.parts.broken.iter().any(|(from, to)| from <= l && l <= to))
+    };
+    bad(c.new.as_ref(), c.old.as_ref()) || bad(c.old.as_ref(), c.new.as_ref())
 }
 
 /// What a side uses in the lines it added.
@@ -310,10 +392,13 @@ struct Uses<'a> {
 fn uses(s: &Side) -> Vec<Uses<'_>> {
     let all = s.code.iter().filter_map(|(family, c)| Some((*family, c, &*c.new.as_ref()?.parts)));
     all.map(|(family, c, parts)| {
-        let lines = added(c);
+        let lines = lines_only_in(c.new.as_ref(), c.old.as_ref());
         let mut by_name: HashMap<&str, Vec<&Use>> = HashMap::new();
         for u in parts.uses.iter().chain(&parts.methods).filter(|u| lines.contains(&u.line)) {
             by_name.entry(&u.name).or_default().push(u);
+            for (_, of) in parts.aliases.iter().filter(|(alias, _)| !u.member && *alias == *u.name) {
+                by_name.entry(of).or_default().push(u);
+            }
         }
         Uses { family, file: &c.path, parts, by_name }
     }).collect()
@@ -336,17 +421,41 @@ fn means(a: &Altered, by: &Uses, u: &Use) -> bool {
     if a.here_only {
         return a.file == by.file && !u.member;
     }
-    if a.member && !u.member {
+    // (who raises it does not wait for it)
+    if a.member && !u.member || a.error && u.raised {
         return false;
     }
     if a.file == by.file {
         return true;
     }
+    let folder = |f: &str| f.rsplit_once('/').map(|x| x.0.to_string()).unwrap_or_default();
+    // nobody takes them from there
+    if a.parts.local.contains(&a.path) || is_test(a.file) && !is_test(by.file) {
+        return false;
+    }
+    match a.family {
+        // a package shares all its names, and gives others those with a capital; `main` gives none
+        Family::Go => {
+            let same = folder(a.file) == folder(by.file);
+            if !same && (is_private(a) || a.parts.package == "main") || !same && !a.member && !a.error && !u.member {
+                return false;
+            }
+        }
+        // (a module's private names are there for the modules in it)
+        Family::Rs if is_private(a) => {
+            let own = a.file.trim_end_matches(".rs").trim_end_matches("/mod").trim_end_matches("/lib").trim_end_matches("/main");
+            if !by.file.starts_with(&format!("{own}/")) {
+                return false;
+            }
+        }
+        Family::Js if is_private(a) => return false,
+        _ => {}
+    }
     // a file that has one of this name itself means that (in Go the whole package shares its names)
     if !u.member && a.family != Family::Go && (by.parts.functions.contains_key(a.name) || [Item::Type, Item::Value].iter().any(|k| by.parts.others.contains_key(&(*k, a.name.to_string())))) {
         return false;
     }
-    if u.member && common(a.name) {
+    if u.defines || u.member && common(a.name) {
         // its class, or its module, has to be known there
         let class = a.path.rsplit_once('.').map(|(c, _)| last_name(c));
         let module = || a.file.trim_end_matches(".py").split(['/', '.']).filter(|p| p.len() > 2);
@@ -360,11 +469,12 @@ fn means(a: &Altered, by: &Uses, u: &Use) -> bool {
 }
 
 fn shown(a: &Altered) -> String {
-    if let Some((of, error)) = a.path.split_once(' ') {
+    if let Some((of, error)) = a.path.split_once(' ').filter(|_| a.error) {
         return format!("{error} in {}()", last_name(of));
     }
     match (a.call, a.member) {
         (true, _) if makes(last_name(&a.path)) => a.name.to_string(),
+        (true, _) if a.through.is_some() => format!("{}() through {}()", a.name, a.through.unwrap_or("")),
         (true, _) => format!("{}()", a.name),
         (_, true) => format!(".{}", a.name),
         _ => a.name.to_string(),
@@ -377,7 +487,8 @@ fn crossings(altered: &[Altered], uses: &[Uses], how: How) -> Vec<Meeting> {
     for a in altered {
         for by in uses.iter().filter(|u| u.family == a.family) {
             // (a function that calls it says more than the import)
-            let Some(u) = by.by_name.get(a.name).and_then(|all| all.iter().filter(|u| means(a, by, u)).max_by_key(|u| !u.holder.is_empty())) else { continue };
+            let default = || (a.name == "default" || a.parts.default.contains(a.name)).then(|| by.by_name.get(format!("default {}", module_of(a.file)).as_str())).flatten();
+            let Some(u) = by.by_name.get(a.name).filter(|_| a.name != "default").or_else(default).and_then(|all| all.iter().filter(|u| means(a, by, u)).max_by_key(|u| !u.holder.is_empty())) else { continue };
             let user = if by.parts.functions.contains_key(&*u.holder) { format!("{}()", u.holder) } else { u.holder.to_string() };
             out.push(Meeting { how, what: shown(a), name: a.name.into(), path: a.path.clone(), file: a.file.into(), gone: a.gone, user, user_file: by.file.into() });
         }
@@ -429,9 +540,10 @@ fn twice_imported<'a>(family: Family, mine: &'a Changed, theirs: &Changed) -> Op
     })
 }
 
-/// What both altered: the same function of the same file, in places that git could put together.
+/// What both altered: the same function of the same file, in places that git could put together. (To a
+/// class that both only add to, each adds its own.)
 fn both_altered(mine: &[Altered], theirs: &[Altered]) -> Vec<Meeting> {
-    let same = |a: &&Altered| theirs.iter().find(|t| !a.here_only && !t.here_only && t.file == a.file && t.path == a.path);
+    let same = |a: &&Altered| theirs.iter().find(|t| !a.here_only && !t.here_only && t.file == a.file && t.path == a.path && !(a.more && t.more));
     mine.iter().filter_map(|a| same(&a).map(|t| (a, t))).map(|(a, t)| Meeting { how: How::Both, what: shown(a), name: a.name.into(), path: a.path.clone(), file: a.file.into(), gone: t.gone, user: a.path.clone(), user_file: a.file.into() }).collect()
 }
 
@@ -454,10 +566,12 @@ pub fn judge(root: &str, theirs: Change, mine: Change) -> Verdict {
     if !meetings.is_empty() {
         return Verdict::Meet(meetings);
     }
-    match (&t.everywhere, &m.everywhere) {
+    // (one of an example matters to that example)
+    let matters = |s: &Side, to: &Side| s.everywhere.iter().find(|(f, _)| to_whom(f).is_none_or(|below| to.code.iter().any(|(_, c)| c.path.starts_with(below)))).cloned();
+    match (matters(&t, &m), matters(&m, &t)) {
         _ if t.is_empty() || m.is_empty() => Verdict::Clear,
-        (Some((f, what)), _) => Verdict::Unsure(Some((f.clone(), what, true))),
-        (_, Some((f, what))) => Verdict::Unsure(Some((f.clone(), what, false))),
+        (Some((f, what)), _) => Verdict::Unsure(Some((f, what, true))),
+        (_, Some((f, what))) => Verdict::Unsure(Some((f, what, false))),
         _ if t.unknown || m.unknown => Verdict::Unsure(None),
         _ => Verdict::Clear,
     }
@@ -495,8 +609,12 @@ pub fn altered_by<'a>(root: &str, commits: impl Iterator<Item = &'a str>, m: &Me
         let one = Changed { path: m.file.clone(), old: text(spec(c, true)), new: text(spec(c, false)) };
         match m.how {
             How::TheyAltered | How::Both => altered(family, &one).iter().any(|a| a.path == m.path),
-            How::IAltered => uses(&Side { code: vec![(family, one)], everywhere: None, unknown: false })[..].iter().any(|u| u.by_name.contains_key(m.name.as_str())),
+            How::IAltered => uses(&Side { code: vec![(family, one)], everywhere: vec![], unknown: false })[..].iter().any(|u| u.by_name.contains_key(m.name.as_str())),
             How::BothNew => born(family, &one).contains(m.path.as_str()),
         }
     })
 }
+
+#[cfg(test)]
+#[path = "judge_test.rs"]
+mod tests;

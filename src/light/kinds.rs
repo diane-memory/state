@@ -42,8 +42,8 @@ pub fn kind(path: &str) -> Kind {
         return Kind::Everywhere("dependencies");
     }
     // how it is built and run
-    const BUILD: &[&str] = &["makefile", "gnumakefile", "justfile", "cmakelists.txt", "build.rs", "dockerfile", "turbo.json", "nx.json", "lerna.json", "build.gradle", "build.gradle.kts", "settings.gradle", "pom.xml", "build", "build.bazel", "workspace", "meson.build", "tsconfig.json", "jsconfig.json", ".swcrc", ".babelrc", "babel.config.json", ".gitattributes", ".gitmodules"];
-    if BUILD.contains(&name) || matches!(ext, "mk" | "cmake" | "gradle" | "bzl") || begins(&["tsconfig.", "vite.config.", "webpack.", "rollup.config.", "esbuild.", "babel.config.", "next.config.", "tsup.config.", "docker-compose", "compose.", "gulpfile.", "dockerfile."]) || folder(".cargo") || folder(".github/workflows") {
+    const BUILD: &[&str] = &["makefile", "gnumakefile", "justfile", "cmakelists.txt", "dockerfile", "turbo.json", "nx.json", "lerna.json", "build.gradle", "build.gradle.kts", "settings.gradle", "pom.xml", "build", "build.bazel", "workspace", "meson.build", "tsconfig.json", "jsconfig.json", ".swcrc", ".babelrc", "babel.config.json", ".gitattributes", ".gitmodules"];
+    if BUILD.contains(&name) || matches!(ext, "mk" | "cmake" | "gradle" | "bzl") || begins(&["tsconfig.", "vite.config.", "webpack.", "rollup.config.", "esbuild.", "babel.config.", "next.config.", "tsup.config.", "docker-compose", "gulpfile.", "dockerfile."]) || name == "build.rs" && !folder("src") || matches!(name, "compose.yml" | "compose.yaml") || folder(".cargo") || folder(".github/workflows") {
         return Kind::Everywhere("the build");
     }
     // how it is tested and checked
@@ -70,12 +70,26 @@ pub fn kind(path: &str) -> Kind {
         "py" | "pyi" => Kind::Code(Family::Py),
         "rs" => Kind::Code(Family::Rs),
         "go" => Kind::Code(Family::Go),
-        "md" | "rst" | "adoc" | "png" | "jpg" | "jpeg" | "gif" | "webp" | "ico" | "svg" | "avif" | "pdf" | "woff" | "woff2" | "ttf" | "otf" | "css" | "scss" | "sass" | "less" | "drawio" => Kind::Harmless,
+        "md" | "mdx" | "rst" | "adoc" | "png" | "jpg" | "jpeg" | "gif" | "webp" | "ico" | "svg" | "avif" | "pdf" | "woff" | "woff2" | "ttf" | "otf" | "css" | "scss" | "sass" | "less" | "drawio" => Kind::Harmless,
         "txt" if begins(&["readme", "changes", "changelog", "news", "authors", "contributors", "license", "notice", "todo", "history"]) || folder("docs") || folder("doc") => Kind::Harmless,
         _ if matches!(name, "readme" | "license" | "licence" | "copying" | "notice" | "authors" | "contributors" | "changelog" | "changes" | "news" | "todo" | "codeowners" | ".gitignore" | ".gitkeep" | ".dockerignore" | ".editorconfig" | ".mailmap" | ".gitblameignore" | ".git-blame-ignore-revs" | ".npmignore" | ".prettierignore") => Kind::Harmless,
         _ if begins(&["license", "copying"]) && ext != "json" || folder(".github/issue_template") || folder(".changeset") => Kind::Harmless,
         _ => Kind::Unknown,
     }
+}
+
+/// Whether a file is there for tests: nothing but tests uses what it has.
+pub fn is_test(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or("");
+    let folder = path.split('/').rev().skip(1).any(|f| matches!(f, "test" | "tests" | "testing" | "__tests__" | "spec"));
+    folder || name.starts_with("test_") || ["_test.go", "_test.py", "_test.rs", "_tests.rs"].iter().any(|e| name.ends_with(e)) || name.contains(".test.") || name.contains(".spec.") || name == "tests.rs" || name == "conftest.py"
+}
+
+/// A lock file or a build file in the folder of an example matters to what is in that folder; None: to all.
+pub fn to_whom(path: &str) -> Option<&str> {
+    const APART: &[&str] = &["example", "examples", "demo", "demos", "docs", "doc", "e2e", "bench", "benches", "benchmarks", "playground", "playgrounds", "tutorials"];
+    let folder = path.rsplit_once('/')?.0;
+    folder.split('/').any(|f| APART.contains(&f)).then(|| &path[..folder.len() + 1])
 }
 
 #[cfg(test)]
@@ -93,10 +107,11 @@ mod tests {
         ] {
             assert_eq!(kind(path), Kind::Everywhere(what), "{path}");
         }
+        assert_eq!((to_whom("examples/shop/go.mod"), to_whom("api/go.mod"), to_whom("go.mod")), (Some("examples/shop/"), None, None));
         for path in ["README.md", "docs/api.rst", "LICENSE", "CHANGES.txt", "web/logo.svg", "web/app.css", ".gitignore"] {
             assert_eq!(kind(path), Kind::Harmless, "{path}");
         }
-        for (path, family) in [("a/b.tsx", Family::Js), ("config.ts", Family::Js), ("shop/settings.py", Family::Py), ("src/schema/mod.rs", Family::Rs), ("a.go", Family::Go)] {
+        for (path, family) in [("a/b.tsx", Family::Js), ("config.ts", Family::Js), ("src/compose.ts", Family::Js), ("src/cmd/build.rs", Family::Rs), ("shop/settings.py", Family::Py), ("src/schema/mod.rs", Family::Rs), ("a.go", Family::Go)] {
             assert_eq!(kind(path), Kind::Code(family), "{path}");
         }
         for path in ["tests/fixtures/orders.json", "run.sh", "Shop.java", "data.csv", "templates/page.html", "notes.txt"] {
