@@ -174,6 +174,21 @@ them moves. The agent on a branch that starts to collide is told the files, and 
 [Branches](dashboard.md#branches) page shows it. "The base" is what this machine last fetched: set
 `STATE_GIT_FETCH` to keep it fresh.
 
+### `state recall [FILE#FUNCTION [WHY] [--tell]]`, `state recall --close ID [NOTE]`
+
+Calls a function back that others already build on ([Calling code back](recall.md)). It shows who uses it,
+who copied it under whatever name, who only read it, and where it is already; with `--tell` and a reason
+those whose work has it are told at their next step, and whoever begins to use or copy it later. Without a
+function it lists the open recalls and how far each is; with the id of one (`r1f`) it shows that. `--close` ends one.
+`--json` prints the answer as data. In an agent's shell it only looks: an agent recalls with `state_tell`.
+
+```bash
+state recall src/net.ts#retryWithBackoff
+state recall src/net.ts#retryWithBackoff "retries POSTs, must not" --tell
+state recall
+state recall --close r1f "repaired on every branch"
+```
+
 ### `state value [DAYS]`
 
 What State did for the team over the last `DAYS` (default 7) and what it cost the agents, from

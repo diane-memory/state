@@ -50,6 +50,7 @@ Send a message to another agent, or to all of them. It is shown as coming from y
 | parameter | type | required | meaning |
 |---|---|---|---|
 | `all_matching` | boolean |  | send it to every session the name matches |
+| `recall` | string |  | instead of to: a function that is wrong, as path#name. text says why. State tells it to everyone whose code uses or copied that function, now or later |
 | `report` | boolean |  | with to="human": you only say what you did or found and wait for nothing. They read it when they look, and are not interrupted |
 | `text` | string | yes | the message |
 | `to` | string |  | agent id, its branch, or part of its name, e.g. codex or shop-ui (a subagent: its id, or a name that fits no session); "human" for the person; omit for every session at work |
@@ -139,11 +140,11 @@ Search the team's notes and decisions. New ones are announced to you, so there i
 
 ### `state_deps`
 
-What a file depends on and what depends on it (imports and HTTP API calls, across worktrees).
+What a file depends on and what depends on it (imports and HTTP API calls, across worktrees). For path#function: who uses, copied or read that function.
 
 | parameter | type | required | meaning |
 |---|---|---|---|
-| `resource` | string | yes | path or id |
+| `resource` | string | yes | path, path#function or id |
 
 ### `state_link`
 
@@ -157,7 +158,7 @@ Declare a dependency the code does not show (e.g. a doc, a schema, a service).
 
 ### `state_resolve`
 
-Close something by id: a conflict (x…) as resolved, a note (m…) as verified/stale/invalid; for the human's assistant only: a decision (d…) as revoked, an agent's message to the human (q…) as read (an agent asks the human with state_tell).
+Close something by id: a conflict (x…) as resolved, a note (m…) as verified/stale/invalid, a recall of yours (r…) as over; for the human's assistant only: a decision (d…) as revoked, an agent's message to the human (q…) as read (an agent asks the human with state_tell).
 
 | parameter | type | required | meaning |
 |---|---|---|---|

@@ -54,6 +54,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | `api_news.rs`, `api_diff.rs` | the reaction to a change of a file's public API: who hears of it, what of it is news to them, and how the change reads |
 | `syntax.rs`, `syntax/*.rs` | tree-sitter parsing, a file per language (TypeScript/JavaScript, TSX, Vue/Svelte scripts, Python, Rust, Go): exports with their signatures, imports, HTTP routes served and called |
 | `analyze.rs` | what one file says: content hash, **contract** (export surface + HTTP routes, versioned so an upgrade of the extractor is not mistaken for an API change), imports, API calls; `linescan.rs` is the older scan by regular expressions (`STATE_INDEX=regex`) |
+| `syntax/functions.rs`, `index/functions.rs` | the functions of a file by their prints, which find a copy under other names; which files and functions use one |
 | `imports.rs` | which file of the repository an import names: relative paths, tsconfig `paths`, workspace packages, Python packages, Cargo and Go modules |
 | `index.rs` | code index: what every worktree's files say, and who depends on whom by it (`dependents` / `dependencies`), also through re-exports and mounted routers |
 | `index/routes.rs` | the HTTP routes in it: where a mounted router serves them, who calls them, which types their handlers speak |
@@ -87,6 +88,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | `claims.rs` | taking and giving back claims (`claim.*`); `locktable.rs` decides what keeps whom out |
 | `history.rs` | what happened, told in sentences: one event as a line, the changes since a version, the activity list, a search in it |
 | `branches.rs` | a branch for the people who look after it (`branch.*`): is it safe to merge, its commits, what is not committed; and the first look at a repository (`repo.scan`) |
+| `recall.rs`, `recall/*.rs` | code that is called back: whose work has it, who begins to use or copy it, how far a recall is (`recall/state.rs` is what the log keeps of it) |
 | `backlog.rs` | the shared task list (`task.*`): what a task says, the notes on it, what can be claimed; `tasks.rs` decides who may change one |
 | `stranded.rs` | what earlier holders of a task did for it that never arrived: where it lies and the command that brings it |
 | `mcp.rs` | MCP stdio server: a thin proxy to RPC that attaches fresh notifications to every response |
@@ -126,6 +128,9 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | an agent changes a file or says that it will, and a session that ended within the last day has a change of it in another copy that is not merged; also when that session ends after the agent said so | one `[check]` per such session and file: whose change it is, where the copy is and the command that shows it |
 | agent started working on a file whose dependency **already** changed in another worktree | the same notification and conflict: event order does not matter |
 | agent fixed the dependent file after the notification was delivered | the `dependency` conflict closes automatically |
+| a function is recalled | `[act]`, one line, to each live agent whose own work uses or copied it (what its copy has and the commit it began from had not); those are found outside the writer lock |
+| an edit begins to use or copy recalled code, as the machine that has the file says (`touched.recalled`) | the same line to that agent, once for each place |
+| a recall is closed | unread news of it is taken back; who had read it gets one `[fyi]` |
 | note stored | an `[fyi]` to the agents that work on what it is anchored to; one anchored to nothing is named, with the others, in the answer to a team-mate's next `state_*` call |
 | decision with the same `topic` but a different `choice`, in one project or about one thing | `contradiction` conflict; each author is told both ids and how to close the one that loses |
 | decision `supersedes` / withdrawn | the old one → superseded, its author and those who heard of it are told, a `contradiction` it was part of closes; notes `derived_from` it → `invalid`. A human's decision is changed by the human only |
