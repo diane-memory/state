@@ -526,3 +526,17 @@ fn a_commit_that_was_made_anew_still_owes_its_check() {
     let (ok, text) = s.lands("ben", &[]);
     assert!(ok, "{text}");
 }
+
+#[test]
+fn who_waits_for_another_landing_says_so() {
+    let s = Shop::new("waits", &["ana", "ben"]);
+    s.commit("ana", "a.py", "def a():\n    return 1\n");
+    s.commit("ben", "b.py", "def b():\n    return 1\n");
+    s.sh("repo", "git commit -q --allow-empty -m on && git push -q . HEAD:main");
+    s.hook("repo/.git/hooks/pre-merge-commit", "[ -e ../held ] && exit 0\ntouch ../held\nexec sleep 6");
+    let mut held = s.land("ana", &[]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    wait(|| s.0.join("held").exists());
+    let (ok, text) = s.lands("ben", &[]);
+    assert!(ok && text.starts_with("Another branch is landing on main"), "{text}");
+    held.wait().unwrap();
+}

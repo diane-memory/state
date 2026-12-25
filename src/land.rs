@@ -21,6 +21,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Duration;
 
 /// So much of what a failed check printed is shown.
 const SHOWN: u64 = 3_500;
@@ -30,6 +31,10 @@ const ROUNDS: usize = 1_000;
 
 /// How often the target is moved in vain while it stays where it is. (Another push may have it for a moment.)
 const IN_VAIN: u32 = 6;
+
+/// After this long whoever waits for another landing says so, and after that long it stops waiting.
+const PATIENCE: Duration = Duration::from_secs(3);
+const AT_MOST: Duration = Duration::from_secs(10 * 60);
 
 pub fn run(args: &[String]) {
     let given = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
@@ -139,7 +144,7 @@ impl Landing {
             if let Some(remote) = &self.remote {
                 self.fetch(remote)?;
             }
-            let lock = Lock::take(&self.common.join(format!("{}.lock", hash_hex(self.target.as_bytes()))))?;
+            let lock = Lock::take(&self.common.join(format!("{}.lock", hash_hex(self.target.as_bytes()))), &self.target)?;
             let tip = self.tip()?;
             self.free_to_move()?;
             let own = format!("refs/heads/{}", self.branch);
@@ -168,7 +173,7 @@ impl Landing {
                         if in_vain == IN_VAIN {
                             return Err(format!("{} does not move, although nobody else moved it: {}\nNothing was moved.", self.target, quote_to(&said, 1_000)));
                         }
-                        std::thread::sleep(std::time::Duration::from_millis(100 * u64::from(in_vain)));
+                        std::thread::sleep(Duration::from_millis(100 * u64::from(in_vain)));
                         was = tip;
                     }
                 },
@@ -422,26 +427,54 @@ impl Landing {
 struct Lock(#[allow(dead_code)] File);
 
 impl Lock {
-    fn take(at: &Path) -> Result<Lock, String> {
+    /// Waits its turn, says so when that takes a while (`PATIENCE`), and gives up when it takes `AT_MOST`: the
+    /// other may wait for a remote or for a question that nobody answers.
+    fn take(at: &Path, target: &str) -> Result<Lock, String> {
+        Lock::wait(at, PATIENCE, AT_MOST, || {
+            println!("Another branch is landing on {}. Waiting for it.", name(target, 60));
+            let _ = std::io::stdout().flush();
+        })
+    }
+
+    fn wait(at: &Path, patience: Duration, at_most: Duration, say: impl Fn()) -> Result<Lock, String> {
         let open = std::fs::OpenOptions::new().create(true).append(true).open(at);
         let f = open.map_err(|e| format!("cannot write to {}: {e}", at.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::fd::AsRawFd;
-            extern "C" {
-                fn flock(fd: i32, operation: i32) -> i32;
-            }
-            const EXCLUSIVE: i32 = 2;
-            // SAFETY: `flock` takes two numbers, and the file is open as long as `f` lives.
-            while unsafe { flock(f.as_raw_fd(), EXCLUSIVE) } != 0 {
-                let e = std::io::Error::last_os_error();
-                if e.kind() != std::io::ErrorKind::Interrupted {
-                    return Err(format!("cannot lock {}: {e}", at.display()));
-                }
-            }
+        let (done, turn) = std::sync::mpsc::channel();
+        // (the system gives turns to those who wait in it; whoever looks now and then may never get one)
+        std::thread::spawn(move || drop(done.send(locked(&f).map(|_| f))));
+        let turn = turn.recv_timeout(patience).or_else(|_| {
+            say();
+            turn.recv_timeout(at_most)
+        });
+        let shown = at.display();
+        match turn {
+            Ok(Ok(f)) => Ok(Lock(f)),
+            Ok(Err(e)) => Err(format!("cannot lock {shown}: {e}")),
+            Err(_) => Err(format!("Another landing has held the lock for {} minutes ({shown}). It may wait for a remote or a password. Nothing was moved. End that process (fuser {shown} names it), and run this again.", at_most.as_secs() / 60)),
         }
-        Ok(Lock(f))
     }
+}
+
+#[cfg(unix)]
+fn locked(f: &File) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    extern "C" {
+        fn flock(fd: i32, operation: i32) -> i32;
+    }
+    const EXCLUSIVE: i32 = 2;
+    // SAFETY: `flock` takes two numbers, and the file is open as long as `f` lives.
+    while unsafe { flock(f.as_raw_fd(), EXCLUSIVE) } != 0 {
+        let e = std::io::Error::last_os_error();
+        if e.kind() != std::io::ErrorKind::Interrupted {
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn locked(_: &File) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// What a check prints: kept in a file without a name, however long it is.
@@ -460,5 +493,23 @@ impl Output {
         let len = self.0.metadata().map(|m| m.len()).unwrap_or(0);
         let _ = self.0.seek(SeekFrom::Start(len.saturating_sub(SHOWN))).and_then(|_| self.0.read_to_end(&mut text));
         String::from_utf8_lossy(&text).trim().to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lock_that_is_not_given_back_is_not_waited_for_for_ever() {
+        let at = crate::scratch::dir("land-lock").join("main.lock");
+        let ms = Duration::from_millis;
+        let said = std::cell::Cell::new(0);
+        let wait = || Lock::wait(&at, ms(30), ms(100), || said.set(said.get() + 1));
+        let held = wait().unwrap();
+        assert!(wait().err().is_some_and(|e| e.contains("Another landing has held the lock")));
+        assert_eq!(said.get(), 1);
+        drop(held);
+        assert!(Lock::wait(&at, ms(20_000), ms(1), || panic!("it is free")).is_ok());
     }
 }
