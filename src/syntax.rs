@@ -183,8 +183,9 @@ pub fn facts(ext: &str, src: &str) -> Option<Facts> {
 
 /// Top-level definitions in `src` whose duplication in the same file is an error:
 /// `(namespace, name) -> count`, keeping distinct type (`'t'`) and value (`'v'`) namespaces in
-/// Rust and TypeScript (where `struct Foo` + `fn Foo` or `const Schema` + `type Schema` coexist),
-/// and skipping `#[cfg(...)]`-gated items, TS interfaces (which merge legally), and Go `init`.
+/// Rust and TypeScript (where `struct Foo { .. }` + `fn Foo` or `const Schema` + `type Schema` coexist;
+/// a unit or tuple struct, a class and an enum are in both), and skipping `#[cfg(...)]`-gated items,
+/// TS interfaces (which merge legally), and Go `init`.
 pub fn top_level_defs(ext: &str, src: &str) -> BTreeMap<(char, String), usize> {
     let Some((lang, code)) = reads_as(ext, src) else { return BTreeMap::new() };
     if matches!(lang, Lang::Py) {
@@ -226,6 +227,10 @@ pub fn top_level_defs(ext: &str, src: &str) -> BTreeMap<(char, String), usize> {
                 };
                 if let (Some(ns), Some(id)) = (ns, field(n, "name")) {
                     bump(ns, text(id, b));
+                    // (`struct Foo;` and `struct Foo(u8);` are values, too)
+                    if n.kind() == "struct_item" && field(n, "body").is_none_or(|x| x.kind() == "ordered_field_declaration_list") {
+                        bump('v', text(id, b));
+                    }
                 }
             }
         }
@@ -260,6 +265,9 @@ pub fn top_level_defs(ext: &str, src: &str) -> BTreeMap<(char, String), usize> {
                     "function_declaration" | "generator_function_declaration" | "class_declaration" | "enum_declaration" => {
                         if let Some(id) = field(item, "name") {
                             bump('v', text(id, b));
+                            if matches!(item.kind(), "class_declaration" | "enum_declaration") {
+                                bump('t', text(id, b));
+                            }
                         }
                     }
                     "type_alias_declaration" => {

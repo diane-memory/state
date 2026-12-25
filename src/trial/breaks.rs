@@ -1,6 +1,7 @@
 //! Branches that merge cleanly and break each other: one changes what a file offers (a function it
 //! exports, the parameters, the field of a type, a route), and another has code that was written for the
-//! old one. Git finds nothing there, as the two are in different files or on different lines.
+//! old one; or both define the same name in one file. Git finds nothing there, as the two are in different
+//! files or on different lines.
 //!
 //! Judged as the daemon judges it for live agents (`contracts.rs`, `index.rs`), but from git alone:
 //! nothing has to have watched the branches being made. By names and numbers of arguments, no type is
@@ -623,17 +624,19 @@ mod tests {
     #[test]
     fn two_branches_that_define_the_same_top_level_symbol_in_one_file_are_named() {
         let base_rs = "pub struct A {\n    pub x: u8,\n}\n\n\n\n\n\npub struct B {\n    pub y: u8,\n}\n";
-        let rs_a = format!("pub fn is_false(v: &bool) -> bool {{ !v }}\n#[cfg(unix)]\nfn plat() {{}}\npub struct Tag;\n{base_rs}");
-        let rs_b = format!("{base_rs}\nfn is_false(flag: &bool) -> bool {{ !*flag }}\n#[cfg(windows)]\nfn plat() {{}}\n#[allow(non_snake_case)]\npub fn Tag() {{}}\nmod sub {{ fn is_false() {{}} }}\n");
+        let rs_a = format!("pub fn is_false(v: &bool) -> bool {{ !v }}\n#[cfg(unix)]\nfn plat() {{}}\npub struct Tag {{ pub z: u8 }}\npub struct Unit;\n{base_rs}");
+        let rs_b = format!("{base_rs}\nfn is_false(flag: &bool) -> bool {{ !*flag }}\n#[cfg(windows)]\nfn plat() {{}}\n#[allow(non_snake_case)]\npub fn Tag() {{}}\n#[allow(non_snake_case)]\npub fn Unit() {{}}\nmod sub {{ fn is_false() {{}} }}\n");
         let base_ts = "export const BASE = 1;\n\n\n\n\n\nexport const END = 2;\n";
-        let ts_a = format!("export function helper() {{ return 1; }}\nexport interface Opts {{ a: number }}\nexport const Schema = 1;\n{base_ts}");
-        let ts_b = format!("{base_ts}\nfunction helper() {{ return 2; }}\nexport interface Opts {{ b: string }}\nexport type Schema = number;\n");
+        let ts_a = format!("export function helper() {{ return 1; }}\nexport interface Opts {{ a: number }}\nexport const Schema = 1;\nexport class Row {{ a = 1 }}\n{base_ts}");
+        let ts_b = format!("{base_ts}\nfunction helper() {{ return 2; }}\nexport interface Opts {{ b: string }}\nexport type Schema = number;\nexport type Row = number;\n");
         let dir = repo("dupes", &[("src/lib.rs", base_rs), ("src/util.ts", base_ts)], &[
             ("a", &[("src/lib.rs", &rs_a), ("src/util.ts", &ts_a)]),
             ("b", &[("src/lib.rs", &rs_b), ("src/util.ts", &ts_b)]),
         ]);
         let got = found(&dir);
-        assert_eq!(got.len(), 2, "expected exactly 2 duplicate-def breaks (1 Rust, 1 TS), got: {got:?}");
+        assert_eq!(got.len(), 4, "expected exactly 4 duplicate-def breaks (2 Rust, 2 TS), got: {got:?}");
+        // (a unit struct is a value as well, and a class a type)
+        assert!(got.iter().any(|l| l.contains("defines `Unit` twice")) && got.iter().any(|l| l.contains("defines `Row` twice")), "{got:?}");
         assert!(got.iter().any(|l| l.contains("src/lib.rs") && l.contains("defines `is_false` twice after merge") && l.starts_with('+')), "{got:?}");
         assert!(got.iter().any(|l| l.contains("src/util.ts") && l.contains("defines `helper` twice after merge") && l.starts_with('+')), "{got:?}");
         assert!(!got.iter().any(|l| l.contains("plat") || l.contains("Tag") || l.contains("Opts") || l.contains("Schema")), "false positive in {got:?}");
@@ -642,6 +645,6 @@ mod tests {
         let dir2 = repo("dupes-base", &[("src/lib.rs", base_rs)], &[("waiting", &[("src/lib.rs", &rs_b)])]);
         commit(&dir2, &[("src/lib.rs", &rs_a)]);
         let got2 = found(&dir2);
-        assert_eq!(got2, ["+waiting src/lib.rs < main: defines `is_false` twice after merge"]);
+        assert_eq!(got2, ["+waiting src/lib.rs < main: defines `Unit` twice after merge", "+waiting src/lib.rs < main: defines `is_false` twice after merge"]);
     }
 }
