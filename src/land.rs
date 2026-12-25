@@ -123,7 +123,7 @@ impl Landing {
         let mut merged = String::new();
         for _ in 0..ROUNDS {
             if let Some(remote) = &self.remote {
-                self.change(&self.root, &["fetch", "-q", remote, &self.target]).map_err(|e| format!("git fetch {remote} {}: {e}", self.target))?;
+                self.fetch(remote)?;
             }
             let lock = Lock::take(&self.common.join(format!("{}.lock", hash_hex(self.target.as_bytes()))))?;
             let tip = self.tip()?;
@@ -153,6 +153,10 @@ impl Landing {
             }
         }
         Err(format!("Others landed on {} each time in between. Nothing was moved: try again.", self.target))
+    }
+
+    fn fetch(&self, remote: &str) -> Result<(), String> {
+        self.change(&self.root, &["fetch", "-q", remote, &self.target]).map_err(|e| format!("git fetch {remote} {}: {e}", self.target))
     }
 
     fn nothing_open(&self) -> Result<(), String> {
@@ -312,10 +316,20 @@ impl Landing {
         if let Some(remote) = &self.remote {
             if let Err(said) = self.change(&self.root, &["push", "-q", remote, &format!("{head}:{local}")]) {
                 let moved = said.contains("[rejected]") || said.contains("fetch first") || said.contains("cannot lock ref");
-                return if moved { Ok(false) } else { Err(format!("git push {remote} {target}: {}\nNothing was moved.", quote_to(&said, 1_000))) };
+                if moved {
+                    return Ok(false);
+                }
+                // (it may have gone through at one of several addresses, or broken off after it was done)
+                let there = self.fetch(remote).ok().and_then(|_| self.sha(&format!("refs/remotes/{remote}/{target}"))).is_some_and(|there| self.contains(&there, head));
+                let state = if there { format!("But {remote} has your work on {target} now. {target} here was not moved.") } else { "Nothing was moved.".into() };
+                return Err(format!("git push {remote} {target}: {}\n{state}", quote_to(&said, 1_000)));
             }
         }
         let had = self.sha(&local);
+        // (a commit that somebody made on it here during the push: git knows of no lock)
+        if let (Some(remote), Some(had)) = (&self.remote, had.as_ref().filter(|had| !self.contains(head, had))) {
+            return Err(format!("{remote} has your work on {target} now, but {target} here has a commit that came meanwhile ({}). It was left as it is: bring the two together (git pull).", short_sha(had)));
+        }
         let done = match (self.folder(), &had) {
             // (git moves the branch and the files in one go, and stops at a file somebody has just changed)
             (Some(folder), _) => self.change(&folder, &["merge", "-q", "--ff-only", head]),

@@ -296,3 +296,30 @@ fn a_merge_that_is_not_there_moves_nothing() {
     assert!(!ok && text.contains("is not in your branch, although git merged it. Nothing was moved."), "{text}");
     s.sh("repo", "git merge-base --is-ancestor ana main");
 }
+
+/// A push takes its time, and `git commit` knows of no lock.
+#[test]
+fn a_commit_made_on_main_here_during_the_push_is_not_lost() {
+    let s = Shop::new("push-meanwhile", &[]);
+    s.sh("repo", "git clone -q --bare . ../origin.git && git clone -q ../origin.git ../ana");
+    s.sh("ana", "git checkout -q -b ana");
+    s.commit("ana", "a.py", "def a():\n    return 1\n");
+    s.hook("ana/.git/hooks/pre-push", "git update-ref refs/heads/main $(git commit-tree -p main -m mine main^{tree})");
+    let (ok, text) = s.lands("ana", &["--push"]);
+    assert!(!ok && text.starts_with("origin has your work on main now, but main here"), "{text}");
+    assert_eq!(s.sh("ana", "git log -1 --format=%s main"), "mine");
+    s.sh("origin.git", "git cat-file -e main:a.py");
+}
+
+/// A push to two addresses goes through at one and fails at the other.
+#[test]
+fn a_push_that_went_through_by_half_is_not_called_nothing() {
+    let s = Shop::new("push-half", &[]);
+    s.sh("repo", "git clone -q --bare . ../origin.git && git clone -q --bare . ../second.git && git clone -q ../origin.git ../ana");
+    s.hook("second.git/hooks/pre-receive", "echo no; exit 1");
+    s.sh("ana", "git remote set-url --add --push origin ../origin.git && git remote set-url --add --push origin ../second.git && git checkout -q -b ana");
+    s.commit("ana", "a.py", "def a():\n    return 1\n");
+    let (ok, text) = s.lands("ana", &["--push"]);
+    assert!(!ok && !text.contains("Nothing was moved") && text.contains("But origin has your work on main now"), "{text}");
+    s.sh("origin.git", "git cat-file -e main:a.py");
+}
