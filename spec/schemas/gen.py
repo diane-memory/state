@@ -220,8 +220,8 @@ METHODS = {
     "task.ready": m(None, {"landed": B, "resources": LIST, "seen": LIST},
                     obj({"claimable": B, "others_work": B, "news": B}, {"any_news": B, "landed": LIST, "seen": LIST, "alone": B}), caller=True),
     # decisions
-    "decision.record": m({"title": S}, {"rationale": S, "topic": S, "choice": S, "scope": LIST, "evidence": LIST, "supersedes": S},
-                         {"anyOf": [obj({"id": opt(S), "conflicts": arr()}), obj({"id": S, "duplicate": {"const": True}}, {"superseded": S})]}, caller=True),
+    "decision.record": m({"title": S}, {"rationale": S, "topic": S, "choice": S, "scope": LIST, "evidence": LIST, "supersedes": S, "separate": B},
+                         {"anyOf": [obj({"id": opt(S), "conflicts": arr()}), obj({"id": opt(S), "duplicate": {"const": True}}, {"superseded": S, "said": S, "first": obj({"title": S, "choice": opt(S), "by": S})})]}, caller=True),
     "decision.status": m({"id": S, "status": {"enum": ["active", "superseded", "revoked", "rejected"]}}, {"by": S}, OKR, caller=True),
     "decision.list": m(None, {"all": B}, arr(ref("Decision"))),
     # memory

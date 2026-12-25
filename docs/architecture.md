@@ -62,6 +62,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | `scan.rs`, `watch.rs`, `credit.rs` | one look at a worktree (branch, commits, dirty files, files that changed); when to look; whose a change or a commit found that way is |
 | `premerge.rs`, `trial.rs` | would the work in each worktree still merge into its base: in the background, and `state check` |
 | `knowledge.rs` | recording, finding and announcing decisions and notes; what each session was already shown |
+| `agree.rs` | whether one statement says no more than another in other words: by its names, taken or refused, and the other words of each clause |
 | `memory.rs` | notes in the style of the Diane core: dedup, BM25, priorities (importance, confirmations, freshness, status) |
 | `hooks.rs` | what happens at each step of a session: start, prompt, before a tool call (locks and pauses are enforced here, for the edit tools and for the files a shell command visibly writes), after it, end |
 | `sessions.rs` | which agent a session or a subagent is, and that it is alive: its steps keep its locks and its task |
@@ -130,8 +131,9 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | agent started working on a file whose dependency **already** changed in another worktree | the same notification and conflict: event order does not matter |
 | agent fixed the dependent file after the notification was delivered | the `dependency` conflict closes automatically |
 | note stored | an `[fyi]` to the agents that work on what it is anchored to; one anchored to nothing is named, with the others, in the answer to a team-mate's next `state_*` call |
-| decision with the same `topic` but a different `choice`, in one project or about one thing | `contradiction` conflict; each author is told both ids and how to close the one that loses |
+| decision with the same `topic` but a different `choice`, in one project or about one thing; not when the choices go together in other words (`agree.rs`) | `contradiction` conflict; each author is told both ids and how to close the one that loses |
 | decision `supersedes` / withdrawn | the old one → superseded, its author and those who heard of it are told, a `contradiction` it was part of closes; notes `derived_from` it → `invalid`. A human's decision is changed by the human only |
+| decision that says no more than an active one, in other words | it is not recorded: the first is confirmed by who said it, and nobody is told. Of what the human said and State told to everybody concerned, nothing is recorded at all |
 | decision without a scope | told to the agents in its author's repository (outside one: in the same folder); a human's, to everyone |
 | task completed / cancelled | dependents are unblocked: whom each is meant for, or who made it, is told, and whoever finished the task reads it in the answer / `broken_dependency` conflict |
 | agent ended or quiet past the lease | its claimed tasks go back to the backlog; one it marked blocked stays marked, held by nobody |

@@ -32,6 +32,7 @@ macro_rules! println {
 
 mod access;
 mod accounts;
+mod agree;
 mod address;
 mod analyze;
 mod api;
@@ -184,6 +185,8 @@ mod builton_test;
 mod broken_test;
 #[cfg(test)]
 mod known_test;
+#[cfg(test)]
+mod agree_test;
 #[cfg(test)]
 mod own_list_test;
 #[cfg(test)]

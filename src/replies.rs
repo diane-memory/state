@@ -156,6 +156,13 @@ fn answer(tool: &str, args: &Value, v: &Value) -> Result<String, String> {
         "state_task" => return task(args, v),
         "state_decide" => {
             let id = str(v, "id");
+            if v["said"] == "human" {
+                return Ok("Nothing recorded: this is what your human said, and State told it to everybody it concerns. If you decide more than that, record it again with separate=true.".into());
+            }
+            if let (Some(_), "") = (v["first"].as_object(), str(v, "superseded")) {
+                let choice = given(str(&v["first"], "choice"), |c| format!(" ({})", quote(c)));
+                return Ok(format!("Already decided, as {id} by {}: {}{choice}. Yours counts as a confirmation of it and is not recorded beside it. If yours decides more, record it again with separate=true.", str(&v["first"], "by"), quote(str(&v["first"], "title"))));
+            }
             if v["duplicate"] == true {
                 return Ok(match str(v, "superseded") {
                     "" => format!("Already decided: this is {id}."),

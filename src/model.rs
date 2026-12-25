@@ -574,6 +574,18 @@ pub struct Decision {
     pub history: Vec<String>,
 }
 
+impl Decision {
+    pub fn statement(&self) -> crate::agree::Statement<'_> {
+        crate::agree::Statement { title: &self.title, choice: self.choice.as_deref().unwrap_or(""), why: &self.rationale, scope: &self.scope }
+    }
+
+    /// The agents that said the same after it was made: a status of `active`, by one that may not
+    /// change it. (Its history has a line for each: when, the status, by whom.)
+    pub fn confirmed_by(&self) -> impl Iterator<Item = &str> {
+        self.history.iter().filter_map(|h| h.split_once(" active by ")).map(|(_, by)| by).filter(|by| !crate::reactor::is_operator(by))
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Anchor {
     pub resource: String,

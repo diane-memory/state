@@ -113,6 +113,7 @@ Record a decision and why, so every agent and later session follows it. With top
 | `evidence` | string[] |  | commits, links, ids |
 | `rationale` | string | yes | why |
 | `scope` | string[] |  | files or ids it governs; empty: everyone here is told |
+| `separate` | boolean |  | record it beside one that says nearly the same |
 | `supersedes` | string |  | id of the decision that no longer holds |
 | `title` | string | yes | the decision |
 | `topic` | string |  | short key, e.g. auth.session |

@@ -51,6 +51,7 @@ pub fn describe(s: &State, ev: &Event) -> String {
             None => format!("{} updated task {}", who(by), task(id)),
         },
         Body::DecisionRecorded { decision } => format!("{} decided: {}", who(&decision.by), quote(&decision.title)),
+        Body::DecisionStatus { id, status, by: Some(by) } if status == "active" && !is_operator(by) => format!("{} confirmed the decision {}", who(by), quote(s.decisions.get(id).map(|d| d.title.as_str()).unwrap_or(id))),
         Body::DecisionStatus { id, status, by } => format!("Decision {} was {status}{}", quote(s.decisions.get(id).map(|d| d.title.as_str()).unwrap_or(id)), by.as_ref().map(|b| format!(" by {}", who(b))).unwrap_or_default()),
         Body::MemoryStored { memory } => format!("{} noted: {}", memory.provenance.first().map(|a| who(a)).unwrap_or_default(), quote(&memory.title)),
         Body::MemoryConfirmed { id, agent, .. } => format!("{} confirmed the note {}", who(agent), note(id)),

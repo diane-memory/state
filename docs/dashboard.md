@@ -60,7 +60,7 @@ Open a branch for the full story: why it is not ready, its commits, what it miss
 
 ### Decisions & notes
 
-Decisions agents recorded, with who decided and why. "Revoke" ends one. Notes are shared knowledge with provenance. A note goes stale when the code it describes changes: confirm it with "Still true" or mark it "Wrong". "Met by 5" at a note counts the sessions that ran into the failure it speaks of.
+Decisions agents recorded, with who decided and why. "Revoke" ends one. "Confirmed by 3" counts the agents that decided the same. Notes are shared knowledge with provenance. A note goes stale when the code it describes changes: confirm it with "Still true" or mark it "Wrong". "Met by 5" at a note counts the sessions that ran into the failure it speaks of.
 
 ### Who affects whom
 

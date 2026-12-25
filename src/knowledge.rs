@@ -57,22 +57,48 @@ pub fn decide(engine: &Arc<Engine>, p: &Value) -> R {
             && (is_operator(&d.by) || !is_operator(&agent))
             && (!scope.is_empty() || colleagues(s, &d.by, &agent))
     };
+    // or the same in other words (one that names no files has no other scope, as above)
+    let separate = p["separate"] == true;
+    let no_more = |s: &State, o: &Decision| {
+        !separate && crate::agree::one_topic(o.topic.as_deref().unwrap_or(""), topic.as_deref().unwrap_or("")) && crate::agree::says_no_more(&o.statement(), &d.statement()) && (o.scope.is_empty() || scope.iter().all(|r| o.scope.contains(r)))
+            && (is_operator(&o.by) || !is_operator(&agent)) && colleagues(s, &o.by, &agent)
+    };
+    // what the human said is no agent's decision: those whom it concerns had it from State
+    if old.is_none() && !separate && !is_operator(&agent) {
+        let idx = engine.index.read().unwrap();
+        if engine.read(|s| crate::reactor::all_heard_it(s, &idx, &d)) {
+            return Ok(json!({"id": null, "duplicate": true, "said": "human"}));
+        }
+    }
     let mut standing = None;
+    let mut first = None;
     // looked up and recorded in one step: several agents may say it at the same moment
     let events = engine.commit_if(&agent, |s| {
-        standing = s.decisions.values().find(|d| d.status == "active" && old.as_ref().is_none_or(|o| o.id != d.id) && says(s, d)).map(|d| d.id.clone());
+        let others = || s.decisions.values().filter(|d| d.status == "active" && old.as_ref().is_none_or(|o| o.id != d.id));
+        let exact = others().find(|d| says(s, d));
+        let found = exact.or_else(|| others().find(|o| no_more(s, o)));
+        standing = found.map(|d| d.id.clone());
+        first = found.filter(|_| exact.is_none()).map(|o| json!({"title": o.title, "choice": o.choice, "by": if is_operator(&o.by) { "your human".into() } else { s.agent_label(&o.by) }}));
+        // whoever else says it confirms it, once
+        let confirms = found.filter(|o| !is_operator(&agent) && !s.same_family(&o.by, &agent) && !o.confirmed_by().any(|a| a == agent));
+        let mut out: Vec<Body> = confirms.map(|o| Body::DecisionStatus { id: o.id.clone(), status: "active".into(), by: Some(agent.clone()) }).into_iter().collect();
         match (&standing, &old) {
-            (None, _) => vec![Body::DecisionRecorded { decision: d }],
+            (None, _) => out.push(Body::DecisionRecorded { decision: d.clone() }),
             // the winner of a disagreement, recorded before: it stands, and the other one goes
-            (Some(id), Some(o)) if o.status == "active" => vec![Body::DecisionStatus { id: o.id.clone(), status: "superseded".into(), by: Some(id.clone()) }],
-            _ => vec![],
+            (Some(id), Some(o)) if o.status == "active" => out.push(Body::DecisionStatus { id: o.id.clone(), status: "superseded".into(), by: Some(id.clone()) }),
+            _ => {}
         }
+        out
     })?;
     if let Some(id) = standing {
-        return Ok(match old {
-            Some(o) => json!({"id": id, "duplicate": true, "superseded": o.id}),
-            None => json!({"id": id, "duplicate": true}),
-        });
+        let mut v = json!({"id": id, "duplicate": true});
+        if let Some(o) = old {
+            v["superseded"] = json!(o.id);
+        }
+        if let Some(first) = first {
+            v["first"] = first;
+        }
+        return Ok(v);
     }
     let (mut id, mut conflicts) = (None, Vec::new());
     for e in events {

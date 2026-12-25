@@ -1052,6 +1052,9 @@ function branchPage() {
   <h2>${esc(b.base)} recently</h2>${commits(b.base_recent) || `<div class="empty">—</div>`}`;
 }
 
+// a decision's history has "<time> active by <agent>" for each agent that said the same
+const confirms = d => (d.history || []).filter(h => /^\d+ active by (?!human|supervisor)/.test(h)).length;
+
 function knowledge() {
   const ds = S.decisions.filter(decInProj), ms = S.memories.filter(memInProj);
   return `
@@ -1059,7 +1062,7 @@ function knowledge() {
   <div class="sub">What the agents decided and learned, and who said it. A note about code is flagged when that code's public API changes, and dropped when the decision it rests on is replaced.</div>
   <h2>Decisions <span class="n">${ds.filter(d => d.status === "active").length} in force</span></h2>
   ${ds.length ? ds.map(d => `<div class="row">
-      <div class="main"><span class="title">${esc(d.title)}</span> <span class="tags">${d.status !== "active" ? st(d.status) : ""}${d.topic ? tag(d.topic, "purple") : ""}</span>
+      <div class="main"><span class="title">${esc(d.title)}</span> <span class="tags">${d.status !== "active" ? st(d.status) : ""}${d.topic ? tag(d.topic, "purple") : ""}${confirms(d) ? tag("confirmed by " + (confirms(d) + 1), "green") : ""}</span>
         ${d.choice ? `<div class="choice">${esc(d.choice)}</div>` : ""}
         ${d.rationale ? `<div class="muted ${clc("r:" + d.id)}" data-cl="r:${esc(d.id)}">${esc(d.rationale)}</div>` : ""}
         <div class="meta"><span><b>By</b> ${agentLink(d.by)}</span>${d.scope.length ? `<span><b>Applies to</b> ${d.scope.map(fileLink).join(", ")}</span>` : ""}${d.supersedes ? `<span><b>Replaces</b> ${esc((S.decisions.find(x => x.id === d.supersedes) || {}).title || d.supersedes)}</span>` : ""}</div>
