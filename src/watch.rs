@@ -350,11 +350,12 @@ impl Scanner {
         }
         let gone: Vec<Worktree> = gone(&e, &listed, &repos, now_ms()).into_iter().filter(|w| !self.dropped.contains(&w.path)).collect();
         for some in gone.chunks(50) {
-            if e.commit("git", None, some.iter().map(|w| Body::WorktreeState { wt: Worktree { runs: vec![], ..w.clone() } }).collect()).is_ok() {
+            if e.commit("git", None, some.iter().map(|w| Body::WorktreeState { wt: Worktree { runs: vec![], fails: vec![], ..w.clone() } }).collect()).is_ok() {
                 for w in some {
                     // (a subagent's worktree goes when its work is merged)
-                    if let Some((_, k)) = self.known.iter_mut().filter(|(_, k)| !w.runs.is_empty() && k.scan.info.repo == w.repo).min_by(|a, b| a.0.cmp(b.0)) {
+                    if let Some((_, k)) = self.known.iter_mut().filter(|(_, k)| !(w.runs.is_empty() && w.fails.is_empty()) && k.scan.info.repo == w.repo).min_by(|a, b| a.0.cmp(b.0)) {
                         crate::broken::inherit(&mut k.scan.runs, w.runs.clone());
+                        crate::known::inherit(&mut k.scan.fails, w.fails.clone());
                         k.next = None;
                     }
                     e.forget_worktree(&w.path);

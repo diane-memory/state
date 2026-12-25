@@ -249,6 +249,8 @@ pub fn snapshot(engine: &Engine) -> Value {
             "decisions": s.decisions.values().rev().collect::<Vec<_>>(),
             "memories": memories.into_iter().take(200).collect::<Vec<_>>(),
             "memories_archived": archived,
+            // note -> how many sessions met the failure it speaks of
+            "met": crate::known::met_by_note(s),
             "worktrees": s.worktrees.values().collect::<Vec<_>>(),
             "commits": s.commits.iter().take(60).collect::<Vec<_>>(),
             "conflicts": conflicts.into_iter().take(100).collect::<Vec<_>>(),

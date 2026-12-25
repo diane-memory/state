@@ -599,6 +599,27 @@ fn planned(s: &State, idx: &Index, now: Ms, agent: &str, text: &str, resources: 
     }
 }
 
+/// The agents that State told a word of the human which says all that this decision says.
+fn heard_from_the_human<'a>(s: &'a State, now: Ms, d: &Decision) -> BTreeSet<&'a String> {
+    // (many were told the same: each text is read once)
+    let mut says: BTreeMap<&str, bool> = BTreeMap::new();
+    let words = s.notifications.values().filter(|n| n.from.as_deref() == Some("human") && n.created > now - crate::housekeeping::DAY);
+    words.filter(|n| {
+        // (State's own words around it are none of the human's: `Your human writes: "…"`, and what
+        // follows the quotation is about the one it is told to)
+        let word = n.text.rfind('"').map_or(n.text.as_str(), |end| &n.text[..end]);
+        let word = word.split_once(" writes: \"").map_or(word, |x| x.1);
+        *says.entry(word).or_insert_with(|| crate::agree::says_no_more(&crate::agree::Statement { title: word, choice: "", why: "", scope: &[] }, &d.statement()))
+    }).map(|n| &n.agent).collect()
+}
+
+/// Whether State told everybody whom this decision would concern the same as a word of the human.
+pub(crate) fn all_heard_it(s: &State, idx: &Index, d: &Decision) -> bool {
+    let now = now_ms();
+    let heard = heard_from_the_human(s, now, d);
+    !heard.is_empty() && audience(s, idx, d, now).iter().all(|a| s.same_family(a, &d.by) || heard.contains(a))
+}
+
 /// A decision was made: whoever chose otherwise on the topic hears that the two disagree, and the
 /// agents it concerns hear of it.
 fn decided(s: &State, idx: &Index, now: Ms, d: &Decision, out: &mut Vec<Body>) {
@@ -618,7 +639,7 @@ fn decided(s: &State, idx: &Index, now: Ms, d: &Decision, out: &mut Vec<Body>) {
                 continue;
             }
             let (Some(theirs), Some(choice)) = (&o.choice, &d.choice) else { continue };
-            if crate::memory::same(theirs, choice) {
+            if crate::memory::same(theirs, choice) || crate::agree::go_together(&o.statement(), &d.statement()) {
                 continue;
             }
             let key = format!("contra:{}:{}", o.id, d.id);
@@ -632,6 +653,9 @@ fn decided(s: &State, idx: &Index, now: Ms, d: &Decision, out: &mut Vec<Body>) {
             }
         }
     }
+    // (nor is what the human told them)
+    let heard = if is_operator(&d.by) { BTreeSet::new() } else { heard_from_the_human(s, now, d) };
+    told.extend(heard);
     // a human's decision changes work already under way: it goes out on the next step;
     // an agent's waits for the others' next digest
     let sev = if is_operator(&d.by) { "high" } else { "info" };

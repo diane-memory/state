@@ -32,6 +32,7 @@ macro_rules! println {
 
 mod access;
 mod accounts;
+mod agree;
 mod address;
 mod analyze;
 mod api;
@@ -66,6 +67,7 @@ mod dialects;
 mod digest;
 mod edge;
 mod engine;
+mod failed;
 mod errors;
 mod fallback;
 mod families;
@@ -91,6 +93,7 @@ mod index;
 mod intake;
 mod keepjson;
 mod knowledge;
+mod known;
 mod land;
 mod landed;
 #[cfg(test)]
@@ -99,6 +102,7 @@ mod mcp;
 mod memory;
 mod model;
 mod observe;
+mod noted;
 mod overlap;
 mod params;
 mod persist;
@@ -182,6 +186,12 @@ mod in_time_test;
 mod builton_test;
 #[cfg(test)]
 mod broken_test;
+#[cfg(test)]
+mod known_test;
+#[cfg(test)]
+mod agree_test;
+#[cfg(test)]
+mod own_list_test;
 #[cfg(test)]
 mod replay_test;
 #[cfg(test)]

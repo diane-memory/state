@@ -218,8 +218,10 @@ task.
 Params: `status` (filter). Result: array of Task, each with `holder` (label or null).
 
 ### `task.text` — caller
-Result `{text}`: the task list as short lines for an agent (informative). Asked again when nothing
-changed, State says so in one line, with what can be claimed.
+Params: `id`. Result `{text}`: the task list as short lines for an agent (informative). Asked again when nothing
+changed, State says so in one line, with what can be claimed. With an `id` that the server does not know, in a
+repository of which it holds no task, `{text, none: true}`: the task is of another list, the project's own.
+An MCP server SHOULD answer `state_task` with that text then, and not with an error.
 
 ### `task.ready` — caller
 Params: `landed` (bool), `resources` (list), `seen` (list of strings).
@@ -250,15 +252,17 @@ A server that does not know `landed` answers without these fields.
 | `scope` | list of resources | |
 | `evidence` | list of strings | |
 | `supersedes` | decision id | The new decision takes its topic when it gives none |
+| `separate` | bool | Record it beside one that says nearly the same (M-DEC-6, M-DEC-7) |
 
 Result `{id, conflicts: [string]}`, or `{id, duplicate: true}` when an active decision already says
-this (M-DEC-1). Appends `decision_recorded`; the reactor marks a superseded decision `superseded`
+this (M-DEC-1, M-DEC-6); `{id: null, duplicate: true, said: "human"}` when the human did (M-DEC-7). Appends `decision_recorded`; the reactor marks a superseded decision `superseded`
 and opens a `contradiction` conflict for an active decision with the same topic and another choice
 that concerns the same agents (M-DEC-4). It closes that conflict when either decision stops being
 active. Errors: `title` missing;
 `supersedes` unknown, or an operator's decision (M-DEC-3).
 - **[M-DEC-1]** The id is `d<base36 seq>`; recording the same title again answers the first id
-  with `duplicate: true` and appends nothing. A `topic`, `choice` or `scope` that the first one
+  with `duplicate: true` and appends nothing but, once for another agent, its confirmation: a `decision_status` of
+  `active` by that agent. But for M-DEC-6, a `topic`, `choice` or `scope` that the first one
   does not have, or a title that differs in a word, a number or a letter, makes it another
   decision. With `supersedes` naming another active decision, the first one stands and that other
   becomes `superseded`: `{id, duplicate: true, superseded: <its id>}`, and `decision_status` is
@@ -268,7 +272,16 @@ active. Errors: `title` missing;
   `supersedes` naming it, from anyone else, is refused and appends nothing.
 - **[M-DEC-4]** Two decisions are duplicates or contradict each other only if they concern the same
   agents: their authors work in one repository or, outside any, in one folder or a folder inside
-  it; or an operator made one of them; or their scopes share a resource.
+  it; or an operator made one of them; or their scopes share a resource. Choices that go together
+  do not contradict each other: each takes the names that the other one takes, for the same, and has no number,
+  word or condition that the other decision has not.
+- **[M-DEC-6]** A server MAY take a decision for an active one in other words, when each of its clauses is one of
+  the other's: the same names taken or refused, with the same other words, no condition more and none less; and when their topics are not about different things (State: all words of one are in the other). It MUST then
+  answer with the first one, as `{id, duplicate: true, first: {title, choice, by}}`, and MUST record the new one when
+  called with `separate`.
+- **[M-DEC-7]** A server MAY record nothing when an agent's decision says no more (as in M-DEC-6) than a word of the
+  human that the server told everybody whom the decision would concern; it MUST say so, and MUST record it when called with
+  `separate`. Of those a recorded decision concerns, whoever had the same from the human SHOULD NOT be told of it.
 
 - **[M-DEC-5]** Whom a decision concerned and the one that replaces it does not (its `scope` is
   narrower) MUST be told that it was replaced, unless the news of it had not reached them yet.
@@ -296,14 +309,19 @@ their ids as strings.
 | `anchors` | list of resources | Anchored to their current contract |
 | `derived_from` | list | |
 | `importance` | 0–5 | Default 3 |
+| `separate` | bool | Keep it beside a note that says nearly the same (M-MEM-7) |
 
 Result `{id, merged: false}`, or `{id, merged: true}` when a live note already says this (it is
 confirmed instead). Appends `memory_stored` or `memory_confirmed`.
 - **[M-MEM-1]** A new note's id is `m<base36 seq>`; remembering the same title and body again
   answers the same id with `merged: true`.
-- **[M-MEM-4]** Notes whose words differ, or stand in another order, are different notes: a server
+- **[M-MEM-4]** Notes whose words differ, or stand in another order, are different notes, but for M-MEM-7: a server
   MUST NOT merge two notes that differ in a number, a single letter, a sign, an operator (`!=` and
   `=`, `*` and `/`) or a negation. (It MAY overlook case, punctuation and articles.)
+- **[M-MEM-7]** A server MAY take a note for one that is there, in other words, when the titles of both name the same
+  test and say that it fails, under the same condition, and the new one names no file, identifier, number, kind of
+  error, cause or cure that the first does not. It MUST then answer with the first one's text, as
+  `{id, merged: true, first: {title, body, by}}`, and MUST keep the new one as a note of its own when called with `separate`.
 
 ### `memory.recall`
 Params: `query`, `limit` (default 8; at most 5 decisions), `all` (include notes and decisions no

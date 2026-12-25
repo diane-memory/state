@@ -6,6 +6,7 @@ use crate::git::GitInfo;
 use crate::hooks::text;
 use crate::model::*;
 use crate::reactor::clip;
+use crate::shell::runs_code;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -124,6 +125,74 @@ fn without_the_forbidden(text: &str) -> String {
     out
 }
 
+/// The text without the commands in it: a file that a command only names (`pytest tests --ignore=tests/a.py`)
+/// is no plan for that file. What a command writes stays (`tools/gen.py > docs/api.md`).
+fn without_commands(text: &str) -> String {
+    let text = text.replace("\\\n", " ");
+    let (mut out, mut rest) = (String::with_capacity(text.len()), &text[..]);
+    // between backticks stands code: a word, or a block of lines
+    while let Some(at) = rest.find('`') {
+        let ticks = &rest[at..at + rest[at..].bytes().take_while(|b| *b == b'`').count()];
+        let code = &rest[at + ticks.len()..];
+        let Some(end) = code.find(ticks) else { break };
+        prose(&rest[..at], &mut out);
+        out.push_str(ticks);
+        for line in code[..end].split_inclusive('\n') {
+            if is_command(line) { keep_written(line, &mut out) } else { out.push_str(line) }
+        }
+        out.push_str(ticks);
+        rest = &code[end + ticks.len()..];
+    }
+    prose(rest, &mut out);
+    out
+}
+
+/// Whether what stands between backticks is a command: a program with its arguments.
+fn is_command(code: &str) -> bool {
+    const TOOLS: &[&str] = &["git", "cat", "grep", "rg", "sed", "awk", "ls", "head", "tail", "find", "diff", "wc", "cp", "mv", "rm", "touch", "bash", "sh", "zsh", "docker", "curl", "cmake", "ninja", "java", "ruby", "php", "perl", "eslint", "prettier", "biome", "black", "flake8", "pylint", "pyright", "clang", "gcc"];
+    let line = code.trim().trim_start_matches("$ ");
+    let words: Vec<String> = line.split_whitespace().map(str::to_string).collect();
+    let program = crate::shell::run(&words).first().map(|w| crate::shell::base(w)).unwrap_or("");
+    let script = words.first().is_some_and(|w| w.starts_with("./") || w.ends_with(".sh"));
+    words.len() > 1 && (runs_code(&words).is_some() || TOOLS.contains(&program) || script || words[1..].iter().any(|w| w.len() > 1 && w.starts_with('-') && !w.starts_with("->")))
+}
+
+fn keep_written(command: &str, out: &mut String) {
+    for path in crate::shell::writes(command) {
+        out.push_str(&path);
+        out.push(' ');
+    }
+    out.push('\n');
+}
+
+/// The same for text without backticks. Its words may be English ("make src/a.ts faster"), so a command is
+/// what follows the name of a program that is no word, where one can begin: "run pytest tests/a.py".
+fn prose(text: &str, out: &mut String) {
+    const PROGRAMS: &[&str] = &["pytest", "npm", "npx", "pnpm", "yarn", "cargo", "python", "python3", "tsc", "jest", "vitest", "eslint", "git", "bash", "dotnet", "mypy", "ruff"];
+    const BEFORE: &[&str] = &["", "$", ">", "-", "*", "run", "runs", "running", "with", "using", "via", "by", "execute", "&&"];
+    for line in text.split_inclusive('\n') {
+        let (mut before, mut command) = (String::new(), None::<String>);
+        for piece in line.split_inclusive(char::is_whitespace) {
+            let word = piece.trim_end();
+            // (`--ignore=tests/a.py`)
+            let option = word.starts_with('-') && word.contains(['.', '/']);
+            if command.is_none() && PROGRAMS.contains(&word) && (BEFORE.contains(&before.as_str()) || before.ends_with(':')) {
+                command = Some(String::new());
+            }
+            match &mut command {
+                Some(c) => c.push_str(piece),
+                None if option => out.push(' '),
+                None => out.push_str(piece),
+            }
+            if word.ends_with(['.', ',', ';']) {
+                command.take().into_iter().for_each(|c| keep_written(&c, out));
+            }
+            before = word.to_lowercase();
+        }
+        command.into_iter().for_each(|c| keep_written(&c, out));
+    }
+}
+
 /// Where a path in a prompt leads.
 enum Place {
     /// to a file of the project, by its path there
@@ -167,9 +236,10 @@ fn leads_to(engine: &Engine, info: &GitInfo, cwd: &str, tok: &str) -> Option<Pla
 
 /// The files of the project, and the API paths, that a prompt names and does not say to leave alone:
 /// taken for what the agent will change. That it says "read" before one tells nothing ("read a.ts and
-/// fix it"); a file outside the project is none of the project's work.
+/// fix it"); a file outside the project is none of the project's work, and one in a command is there to
+/// be run or left out.
 pub fn mentioned_resources(engine: &Engine, info: &GitInfo, cwd: &str, text: &str) -> Vec<String> {
-    let text = &without_the_forbidden(text);
+    let text = &without_the_forbidden(&without_commands(text));
     let mut out = Vec::new();
     // the text without the files that are found by a longer path, and whether to look there for bare names
     let (mut rest, mut bare) = (String::new(), true);
@@ -334,6 +404,37 @@ mod tests {
         std::fs::write(std::path::Path::new(&f.a).join("../auth.ts"), "").unwrap();
         assert_eq!(planned_in(&f, &format!("{}/server/db", f.a), "fix `@../auth.ts`"), ["server/auth.ts"]);
         assert_eq!(planned(&f, "look into {top}/shop/.git/config and {top}/a/.git"), Vec::<String>::new());
+    }
+
+    /// The check a prompt gives names files that nobody is going to change.
+    #[test]
+    fn a_file_that_only_a_command_names_is_not_planned() {
+        let f = crate::e2e_test::fixture("goal-command");
+        for said in [
+            "The check: `python -m pytest -q server --ignore=server/auth.ts --deselect server/auth.ts::T::test_y` (what is left out needs packages that are not installed).",
+            "Check with `npx vitest run server/auth.ts`.",
+            "```sh\nnpm test -- server/auth.ts \\\n  web/src/main.tsx\n```",
+            "When done, run pytest server/auth.ts --cov=web/src/main.tsx",
+            "$ npx tsc -p web server/auth.ts",
+            "Look at `git log -p server/auth.ts` first",
+            "It is run with `./tools/check.sh server/auth.ts`",
+            "leave out --ignore=server/auth.ts",
+        ] {
+            assert_eq!(planned(&f, said), Vec::<String>::new(), "{said}");
+        }
+        for said in [
+            "Fix `server/auth.ts`, then run `npx vitest run web/src/main.tsx`",
+            "Run pytest web/src/main.tsx, then fix server/auth.ts",
+            "Make server/auth.ts faster and check it with `npm test`",
+            "go to server/auth.ts and repair it",
+            "`npm test server/auth.ts` fails: fix server/auth.ts",
+            "Write it anew: `node web/src/main.tsx > server/auth.ts`",
+            "see `fn login in server/auth.ts`",
+            "`fix server/auth.ts",
+            "```\nserver/auth.ts\n```\nis wrong",
+        ] {
+            assert_eq!(planned(&f, said), ["server/auth.ts"], "{said}");
+        }
     }
 
     /// Git is asked about a project, not about each folder: a prompt may hold a list of a thousand.

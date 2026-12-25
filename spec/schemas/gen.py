@@ -68,10 +68,12 @@ DEFS = {
     "Edge": obj({"from": S, "rel": S, "to": S}, {"by": S}),
     "DirtyFile": obj({"path": S, "status": S, "add": I, "del": I}),
     "Run": obj({"command": S, "commit": S, "ok": B, "by": S, "ts": I}, {"open": B, "error": S, "mends": arr()}),
+    "Failure": obj({"met": arr(ref("Met"))}, {"file": S, "test": S, "error": S, "note": S}),
+    "Met": obj({"by": S, "ts": I}, {"commit": S, "command": S, "over": opt(obj({"ts": I}, {"commit": S, "files": arr()}))}),
     "Trial": obj({"files": arr()}, {"since": I}),
     "Worktree": obj(
         {"path": S, "repo": S, "name": S, "branch": S, "head": S, "subject": S, "dirty": arr(ref("DirtyFile")), "updated": I},
-        {"agent": opt(S), "base": S, "ahead": I, "behind": I, "origin": S, "upstream": S, "unpushed": I, "unpulled": I, "trial": opt(ref("Trial")), "store": S, "more": I, "runs": arr(ref("Run")), "gone": B, "was": S},
+        {"agent": opt(S), "base": S, "ahead": I, "behind": I, "origin": S, "upstream": S, "unpushed": I, "unpulled": I, "trial": opt(ref("Trial")), "store": S, "more": I, "runs": arr(ref("Run")), "fails": arr(ref("Failure")), "gone": B, "was": S},
     ),
     "Commit": obj({"sha": S, "repo": S, "worktree": S, "branch": S, "subject": S, "author": S, "ts": I, "files": arr()}, {"agent": opt(S)}),
     "Conflict": obj(
@@ -230,17 +232,17 @@ METHODS = {
                      obj({"ok": {"const": True}}, {"locks_released": I, "can_start": arr(obj({"id": S, "title": S}, {"meant_for": S}))}), caller=True),
     "task.get": m({"id": S}, None, obj({**TASK_FULL[0], "status": S, "created_by": S}, {**TASK_FULL[1], "holder": opt(S)}), caller=True),
     "task.list": m(None, {"status": S}, arr(ref("Task"))),
-    "task.text": m(result=TEXT, caller=True),
+    "task.text": m(None, {"id": S}, obj({"text": S}, {"none": B}), caller=True),
     "task.ready": m(None, {"landed": B, "resources": LIST, "seen": LIST},
                     obj({"claimable": B, "others_work": B, "news": B}, {"any_news": B, "landed": LIST, "seen": LIST, "alone": B}), caller=True),
     # decisions
-    "decision.record": m({"title": S}, {"rationale": S, "topic": S, "choice": S, "scope": LIST, "evidence": LIST, "supersedes": S},
-                         {"anyOf": [obj({"id": opt(S), "conflicts": arr()}), obj({"id": S, "duplicate": {"const": True}}, {"superseded": S})]}, caller=True),
+    "decision.record": m({"title": S}, {"rationale": S, "topic": S, "choice": S, "scope": LIST, "evidence": LIST, "supersedes": S, "separate": B},
+                         {"anyOf": [obj({"id": opt(S), "conflicts": arr()}), obj({"id": opt(S), "duplicate": {"const": True}}, {"superseded": S, "said": S, "first": obj({"title": S, "choice": opt(S), "by": S})})]}, caller=True),
     "decision.status": m({"id": S, "status": {"enum": ["active", "superseded", "revoked", "rejected"]}}, {"by": S}, OKR, caller=True),
     "decision.list": m(None, {"all": B}, arr(ref("Decision"))),
     # memory
-    "memory.remember": m({"title": S}, {"body": S, "keywords": LIST, "note_kind": S, "kind": S, "anchors": LIST, "derived_from": LIST, "importance": I},
-                         {"anyOf": [obj({"id": opt(S), "merged": {"const": False}}), obj({"id": S, "merged": {"const": True}})]}, caller=True),
+    "memory.remember": m({"title": S}, {"body": S, "keywords": LIST, "note_kind": S, "kind": S, "anchors": LIST, "derived_from": LIST, "importance": I, "separate": B},
+                         {"anyOf": [obj({"id": opt(S), "merged": {"const": False}}), obj({"id": S, "merged": {"const": True}}, {"first": obj({"title": S, "body": S, "by": opt(S)})})]}, caller=True),
     "memory.recall": m(None, {"query": S, "limit": I, "all": B, "brief": B}, obj({
         "memories": arr({"anyOf": [obj(dict(NOTE, body=S), {"why_stale": opt(S)}), obj(dict(NOTE, seen={"const": True}), {"why_stale": opt(S)})]}),
         "decisions": arr({"anyOf": [obj(dict(CHOICE, rationale=S), {"topic": opt(S), "choice": opt(S), "scope": arr()}), obj(dict(CHOICE, seen={"const": True}))]}),

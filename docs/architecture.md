@@ -38,7 +38,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 |---|---|
 | raw → trace | payload truncation (file contents are not stored), merging identical consecutive calls within 30 s into one row with a counter, retention of 200k rows |
 | trace → significant event | a file read is one event per (agent, file) per 30 min; a write is one per 10 min if the contract did not change and there is no open conflict; search and shell without writes produce no events |
-| event → knowledge | contract changes, decisions, notes; note dedup (the same words in the same order: numbers, signs and negations count, case, punctuation and articles do not) |
+| event → knowledge | contract changes, decisions, notes; note dedup (the same words in the same order: numbers, signs and negations count, case, punctuation and articles do not; and a second note on a test that fails, if it names nothing new) |
 | knowledge → state | in-memory `State`; notifications with a collapse key (a new one replaces an unread one with the same key) |
 
 ## Modules
@@ -63,12 +63,13 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | `scan.rs`, `watch.rs`, `credit.rs` | one look at a worktree (branch, commits, dirty files, files that changed); when to look; whose a change or a commit found that way is |
 | `premerge.rs`, `trial.rs` | would the work in each worktree still merge into its base: in the background, and `state check` |
 | `knowledge.rs` | recording, finding and announcing decisions and notes; what each session was already shown |
+| `agree.rs` | whether one statement says no more than another in other words: by its names, taken or refused, and the other words of each clause |
 | `memory.rs` | notes in the style of the Diane core: dedup, BM25, priorities (importance, confirmations, freshness, status) |
 | `hooks.rs` | what happens at each step of a session: start, prompt, before a tool call (locks and pauses are enforced here, for the edit tools and for the files a shell command visibly writes), after it, end |
 | `sessions.rs` | which agent a session or a subagent is, and that it is alive: its steps keep its locks and its task |
 | `dialects.rs` | Antigravity's and Grok Build's hooks, translated to and from the JSON that Claude Code and Codex speak |
 | `shell.rs` | what a shell line does, as far as it can be seen without running it: its commands, the files they read and write |
-| `goals.rs` | a session's goal and the files of the project it names, from its prompt, and its plan, from its own task list |
+| `goals.rs` | a session's goal and the files of the project it names (not those that only a command in it names), from its prompt, and its plan, from its own task list |
 | `delivery.rs`, `briefing.rs` | which news goes out with a step or a commit and which waits for the digest; what a session hears when it starts |
 | `callers.rs`, `process.rs` | who is calling: ties an MCP server's calls to the session whose hooks run in the same process (or to the subagent whose hook announced the call), and ends a session whose process is gone. The table is `processes.json` beside the log |
 | `company.rs` | who else works where an agent does: one that works alone is asked for nothing that only others need, and hears when they come |
@@ -83,6 +84,8 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | `landed.rs` | what others have committed or pushed, for an agent that waits for it (`state_sync` with `wait_s`) |
 | `light.rs`, `land.rs` | whether what others landed concerns a branch: what an agent hears of it after a merge or at a refused push, and `state land` (`light/judge.rs` holds two changes against each other, `kinds.rs` says which files are never harmless, `moves.rs` reads the reflog and the command, `passed.rs` which check still speaks for the branch) |
 | `broken.rs` | which commit does not build or pass its tests, from runs in folders with nothing uncommitted: who is told, who is on it, where it passed again |
+| `failed.rs` | what failed, from the output of a command: the tests of the common tools by name, the error, the files it names |
+| `known.rs`, `noted.rs` | a failure others know: who met it and what became of it, the note that speaks of it, whether two notes say the same of one failure |
 | `changes.rs` | the record of an API change: how an author's edits add up, and what of it is news to a copy |
 | `contracts.rs` | whether a change to a file's API asks anything of the code that uses it |
 | `rpc.rs`, `params.rs` | internal API shared by HTTP, MCP, and CLI: the table of methods; what a call carries, and the files and ids it names |
@@ -119,7 +122,8 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | an edit that takes out an export another agent (a sibling subagent too) added in the same folder and had not committed | the one who edited is told to put it back if that was not meant (`[act]`), the one who added it that it is gone |
 | a git command that takes or throws away what is in a folder, or a failed test there | the agent is told which uncommitted files there others changed, and who |
 | others' commits come in with a merge, a pull or a rebase, or a push to main is refused because it has moved | the agent that did it is told, with the answer to that step or the next: what of theirs and its branch's meets (`[check]`), or at the refused push that `state land` does it in one step (`[act]`); worked out beside the hook on its own machine, nothing is recorded ([land.md](land.md)) |
-| a test or a build fails in a folder with nothing uncommitted | each agent whose folder has that commit is told once, at its next shell command: which command failed, at which commit, for whom, since when, with which error, and who said it is on it. Those who met the failure themselves also hear where it passed again. A command that also passed at that commit is a flaky test or one machine's trouble: nobody is told |
+| a test or a build fails in a folder with nothing uncommitted | each agent whose folder has that commit is told once, at its next shell command: which command failed, at which commit, for whom, since when, with which error, and who said it is on it. Those who met the failure themselves also hear where it passed again. A command that also passed at that commit is a flaky test or one machine's trouble: nobody is told. Nor when others met the same failure at a commit that does not have this one |
+| the output of a shell step names a failed test or an error, whatever its exit code | the agent hears at that step what others know of it, one line: the note that speaks of it, or who else met it on a branch without the agent's changes, and what became of it. Kept with the worktree (`fails`) |
 | write to a resource under another agent's exclusive claim | PreToolUse refuses it (`STATE_LOCKS=warn`: warns); a write that got through anyway (a script, a lagging replica) opens a `claim_violation` conflict and notifies both |
 | an agent waits for a lock held by an agent that waits for one of its own | `deadlock` conflict, notify each; it closes when a lock is let go and nobody waits in a circle any more |
 | a lock is released, expires or is taken away | the owner is told if it was not its own doing; those waiting are told it is free |
@@ -134,8 +138,9 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | an edit begins to use or copy recalled code, as the machine that has the file says (`touched.recalled`) | the same line to that agent, once for each place |
 | a recall is closed | unread news of it is taken back; who had read it gets one `[fyi]` |
 | note stored | an `[fyi]` to the agents that work on what it is anchored to; one anchored to nothing is named, with the others, in the answer to a team-mate's next `state_*` call |
-| decision with the same `topic` but a different `choice`, in one project or about one thing | `contradiction` conflict; each author is told both ids and how to close the one that loses |
+| decision with the same `topic` but a different `choice`, in one project or about one thing; not when the choices go together in other words (`agree.rs`) | `contradiction` conflict; each author is told both ids and how to close the one that loses |
 | decision `supersedes` / withdrawn | the old one → superseded, its author and those who heard of it are told, a `contradiction` it was part of closes; notes `derived_from` it → `invalid`. A human's decision is changed by the human only |
+| decision that says no more than an active one, in other words | it is not recorded: the first is confirmed by who said it, and nobody is told. Of what the human said and State told to everybody concerned, nothing is recorded at all |
 | decision without a scope | told to the agents in its author's repository (outside one: in the same folder); a human's, to everyone |
 | task completed / cancelled | dependents are unblocked: whom each is meant for, or who made it, is told, and whoever finished the task reads it in the answer / `broken_dependency` conflict |
 | agent ended or quiet past the lease | its claimed tasks go back to the backlog; one it marked blocked stays marked, held by nobody |

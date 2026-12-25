@@ -57,22 +57,48 @@ pub fn decide(engine: &Arc<Engine>, p: &Value) -> R {
             && (is_operator(&d.by) || !is_operator(&agent))
             && (!scope.is_empty() || colleagues(s, &d.by, &agent))
     };
+    // or the same in other words (one that names no files has no other scope, as above)
+    let separate = p["separate"] == true;
+    let no_more = |s: &State, o: &Decision| {
+        !separate && crate::agree::one_topic(o.topic.as_deref().unwrap_or(""), topic.as_deref().unwrap_or("")) && crate::agree::says_no_more(&o.statement(), &d.statement()) && (o.scope.is_empty() || scope.iter().all(|r| o.scope.contains(r)))
+            && (is_operator(&o.by) || !is_operator(&agent)) && colleagues(s, &o.by, &agent)
+    };
+    // what the human said is no agent's decision: those whom it concerns had it from State
+    if old.is_none() && !separate && !is_operator(&agent) {
+        let idx = engine.index.read().unwrap();
+        if engine.read(|s| crate::reactor::all_heard_it(s, &idx, &d)) {
+            return Ok(json!({"id": null, "duplicate": true, "said": "human"}));
+        }
+    }
     let mut standing = None;
+    let mut first = None;
     // looked up and recorded in one step: several agents may say it at the same moment
     let events = engine.commit_if(&agent, |s| {
-        standing = s.decisions.values().find(|d| d.status == "active" && old.as_ref().is_none_or(|o| o.id != d.id) && says(s, d)).map(|d| d.id.clone());
+        let others = || s.decisions.values().filter(|d| d.status == "active" && old.as_ref().is_none_or(|o| o.id != d.id));
+        let exact = others().find(|d| says(s, d));
+        let found = exact.or_else(|| others().find(|o| no_more(s, o)));
+        standing = found.map(|d| d.id.clone());
+        first = found.filter(|_| exact.is_none()).map(|o| json!({"title": o.title, "choice": o.choice, "by": if is_operator(&o.by) { "your human".into() } else { s.agent_label(&o.by) }}));
+        // whoever else says it confirms it, once
+        let confirms = found.filter(|o| !is_operator(&agent) && !s.same_family(&o.by, &agent) && !o.confirmed_by().any(|a| a == agent));
+        let mut out: Vec<Body> = confirms.map(|o| Body::DecisionStatus { id: o.id.clone(), status: "active".into(), by: Some(agent.clone()) }).into_iter().collect();
         match (&standing, &old) {
-            (None, _) => vec![Body::DecisionRecorded { decision: d }],
+            (None, _) => out.push(Body::DecisionRecorded { decision: d.clone() }),
             // the winner of a disagreement, recorded before: it stands, and the other one goes
-            (Some(id), Some(o)) if o.status == "active" => vec![Body::DecisionStatus { id: o.id.clone(), status: "superseded".into(), by: Some(id.clone()) }],
-            _ => vec![],
+            (Some(id), Some(o)) if o.status == "active" => out.push(Body::DecisionStatus { id: o.id.clone(), status: "superseded".into(), by: Some(id.clone()) }),
+            _ => {}
         }
+        out
     })?;
     if let Some(id) = standing {
-        return Ok(match old {
-            Some(o) => json!({"id": id, "duplicate": true, "superseded": o.id}),
-            None => json!({"id": id, "duplicate": true}),
-        });
+        let mut v = json!({"id": id, "duplicate": true});
+        if let Some(o) = old {
+            v["superseded"] = json!(o.id);
+        }
+        if let Some(first) = first {
+            v["first"] = first;
+        }
+        return Ok(v);
     }
     let (mut id, mut conflicts) = (None, Vec::new());
     for e in events {
@@ -165,9 +191,19 @@ pub fn remember(engine: &Arc<Engine>, p: &Value) -> R {
         updated: now_ms(),
     };
     let mut known = None;
+    // what the first note says and whose it is, where this one says the same in other words
+    let mut first = None;
+    let separate = p["separate"] == true;
     // (as with decisions: several may find out the same thing at the same moment)
     let events = engine.commit_if(&agent, |s| {
-        known = memory::find_duplicate(s.memories.values().filter(|m| m.live()), &title, &body).map(|m| m.id.clone());
+        let live = || s.memories.values().filter(|m| m.live());
+        known = memory::find_duplicate(live(), &title, &body).map(|m| m.id.clone());
+        if known.is_none() && !separate {
+            let also = names_of(s, &agent);
+            let same = crate::noted::said_before(live().filter(|m| m.provenance.first().is_some_and(|by| colleagues(s, by, &agent))), &title, &body, &also);
+            known = same.map(|m| m.id.clone());
+            first = same.map(|m| json!({"title": m.title, "body": m.body, "by": m.provenance.first().map(|a| s.agent_label(a))}));
+        }
         vec![match &known {
             Some(id) => Body::MemoryConfirmed { id: id.clone(), agent: agent.clone(), anchors },
             None => Body::MemoryStored { memory: m },
@@ -175,7 +211,18 @@ pub fn remember(engine: &Arc<Engine>, p: &Value) -> R {
     })?;
     let merged = known.is_some();
     let stored = events.into_iter().find_map(|e| if let Body::MemoryStored { memory } = e.body { Some(memory.id) } else { None });
-    Ok(json!({"id": known.or(stored), "merged": merged}))
+    let mut v = json!({"id": known.or(stored), "merged": merged});
+    if let Some(first) = first {
+        v["first"] = first;
+    }
+    Ok(v)
+}
+
+/// The words an agent calls itself by: its branch, and those of its name.
+fn names_of(s: &State, agent: &str) -> Vec<String> {
+    let a = s.agents.get(agent);
+    let name = a.map(|a| a.name.split([' ', '·', '-', '/']).map(str::to_string).collect::<Vec<_>>()).unwrap_or_default();
+    a.and_then(|a| a.branch.clone()).into_iter().chain(name).filter(|w| w.len() > 1).collect()
 }
 
 /// What a session was shown of the team's knowledge, so that it is not shown it again. In memory
@@ -196,11 +243,17 @@ pub fn forget(engine: &Engine, agent: &str) {
     if let Some(k) = engine.live.lock().unwrap().knows.get_mut(agent) {
         k.full.clear();
     }
+    crate::known::forget(engine, agent);
 }
 
 /// The agent was just shown the decision or note `id`.
 pub fn shown(engine: &Engine, agent: &str, id: &str) {
     knows(engine, agent, |k| k.full.insert(id.to_string(), now_ms()));
+}
+
+/// Whether it was, lately.
+pub fn was_shown(engine: &Engine, agent: &str, id: &str) -> bool {
+    knows(engine, agent, |k| k.full.get(id).is_some_and(|t| now_ms() - t < REMEMBERS_MS))
 }
 
 fn knows<T>(engine: &Engine, agent: &str, f: impl FnOnce(&mut Knows) -> T) -> T {

@@ -34,7 +34,7 @@ changed hands.
 
 **Edge** `{from, rel, to, by (opt "")}`: a declared dependency, `rel` usually `depends_on` or `uses`.
 
-**Worktree** `{path, repo, name, branch, head, subject, dirty: [{path, status, add, del}], agent (opt), updated, base (opt ""), ahead (opt 0), behind (opt 0), origin (opt ""), upstream (opt ""), unpushed (opt 0), unpulled (opt 0), trial (opt): {files, since (opt 0)}, store (opt ""), more (opt 0), runs (opt []): [Run], gone (opt false), was (opt "")}`. `store` names the git repository the worktree belongs to on its machine: two worktrees with the same one see each other's branches, clones do not. `dirty` lists the uncommitted files; `more` counts those it leaves out: a server MAY leave out untracked files that no agent touched. `gone` says that the worktree was removed: no worktree in the state has it. `was` is the identifier the project had until now, when it got another one; no worktree in the state has it either.
+**Worktree** `{path, repo, name, branch, head, subject, dirty: [{path, status, add, del}], agent (opt), updated, base (opt ""), ahead (opt 0), behind (opt 0), origin (opt ""), upstream (opt ""), unpushed (opt 0), unpulled (opt 0), trial (opt): {files, since (opt 0)}, store (opt ""), more (opt 0), runs (opt []): [Run], fails (opt []): [Failure], gone (opt false), was (opt "")}`. `store` names the git repository the worktree belongs to on its machine: two worktrees with the same one see each other's branches, clones do not. `dirty` lists the uncommitted files; `more` counts those it leaves out: a server MAY leave out untracked files that no agent touched. `gone` says that the worktree was removed: no worktree in the state has it. `was` is the identifier the project had until now, when it got another one; no worktree in the state has it either.
 
 A **Run** is `{command, commit, ok, open (opt false), error (opt ""), by, ts, mends (opt [])}`: how
 a command that tests or builds the code last went in that worktree ([HOOK-19](protocol.md#94-observing-edits)).
@@ -42,6 +42,13 @@ a command that tests or builds the code last went in that worktree ([HOOK-19](pr
 committed yet is `open`, and once they are, unedited since, `commit` is theirs. When a worktree is
 removed, another one of the repository on that machine takes over its runs. `error` is the first line of the
 error; `mends` lists the commits in the history of `commit` where such a command had failed.
+
+A **Failure** is `{file (opt ""), test (opt ""), error (opt ""), note (opt ""), met: [{by, ts, commit (opt ""),
+command (opt ""), over (opt): {ts, commit (opt ""), files (opt [])}}]}`: a test or an error that failed for agents
+in that worktree, committed or not ([HOOK-22](protocol.md#94-observing-edits)). `test` is its name in `file`;
+`error` is the error without its numbers, folders and long values; `note` is the note that speaks of it.
+`met` has each agent once: when it first met the failure, where HEAD was, and `over` once it passed again
+for it, with the files it had changed in between. A removed worktree's failures go to another one, as its runs do.
 
 **Commit** `{sha, repo, worktree, branch, subject, author, ts, files, agent (opt)}`.
 
@@ -109,7 +116,7 @@ changes its list one step at a time (Claude Code's `TaskCreate` and `TaskUpdate`
 | `task_created` | `task` (Task) | Insert `tasks[task.id]`, `taken = ts` if it has an assignee; its `note`, if given, is its first in `notes`, by `created_by` | `task.create` |
 | `task_changed` | `id, status (opt), assignee (opt), note (opt), edit (opt: {title (opt), detail (opt), deps (opt), resources (opt)}), by` | If given: set `status`; set `assignee` (empty string clears it, and `left_by` becomes who held it; anyone else clears `left_by`); add `note` to `notes`, and set `note` unless `by` is `system` or `reactor`; replace each field `edit` gives. `taken = ts` if it gives `assignee` or status `claimed`; `updated = ts` | `task.claim`, `task.update`, tick, reactor |
 | `decision_recorded` | `decision` (Decision) | Insert `decisions[decision.id]` | `decision.record` |
-| `decision_status` | `id, status, by (opt)` | Append `"<ts> <status>[ by <by>]"` to its history; set its status | `decision.status`, reactor (`superseded`) |
+| `decision_status` | `id, status, by (opt)` | Append `"<ts> <status>[ by <by>]"` to its history; set its status. `active`, by an agent, of a decision that is active: that agent decided the same (M-DEC-1) | `decision.status`, `decision.record` (a confirmation), reactor (`superseded`) |
 | `memory_stored` | `memory` (Memory) | Insert `memories[memory.id]` | `memory.remember` |
 | `memory_confirmed` | `id, agent, anchors (opt [])` | `confirmations += 1`; add `agent` to provenance if absent; replace or add each anchor by resource; `updated = ts` | `memory.remember` (a duplicate) |
 | `memory_status` | `id, status, reason, anchors (opt)` | Set status; `status_reason` = null if `active`, else `reason`; replace anchors if given; `updated = ts` | `memory.status`, reactor (`stale`), tick (`archived`) |

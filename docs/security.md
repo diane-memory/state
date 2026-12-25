@@ -186,6 +186,10 @@ For a connected repository, the edge sends:
 - **Tests and builds that say something about a commit:** the program and what it was asked for
   (`cargo test`), the commit, whether it passed, and by whom. Its other arguments and the first
   line of its error go as fingerprints.
+- **Failures that agents met** (`fails` of a worktree): who met one, when, at which commit, whether it
+  passed again and after changes to which files. The test's name, its file, the error and the command go as
+  fingerprints. By them another machine knows its own agent's failure as the same one, and names it from that
+  agent's own output. A note is matched to a failure on the machine where the command failed.
 - **Each prompt's goal:** the first non-empty line of the prompt, clipped to 240 characters (or
   the first line of a task file such as `TASK.md` the prompt points to, which only State on the
   agent's own machine looks into), as the agent's stated
