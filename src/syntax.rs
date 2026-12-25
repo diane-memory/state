@@ -181,6 +181,110 @@ pub fn facts(ext: &str, src: &str) -> Option<Facts> {
     Some(f)
 }
 
+/// Top-level definitions in `src` whose duplication in the same file is an error:
+/// `(namespace, name) -> count`, keeping distinct type (`'t'`) and value (`'v'`) namespaces in
+/// Rust and TypeScript (where `struct Foo` + `fn Foo` or `const Schema` + `type Schema` coexist),
+/// and skipping `#[cfg(...)]`-gated items, TS interfaces (which merge legally), and Go `init`.
+pub fn top_level_defs(ext: &str, src: &str) -> BTreeMap<(char, String), usize> {
+    let Some((lang, code)) = reads_as(ext, src) else { return BTreeMap::new() };
+    if matches!(lang, Lang::Py) {
+        return BTreeMap::new();
+    }
+    let Some(tree) = parse(lang, &code) else { return BTreeMap::new() };
+    let root = tree.root_node();
+    if root.has_error() {
+        return BTreeMap::new();
+    }
+    let b = code.as_bytes();
+    let mut out = BTreeMap::new();
+    let mut bump = |ns: char, name: &str| {
+        if !name.is_empty() && name != "_" {
+            *out.entry((ns, name.to_string())).or_insert(0) += 1;
+        }
+    };
+    match lang {
+        Lang::Rs => {
+            let mut gated = false;
+            for n in named(root) {
+                if n.kind() == "attribute_item" {
+                    let t = text(n, b);
+                    if t.contains("cfg(") || t.contains("cfg_attr(") {
+                        gated = true;
+                    }
+                    continue;
+                }
+                if is_comment(n.kind()) {
+                    continue;
+                }
+                if std::mem::take(&mut gated) {
+                    continue;
+                }
+                let ns = match n.kind() {
+                    "function_item" | "const_item" | "static_item" => Some('v'),
+                    "struct_item" | "enum_item" | "trait_item" | "type_item" | "union_item" | "mod_item" => Some('t'),
+                    _ => None,
+                };
+                if let (Some(ns), Some(id)) = (ns, field(n, "name")) {
+                    bump(ns, text(id, b));
+                }
+            }
+        }
+        Lang::Go => {
+            for n in named(root) {
+                match n.kind() {
+                    "function_declaration" => {
+                        if let Some(id) = field(n, "name") {
+                            let name = text(id, b);
+                            if name != "init" {
+                                bump('v', name);
+                            }
+                        }
+                    }
+                    "type_declaration" => {
+                        for spec in named(n) {
+                            if matches!(spec.kind(), "type_spec" | "type_alias") {
+                                if let Some(id) = field(spec, "name") {
+                                    bump('v', text(id, b));
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Lang::Ts | Lang::Tsx => {
+            for n in named(root) {
+                let item = if n.kind() == "export_statement" { field(n, "declaration").unwrap_or(n) } else { n };
+                match item.kind() {
+                    "function_declaration" | "generator_function_declaration" | "class_declaration" | "enum_declaration" => {
+                        if let Some(id) = field(item, "name") {
+                            bump('v', text(id, b));
+                        }
+                    }
+                    "type_alias_declaration" => {
+                        if let Some(id) = field(item, "name") {
+                            bump('t', text(id, b));
+                        }
+                    }
+                    "lexical_declaration" => {
+                        for decl in named(item) {
+                            if decl.kind() == "variable_declarator" {
+                                if let Some(id) = field(decl, "name").filter(|x| x.kind() == "identifier") {
+                                    bump('v', text(id, b));
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Lang::Py => {}
+    }
+    out
+}
+
 fn facts_of(root: Node, b: &[u8], lang: Lang, ext: &str) -> Facts {
     let mut f = Facts { broken: root.has_error(), ..Default::default() };
     match lang {
