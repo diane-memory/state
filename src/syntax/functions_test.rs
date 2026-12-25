@@ -12,7 +12,7 @@ fn one(ext: &str, src: &str) -> Func {
 
 #[test]
 fn a_function_goes_by_its_class_and_where_it_is_made() {
-    let names = |ext: &str, src: &str| prints(ext, src).into_iter().map(|f| f.name).collect::<Vec<_>>();
+    let names = |ext: &str, src: &str| prints(ext, src).into_iter().map(|f| f.name.clone()).collect::<Vec<_>>();
     let ts = "export function load(id) { function inner() {} }\nexport class Store { get = () => 1; async put(x) { return x } static #own() {} }\nconst users = { load: async () => 1, save() {} };\nexport const page = memo(() => <a/>);\nexport default function () {}\nexports.run = function (a) { return a };\ndeclare function not(a): void;\n";
     assert_eq!(names("tsx", ts), ["load", "load.inner", "Store.get", "Store.put", "Store.own", "users.load", "users.save", "page", "default", "run"]);
     assert_eq!(names("py", "def a():\n    def b(): pass\nclass C(D):\n    @property\n    def x(self): return 1\n    async def y(self): pass\n"), ["a", "a.b", "C.x", "C.y"]);
@@ -57,6 +57,24 @@ fn own_names_do_not_count_and_what_it_calls_does() {
     assert_ne!(shape("py", "def f(): return b'x'\n"), shape("py", "def f(): return 'x'\n"));
     // it calls itself, as the copy does
     assert_eq!(shape("ts", "function f(n) { return n ? f(n - 1) : 0 }"), shape("ts", "function g(n) { return n ? g(n - 1) : 0 }"));
+}
+
+/// The prints of a text that was read lately are taken as they were, wherever it stands now.
+#[test]
+fn a_text_read_before_has_the_same_prints_in_another_place() {
+    let store = "class Store {\n  get(id) {\n    const inner = (x) => { return this.all[x] };\n    return inner(id);\n  }\n}\n";
+    let first = prints("ts", store);
+    let below = prints("ts", &format!("// one\nfunction one(a) {{ return a }}\n{store}"));
+    assert_eq!(first.iter().map(|f| (f.name.as_str(), f.line)).collect::<Vec<_>>(), [("Store.get", 2), ("Store.get.inner", 3)]);
+    assert_eq!(below.iter().map(|f| (f.name.as_str(), f.line)).collect::<Vec<_>>(), [("one", 2), ("Store.get", 4), ("Store.get.inner", 5)]);
+    assert!(std::ptr::eq(&*first[0], &*below[1]), "kept once");
+    // the same text in another class goes by that one's name
+    let other = prints("ts", &store.replace("Store", "Shelf"));
+    assert_eq!((other[1].name.as_str(), other[1].shape), ("Shelf.get.inner", first[1].shape));
+    // two functions side by side at the end of a class, an object and a file
+    let all = prints("py", "class A:\n    def a(self): return 1\n    def b(self): return 2\n\ndef c(): return 3\ndef d(): return 4\n");
+    assert_eq!(prints("py", "class A:\n    def a(self): return 1\n    def b(self): return 2\n\ndef c(): return 3\ndef d(): return 4\n"), all);
+    assert_eq!(all.len(), 4);
 }
 
 #[test]
@@ -203,5 +221,22 @@ fn prints_of_changed_copies() {
     for ((size, changes), all) in found {
         let share = |t: f32| 100 * all.iter().filter(|a| **a >= t).count() / all.len();
         println!("{size} tokens, {changes} lines changed ({}): at least 0.4 {}%, 0.5 {}%, 0.6 {}%, 0.7 {}%", all.len(), share(0.4), share(0.5), share(0.6), share(0.7));
+    }
+}
+
+/// How long the prints of a file take, beside reading it as before.
+#[test]
+#[ignore]
+fn profile_prints() {
+    for p in std::env::var("STATE_FILE").unwrap().split(',') {
+        let (ext, text) = (p.rsplit('.').next().unwrap(), std::fs::read_to_string(p).unwrap());
+        let lang = match ext { "rs" => Lang::Rs, "py" => Lang::Py, "go" => Lang::Go, _ => Lang::Tsx };
+        let time = |f: &dyn Fn()| {
+            let mut all: Vec<_> = (0..150).map(|_| { let t = std::time::Instant::now(); f(); t.elapsed().as_micros() }).collect();
+            all.sort_unstable();
+            all[0]
+        };
+        let tree = parse(lang, &text).unwrap();
+        println!("{p}: {} lines, parse {} µs, all of facts {} µs, of these the prints (of what was read before) {} µs", text.lines().count(), time(&|| drop(parse(lang, &text))), time(&|| drop(facts(ext, &text))), time(&|| drop(read(tree.root_node(), text.as_bytes(), lang))));
     }
 }

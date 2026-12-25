@@ -177,7 +177,7 @@ pub fn facts(ext: &str, src: &str) -> Option<Facts> {
         Lang::Go => go::read(root, b, &mut f),
     }
     // (a stub has no bodies)
-    f.functions = if ext == "pyi" { Default::default() } else { functions::read(root, b) };
+    f.functions = if ext == "pyi" { Default::default() } else { functions::read(root, b, lang) };
     Some(f)
 }
 
@@ -346,30 +346,34 @@ fn built_string(a: Node, b: &[u8]) -> Option<String> {
 
 /// The source with the given node kinds replaced by spaces (newlines kept).
 fn blank(root: Node, b: &[u8], kinds: &[&str]) -> String {
+    let of = root.language();
+    let kinds: Vec<u16> = (0..of.node_kind_count() as u16).filter(|id| of.node_kind_for_id(*id).is_some_and(|k| kinds.contains(&k))).collect();
     let mut out = b.to_vec();
-    let mut stack = vec![root];
-    while let Some(n) = stack.pop() {
-        if kinds.contains(&n.kind()) {
+    each(root, |n| {
+        if kinds.contains(&n.kind_id()) {
             for x in &mut out[n.start_byte()..n.end_byte()] {
                 if *x != b'\n' {
                     *x = b' ';
                 }
             }
-            continue;
         }
-        stack.extend(kids(n));
-    }
+    });
     String::from_utf8_lossy(&out).to_string()
 }
 
 /// Every node of the tree, depth first.
 fn each<'t>(root: Node<'t>, mut f: impl FnMut(Node<'t>)) {
-    let mut stack = vec![root];
-    while let Some(n) = stack.pop() {
-        f(n);
-        let mut k = kids(n);
-        k.reverse();
-        stack.extend(k);
+    let mut c = root.walk();
+    loop {
+        f(c.node());
+        if c.goto_first_child() {
+            continue;
+        }
+        while !c.goto_next_sibling() {
+            if !c.goto_parent() {
+                return;
+            }
+        }
     }
 }
 

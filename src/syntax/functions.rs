@@ -14,6 +14,7 @@
 use super::*;
 use crate::index::fnv64;
 use std::ops::Range;
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// The scheme the prints are made by: those of two schemes cannot be held against each other.
 pub const SCHEME: u8 = 1;
@@ -32,12 +33,25 @@ pub const ALIKE: f32 = 0.5;
 const WINDOW: usize = 5;
 const SKETCH: usize = 32;
 
-#[derive(Clone, Debug, Default, PartialEq)]
+/// A function in a version of a file. The versions of a file share what they have in common.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Func {
-    /// `load`, `Store.get`, `outer.inner`
-    pub name: String,
     /// where it begins, counted from 1
     pub line: u32,
+    prints: Arc<Prints>,
+}
+
+impl std::ops::Deref for Func {
+    type Target = Prints;
+    fn deref(&self) -> &Prints {
+        &self.prints
+    }
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Prints {
+    /// `load`, `Store.get`, `outer.inner`
+    pub name: String,
     pub tokens: u32,
     pub exact: u64,
     pub shape: u64,
@@ -85,7 +99,8 @@ impl Func {
             all.filter(|a| a.is_sorted()).map(Vec::into_boxed_slice)
         };
         let hash = |s: &str| u64::from_str_radix(s, 16).ok();
-        Some(Func { name: name.into(), line: line.parse().ok()?, tokens: tokens.parse().ok()?, exact: hash(exact)?, shape: hash(shape)?, sketch: list(sketch)?, uses: list(uses)? })
+        let prints = Prints { name: name.into(), tokens: tokens.parse().ok()?, exact: hash(exact)?, shape: hash(shape)?, sketch: list(sketch)?, uses: list(uses)? };
+        Some(Func { line: line.parse().ok()?, prints: Arc::new(prints) })
     }
 }
 
@@ -116,10 +131,17 @@ pub fn likeness(a: &[u32], b: &[u32]) -> f32 {
 }
 
 /// The functions of a file, and by which scheme their prints were made.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Functions {
     pub scheme: u8,
     pub all: Box<[Func]>,
+}
+
+impl Default for Functions {
+    /// A file without any.
+    fn default() -> Functions {
+        Functions { scheme: SCHEME, all: Box::default() }
+    }
 }
 
 impl serde::Serialize for Functions {
@@ -175,6 +197,7 @@ struct Met {
 /// What an open node means for what is in it.
 struct Open<'t> {
     node: Node<'t>,
+    kind: u16,
     binds: bool,
     /// names in front of those inside: how many there were before it
     scopes: usize,
@@ -182,13 +205,60 @@ struct Open<'t> {
     met: Option<usize>,
 }
 
-/// The names in front of a function's own: its class, the object it is a member of.
-fn scope_of(n: Node, b: &[u8]) -> Option<String> {
+/// What the walk asks of a kind of node, once for each kind of a grammar: a tree has far more nodes, and
+/// this runs with every edit.
+mod is {
+    /// nothing of it counts: a comment, a quote, `;`
+    pub const NOTHING: u16 = 1;
+    pub const STRING: u16 = 2;
+    /// a function may begin here (`function_at`)
+    pub const FUNCTION: u16 = 4;
+    /// it may have a name that its functions go by (`scope_of`)
+    pub const SCOPE: u16 = 8;
+    pub const BLOCK: u16 = 16;
+    /// a name may be made in it (`binding`)
+    pub const BINDER: u16 = 32;
+    /// a name, unless it stands behind a dot
+    pub const NAME: u16 = 64;
+    /// the name of a member or a type
+    pub const MEMBER: u16 = 128;
+    pub const LITERAL: u16 = 256;
+    pub const ARROW: u16 = 512;
+    pub const STATEMENT: u16 = 1024;
+}
+
+fn asked_of(kind: &str) -> u16 {
+    let any = |of: &[&str], flag: u16| if of.contains(&kind) { flag } else { 0 };
+    any(&[";", "string_start", "string_end", "\"", "'", "`", "comment", "line_comment", "block_comment"], is::NOTHING)
+        | any(&["string", "string_literal", "raw_string_literal", "interpreted_string_literal", "template_string", "char_literal", "rune_literal", "regex"], is::STRING)
+        | any(&["function_item", "function_definition", "function_declaration", "generator_function_declaration", "method_definition", "method_declaration", "variable_declarator", "public_field_definition", "field_definition", "pair", "assignment_expression", "export_statement"], is::FUNCTION)
+        | any(&["class_declaration", "abstract_class_declaration", "class_definition", "trait_item", "class", "impl_item", "object"], is::SCOPE)
+        | any(&["block"], is::BLOCK)
+        | any(BINDERS, is::BINDER)
+        | any(&["identifier", "shorthand_property_identifier", "shorthand_property_identifier_pattern", "shorthand_field_identifier"], is::NAME)
+        | any(&["property_identifier", "field_identifier", "private_property_identifier", "type_identifier"], is::MEMBER)
+        | any(&["string_fragment", "string_content", "escape_sequence", "number", "integer", "float", "integer_literal", "float_literal", "int_literal", "imaginary_literal"], is::LITERAL)
+        | any(&["=>"], is::ARROW)
+        | any(&["expression_statement"], is::STATEMENT)
+}
+
+/// `asked_of` for each kind of the grammar, by its number.
+fn table(l: Lang) -> &'static [u16] {
+    static TABLES: [std::sync::OnceLock<Vec<u16>>; 5] = [const { std::sync::OnceLock::new() }; 5];
+    TABLES[l as usize].get_or_init(|| {
+        let of = language(l);
+        (0..of.node_kind_count()).map(|id| of.node_kind_for_id(id as u16).map(asked_of).unwrap_or(0)).collect()
+    })
+}
+
+/// The names in front of a function's own: its class, the object it is a member of. `around`: the node it is in.
+fn scope_of(n: Node, around: Option<Node>, b: &[u8]) -> Option<String> {
+    let variable = || around.filter(|p| p.kind() == "variable_declarator").and_then(|p| field(p, "name"));
     let name = match n.kind() {
         "class_declaration" | "abstract_class_declaration" | "class_definition" | "trait_item" => field(n, "name")?,
-        "class" => field(n, "name").or_else(|| n.parent().filter(|p| p.kind() == "variable_declarator").and_then(|p| field(p, "name")))?,
+        "class" => field(n, "name").or_else(variable)?,
         "impl_item" => field(n, "type")?,
-        "object" => n.parent().filter(|p| p.kind() == "variable_declarator").and_then(|p| field(p, "name"))?,
+        "object" => variable()?,
         _ => return None,
     };
     let name = match name.kind() {
@@ -259,6 +329,15 @@ fn function_at(n: Node, b: &[u8]) -> Option<(String, usize)> {
     }
 }
 
+/// The nodes in which a name can be made: those that `binding` says true of.
+const BINDERS: &[&str] = &[
+    "variable_declarator", "default_parameter", "typed_default_parameter", "named_expression", "parameter_declaration", "variadic_parameter_declaration", "var_spec", "const_spec", "required_parameter", "optional_parameter",
+    "function_declaration", "function_item", "function_definition", "function_expression", "generator_function_declaration", "for_in_statement", "for_statement", "for_in_clause", "assignment", "short_var_declaration", "range_clause",
+    "arrow_function", "catch_clause", "type_switch_statement", "parameters", "lambda_parameters", "closure_parameters", "as_pattern_target", "pair_pattern",
+    // (with a field `pattern`)
+    "parameter", "let_declaration", "for_expression", "match_arm", "let_condition", "field_pattern",
+];
+
 /// Whether the child at `field` of a node of this kind is where names are made (true), or is not though
 /// what is around it is (false). None: as around it.
 fn binding(parent: &str, field: Option<&str>, child: &str) -> Option<bool> {
@@ -279,22 +358,47 @@ fn binding(parent: &str, field: Option<&str>, child: &str) -> Option<bool> {
     }
 }
 
-const STRINGS: &[&str] = &["string", "string_literal", "raw_string_literal", "interpreted_string_literal", "template_string", "char_literal", "rune_literal", "regex"];
-
 /// Whether a string has code in it (`${x}`, an f-string's `{x}`).
 fn has_code(n: Node) -> bool {
-    named(n).iter().any(|c| matches!(c.kind(), "template_substitution" | "interpolation"))
+    n.named_child_count() > 0 && named(n).iter().any(|c| matches!(c.kind(), "template_substitution" | "interpolation"))
 }
 
 /// A docstring: the string that a Python body begins with.
-fn docstring(n: Node) -> bool {
-    n.kind() == "expression_statement" && n.parent().is_some_and(|p| matches!(p.kind(), "block" | "module") && p.named_child(0) == Some(n)) && n.named_child_count() == 1 && n.named_child(0).is_some_and(|s| s.kind() == "string")
+fn docstring(n: Node, around: Node) -> bool {
+    n.named_child_count() == 1 && n.named_child(0).is_some_and(|s| s.kind() == "string") && matches!(around.kind(), "block" | "module") && around.named_child(0) == Some(n)
+}
+
+/// The functions made of texts that were read lately: an edit changes one or two of a file, and reading
+/// all the others again took a tenth of the step. What is kept of a text is what `Functions` keeps.
+struct Lately(Mutex<HashMap<u64, Arc<[Func]>>>);
+
+/// So many texts at most; then it starts anew.
+const LATELY: usize = 4096;
+
+impl Lately {
+    fn get() -> &'static Lately {
+        static L: OnceLock<Lately> = OnceLock::new();
+        L.get_or_init(|| Lately(Mutex::new(HashMap::new())))
+    }
+
+    /// The text of a function with the names in front of it, as a key.
+    fn key(lang: Lang, scopes: &[String], text: &[u8]) -> u64 {
+        let front = scopes.iter().fold(mix(lang as u64, text.len() as u64), |h, s| mix(h, fnv64(s.as_bytes())));
+        // (eight bytes at a time: this is as long as the file)
+        let mut words = text.chunks_exact(8);
+        let h = words.by_ref().fold(front, |h, w| mix(h, u64::from_le_bytes(w.try_into().unwrap_or_default())));
+        mix(h, fnv64(words.remainder()))
+    }
 }
 
 /// Every function of the file that has a name.
-pub fn read(root: Node, b: &[u8]) -> Functions {
-    let mut tokens: Vec<Token> = Vec::new();
+pub(super) fn read(root: Node, b: &[u8], lang: Lang) -> Functions {
+    let table = table(lang);
+    let mut tokens: Vec<Token> = Vec::with_capacity(b.len() / 6);
     let mut met: Vec<Met> = Vec::new();
+    let mut all: Vec<Func> = Vec::new();
+    // the outermost function that is open: its key among the texts read lately
+    let mut outer: Option<(usize, u64)> = None;
     let mut scopes: Vec<String> = Vec::new();
     let mut open: Vec<Open> = Vec::new();
     // (the arrows that are the value of a name: `=>` is left out of their print)
@@ -302,27 +406,46 @@ pub fn read(root: Node, b: &[u8]) -> Functions {
     let mut c = root.walk();
     let mut down = true;
     loop {
-        let n = c.node();
         if down {
-            let kind = n.kind();
+            let n = c.node();
+            // (an error is no kind of the grammar)
+            let kind = table.get(n.kind_id() as usize).copied().unwrap_or(0);
             let around = open.last();
-            let binds = around.map(|o| binding(o.node.kind(), c.field_name(), kind).unwrap_or(o.binds)).unwrap_or(false);
-            let skip = is_comment(kind) || docstring(n) || matches!(kind, ";" | "string_start" | "string_end" | "\"" | "'" | "`");
-            let whole = STRINGS.contains(&kind) && !has_code(n);
-            if !skip && (whole || n.child_count() == 0) {
-                if n.end_byte() > n.start_byte() {
-                    let parent = around.map(|o| o.node.kind()).unwrap_or("");
-                    if kind == "=>" {
+            let binds = outer.is_some() && around.is_some_and(|o| if o.binds || o.kind & is::BINDER != 0 { binding(o.node.kind(), c.field_name(), n.kind()).unwrap_or(o.binds) } else { false });
+            let skip = kind & is::NOTHING != 0 || kind & is::STATEMENT != 0 && lang == Lang::Py && around.is_some_and(|o| docstring(n, o.node));
+            let whole = kind & is::STRING != 0 && !has_code(n);
+            if skip {
+            } else if whole || n.child_count() == 0 {
+                // (what stands in no function is nobody's print)
+                if outer.is_some() && n.end_byte() > n.start_byte() {
+                    if kind & is::ARROW != 0 {
                         let of = around.and_then(|o| arrows.iter().position(|(node, _)| *node == o.node.id()));
                         if let Some(i) = of {
                             met[arrows[i].1].arrow = Some(tokens.len());
                         }
                     }
-                    tokens.push(token(n, b, whole, parent, c.field_name(), binds, tokens.last().map(|t| &b[t.text.clone()])));
+                    let keyword = kind & is::NAME != 0 && lang == Lang::Py && around.is_some_and(|o| o.node.kind() == "keyword_argument") && c.field_name() == Some("name");
+                    let behind_dot = tokens.last().is_some_and(|t| matches!(&b[t.text.clone()], b"." | b"?." | b"::" | b"->"));
+                    tokens.push(token(n, b, whole, kind, binds, keyword || behind_dot));
                 }
-            } else if !skip {
-                let mut o = Open { node: n, binds, scopes: scopes.len(), met: None };
-                if let Some((name, from)) = function_at(n, b) {
+            } else {
+                let mut o = Open { node: n, kind, binds, scopes: scopes.len(), met: None };
+                if let Some((name, from)) = Some(n).filter(|_| kind & is::FUNCTION != 0).and_then(|n| function_at(n, b)) {
+                    if outer.is_none() {
+                        let key = Lately::key(lang, &scopes, &b[n.start_byte()..n.end_byte()]);
+                        let known = Lately::get().0.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned();
+                        if let Some(known) = known {
+                            let line = n.start_position().row as u32 + 1;
+                            all.extend(known.iter().map(|f| Func { line: f.line + line, prints: f.prints.clone() }));
+                            down = c.goto_next_sibling();
+                            if !down && !c.goto_parent() {
+                                break;
+                            }
+                            continue;
+                        }
+                        outer = Some((open.len(), key));
+                        tokens.clear();
+                    }
                     let full = scopes.iter().chain([&name]).cloned().collect::<Vec<_>>().join(".");
                     if let Some(v) = field(n, "value").or(field(n, "right")).filter(|v| v.kind() == "arrow_function") {
                         arrows.push((v.id(), met.len()));
@@ -330,19 +453,16 @@ pub fn read(root: Node, b: &[u8]) -> Functions {
                     o.met = Some(met.len());
                     met.push(Met { name: full, line: n.start_position().row as u32 + 1, whole: tokens.len()..0, print: from, arrow: None });
                     scopes.push(name);
-                } else if let Some(s) = scope_of(n, b) {
+                } else if let Some(s) = Some(n).filter(|_| kind & is::SCOPE != 0).and_then(|n| scope_of(n, around.map(|o| o.node), b)) {
                     scopes.push(s);
                 }
                 open.push(o);
-                if c.goto_first_child() {
-                    continue;
-                }
-                down = false;
+                down = c.goto_first_child();
                 continue;
             }
         } else if let Some(o) = open.pop() {
             // in Python only the indentation says where a block ends
-            if o.node.kind() == "block" && b.get(o.node.start_byte()) != Some(&b'{') {
+            if outer.is_some() && lang == Lang::Py && o.kind & is::BLOCK != 0 {
                 let end = o.node.end_byte();
                 tokens.push(Token { start: end, text: end..end, what: What::Other, binds: false });
             }
@@ -350,6 +470,21 @@ pub fn read(root: Node, b: &[u8]) -> Functions {
                 met[m].whole.end = tokens.len();
             }
             scopes.truncate(o.scopes);
+            if let Some((_, key)) = outer.filter(|(at, _)| *at == open.len()) {
+                let hashes: Vec<u64> = tokens.iter().map(|t| fnv64(&b[t.text.clone()])).collect();
+                let line = o.node.start_position().row as u32 + 1;
+                // (where it is in the file is no part of it)
+                let new: Arc<[Func]> = met.iter().map(|m| Func { line: m.line - line, prints: Arc::new(prints(m, &tokens, &hashes, b)) }).collect();
+                all.extend(new.iter().map(|f| Func { line: f.line + line, prints: f.prints.clone() }));
+                let mut lately = Lately::get().0.lock().unwrap_or_else(|e| e.into_inner());
+                if lately.len() >= LATELY {
+                    lately.clear();
+                }
+                lately.insert(key, new);
+                met.clear();
+                arrows.clear();
+                outer = None;
+            }
         }
         if c.goto_next_sibling() {
             down = true;
@@ -359,30 +494,25 @@ pub fn read(root: Node, b: &[u8]) -> Functions {
             break;
         }
     }
-    let hashes: Vec<u64> = tokens.iter().map(|t| fnv64(&b[t.text.clone()])).collect();
-    Functions { scheme: SCHEME, all: met.iter().map(|m| prints(m, &tokens, &hashes, b)).collect() }
+    Functions { scheme: SCHEME, all: all.into() }
 }
 
-fn token(n: Node, b: &[u8], string: bool, parent: &str, at: Option<&str>, binds: bool, before: Option<&[u8]>) -> Token {
+/// `member`: it stands behind a dot, or names an argument.
+fn token(n: Node, b: &[u8], string: bool, kind: u16, binds: bool, member: bool) -> Token {
     let (start, end) = (n.start_byte(), n.end_byte());
-    let behind_dot = matches!(before, Some(b"." | b"?." | b"::" | b"->"));
-    let what = match n.kind() {
-        _ if string => What::Literal,
-        "string_fragment" | "string_content" | "escape_sequence" | "number" | "integer" | "float" | "integer_literal" | "float_literal" | "int_literal" | "imaginary_literal" => What::Literal,
-        "identifier" | "shorthand_property_identifier" | "shorthand_property_identifier_pattern" | "shorthand_field_identifier" if !behind_dot && !(parent == "keyword_argument" && at == Some("name")) => What::Name,
-        "identifier" | "property_identifier" | "field_identifier" | "private_property_identifier" | "type_identifier" => What::Member,
-        _ => What::Other,
+    let what = if string || kind & is::LITERAL != 0 {
+        What::Literal
+    } else if kind & is::NAME != 0 && !member {
+        What::Name
+    } else if kind & (is::NAME | is::MEMBER) != 0 {
+        What::Member
+    } else {
+        What::Other
     };
-    // the kind of quotes says nothing
-    let text = match string {
-        true => {
-            let t = &b[start..end];
-            // (`b"x"` and `r"x"` are something else than `"x"`)
-            let quoted = t.len() > 1 && matches!(t[0], b'"' | b'\'' | b'`') && t[0] == t[t.len() - 1];
-            if quoted { start + 1..end - 1 } else { start..end }
-        }
-        false => start..end,
-    };
+    // the kind of quotes says nothing (`b"x"` and `r"x"` are something else than `"x"`)
+    let t = &b[start..end];
+    let quoted = string && t.len() > 1 && matches!(t[0], b'"' | b'\'' | b'`') && t[0] == t[t.len() - 1];
+    let text = if quoted { start + 1..end - 1 } else { start..end };
     // (`None` and `MAX` in a pattern of Rust are no new names)
     let constant = b[start].is_ascii_uppercase();
     Token { start, text, what, binds: binds && what == What::Name && !constant }
@@ -392,13 +522,14 @@ fn mix(h: u64, x: u64) -> u64 {
     (h ^ x).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29)
 }
 
-fn prints(m: &Met, tokens: &[Token], hashes: &[u64], b: &[u8]) -> Func {
+fn prints(m: &Met, tokens: &[Token], hashes: &[u64], b: &[u8]) -> Prints {
     const OWN: u64 = 1;
     const LITERAL: u64 = 2;
-    let mut own: HashMap<u64, u64> = m.whole.clone().filter(|i| tokens[*i].binds).map(|i| (hashes[i], 0)).collect();
-    // (one that calls itself calls the copy in the copy)
-    let last = last_name(&m.name);
-    own.insert(fnv64(last.as_bytes()), 0);
+    // its own names, each with its number (0: not met yet). One that calls itself calls the copy in the copy
+    let mut own: Vec<(u64, u64)> = m.whole.clone().filter(|i| tokens[*i].binds).map(|i| (hashes[i], 0)).collect();
+    own.push((fnv64(last_name(&m.name).as_bytes()), 0));
+    own.sort_unstable();
+    own.dedup();
     let mut numbered = 0;
     let (mut exact, mut shape) = (fnv64(b"function"), fnv64(b"function"));
     let mut masked: Vec<u64> = Vec::with_capacity(m.whole.len());
@@ -411,12 +542,13 @@ fn prints(m: &Met, tokens: &[Token], hashes: &[u64], b: &[u8]) -> Func {
             continue;
         }
         exact = mix(exact, h);
-        let number = own.get_mut(&h).filter(|_| t.what == What::Name).map(|n| {
-            if *n == 0 {
+        let known = if t.what == What::Name { own.binary_search_by_key(&h, |o| o.0).ok() } else { None };
+        let number = known.map(|i| {
+            if own[i].1 == 0 {
                 numbered += 1;
-                *n = numbered;
+                own[i].1 = numbered;
             }
-            *n
+            own[i].1
         });
         shape = mix(shape, number.unwrap_or(h ^ t.what as u64));
         masked.push(match t.what {
@@ -439,7 +571,7 @@ fn prints(m: &Met, tokens: &[Token], hashes: &[u64], b: &[u8]) -> Func {
         sketch.dedup();
         sketch.truncate(SKETCH);
     }
-    Func { name: m.name.clone(), line: m.line, tokens: masked.len() as u32, exact, shape, sketch: sketch.into(), uses: uses.into() }
+    Prints { name: m.name.clone(), tokens: masked.len() as u32, exact, shape, sketch: sketch.into(), uses: uses.into() }
 }
 
 #[cfg(test)]
