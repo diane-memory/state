@@ -367,3 +367,16 @@ fn the_remotes_branch_is_fetched_whatever_else_is_there() {
         s.sh("origin.git", &format!("git cat-file -e refs/heads/main:{w}.py"));
     }
 }
+
+/// Two agents in one folder, or a check that goes to another branch: that branch's work is not this one's.
+#[test]
+fn a_folder_that_went_to_another_branch_lands_nothing() {
+    let s = Shop::new("switched", &["ben", "other"]);
+    s.commit("ben", "b.py", "def b():\n    return 1\n");
+    s.commit("other", "wip.py", "def wip():\n    return 1\n");
+    s.sh("other", "git checkout -q --detach");
+    let main = s.main();
+    let (ok, text) = s.lands("ben", &["--check", "git checkout -q other"]);
+    assert!(!ok && text.contains("another branch"), "{text}");
+    assert_eq!(s.main(), main);
+}

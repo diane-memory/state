@@ -76,7 +76,7 @@ pub fn land(dir: &str, check: Option<String>, into: Option<String>, push: bool, 
     if git_busy(&root) {
         return Err("A merge or a rebase is open here. Finish it and commit, then land.".into());
     }
-    let Some(branch) = line(&["symbolic-ref", "--quiet", "--short", "HEAD"]) else { return Err("No branch is checked out here. Make one for your work: git switch -c NAME".into()) };
+    let Some(branch) = line(&["symbolic-ref", "--quiet", "HEAD"]).and_then(|b| b.strip_prefix("refs/heads/").map(String::from)) else { return Err("No branch is checked out here. Make one for your work: git switch -c NAME".into()) };
     let base = base_branch(&root);
     let target = into.unwrap_or_else(|| base.strip_prefix("origin/").unwrap_or(&base).to_string());
     if target.is_empty() {
@@ -126,13 +126,15 @@ impl Landing {
         let mut merged = String::new();
         let (mut was, mut in_vain) = (String::new(), 0);
         for _ in 0..ROUNDS {
+            self.still_there()?;
             if let Some(remote) = &self.remote {
                 self.fetch(remote)?;
             }
             let lock = Lock::take(&self.common.join(format!("{}.lock", hash_hex(self.target.as_bytes()))))?;
             let tip = self.tip()?;
             self.free_to_move()?;
-            let head = self.sha("HEAD").ok_or("this branch has no commit yet")?;
+            let own = format!("refs/heads/{}", self.branch);
+            let head = self.sha(&own).ok_or("this branch has no commit yet")?;
             if self.contains(&tip, &head) {
                 return Err(format!("{} has all of this branch already: there is nothing to land.{merged}", self.target));
             }
@@ -140,7 +142,7 @@ impl Landing {
                 self.merge(&tip)?;
                 merged = " (Your branch has the merge.)".into();
             }
-            let head = self.sha("HEAD").ok_or("HEAD is gone")?;
+            let head = self.sha(&own).ok_or("the branch is gone")?;
             // (whatever git was told, by its configuration or by a hook: main only ever goes forward)
             if !self.contains(&head, &tip) {
                 return Err(format!("{} ({}) is not in your branch, although git merged it. Nothing was moved. Look at git status and git log, commit the merge, and run this again.", self.target, short_sha(&tip)));
@@ -165,6 +167,13 @@ impl Landing {
             }
         }
         Err(format!("Others landed on {} each time in between. Nothing was moved: try again.", self.target))
+    }
+
+    /// Whether the folder is on the branch still: another agent in it, or the check, may have gone to
+    /// another one, whose work nobody asked to land.
+    fn still_there(&self) -> Result<(), String> {
+        let on = git(&self.root, &["symbolic-ref", "--quiet", "HEAD"]).unwrap_or_default();
+        if on.trim() == format!("refs/heads/{}", self.branch) { Ok(()) } else { Err(format!("This folder went to another branch meanwhile. Nothing was moved. Your work is on {}.", name(&self.branch, 100))) }
     }
 
     fn fetch(&self, remote: &str) -> Result<(), String> {
@@ -296,6 +305,7 @@ impl Landing {
             self.owe(true);
             return Err(format!("The check fails on your branch merged with {}. Nothing was moved. Your branch has the merge: repair it, commit, and run this again. The end of the check:\n{}", self.target, out.end()));
         }
+        self.still_there()?;
         // (it may have been committed to meanwhile: then this speaks for what was there)
         self.owe(false);
         self.ran = true;
