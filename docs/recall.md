@@ -61,7 +61,7 @@ model is asked.
 |---|---|---|
 | uses it | yes | the file takes the function from a file that has the recalled form in that very worktree, also through a file that hands it on |
 | a copy | yes | the same code from 30 tokens on, under whatever name and with whatever names for its variables |
-| a changed copy | yes | at least 0.6 of the text is the same, and its author, or a session of its family, had read the original before |
+| a changed copy | yes | at least 60% of the text is the same, as far as the sketches tell, and its author, or a session of its family, had read the original before |
 | looks alike | no | the same, but its author had not read the original. Only you see it |
 | changed or removed | no | in a copy or branch where the function has another form it is clean, and so is whoever calls it there |
 
@@ -77,6 +77,7 @@ Yours only you close. At most 10 recalls of one session and 100 in all are open 
 
 ## Limits
 
+- **Clean means changed, not repaired.** State sees that the text is another one, not whether it is right now.
 - **Functions and methods only**, in TypeScript and JavaScript, Python, Rust and Go. No types, values, SQL or prose.
 - **Decisions and notes cannot be recalled.** Who was shown one is not in the log: what a session read in
   its briefing or with `state_recall` is remembered for half an hour, in memory. A decision that you revoke is
@@ -91,5 +92,5 @@ Yours only you close. At most 10 recalls of one session and 100 in all are open 
   Where none has, everything that it wrote counts as its own.
 - **An older State** on a machine says nothing of functions. Files whose text another machine has are
   known all the same, others are listed as not known, which is not clean. A server older than recalls says so.
-- `STATE_WITHHOLD=api` keeps the functions of a machine to itself: they are looked at there, and the server does
-  not know them.
+- `STATE_WITHHOLD=api` keeps the functions of a machine to itself: its edits are looked at there,
+  so an agent hears of what it begins to use, but not of what it had when the recall was made.
