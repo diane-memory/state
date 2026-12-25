@@ -432,3 +432,41 @@ fn a_check_that_changed_files_does_not_count() {
     }
     assert_eq!(s.main(), main);
 }
+
+impl Shop {
+    /// `check` passes on this branch and is remembered, and nothing lands: git does not let main move.
+    fn passes(&self, w: &str, check: &str) {
+        self.hook("repo/.git/hooks/reference-transaction", "[ \"$1\" = prepared ] && grep -q ' refs/heads/main$' && exit 1\nexit 0");
+        let (ok, text) = self.lands(w, &["--check", check]);
+        assert!(!ok && text.contains("main did not move"), "{text}");
+        std::fs::remove_file(self.dir("repo/.git/hooks/reference-transaction")).unwrap();
+    }
+}
+
+/// `cargo clippy` passes where `cargo clippy -- -D warnings` fails.
+#[test]
+fn a_check_without_an_option_of_the_chosen_one_does_not_count_for_it() {
+    let s = Shop::new("narrower", &["ben"]);
+    s.commit("ben", "b.py", "def b():\n    return 1\n");
+    s.sh("repo", "mkdir ../bin && printf '#!/bin/sh\\necho ran >> ../runs\\ncase \"$*\" in *warnings*) exit 1;; esac\\n' > ../bin/cargo && chmod +x ../bin/cargo");
+    let cargo = s.dir("bin/cargo").display().to_string();
+    s.passes("ben", &format!("{cargo} clippy"));
+    let (ok, text) = s.lands("ben", &["--check", &format!("{cargo} clippy -- -D warnings")]);
+    assert!(!ok && text.contains("The check fails"), "{text}");
+    let (ok, text) = s.lands("ben", &["--check", &format!("RUN_SLOW=1 {cargo} clippy")]);
+    assert!(ok && runs(&s) == 3, "{text}");
+}
+
+/// `npm test` is another check in each folder of a project.
+#[test]
+fn a_check_counts_for_the_folder_it_ran_in() {
+    let s = Shop::new("folders", &["ben"]);
+    s.sh("ben", "mkdir api web");
+    s.commit("ben", "api/check.py", "print('ok')\n");
+    s.commit("ben", "web/check.py", "raise SystemExit('web is broken')\n");
+    s.passes("ben/api", "python3 check.py");
+    let (ok, text) = s.lands("ben/web", &["--check", "python3 check.py"]);
+    assert!(!ok && text.contains("web is broken"), "{text}");
+    let (ok, text) = s.lands("ben/api", &["--check", "python3 check.py"]);
+    assert!(ok, "{text}");
+}

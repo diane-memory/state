@@ -73,9 +73,14 @@ fn as_line(command: &Command) -> Option<String> {
 }
 
 /// What a line of shell checks, as `Outcome::here` has it; the line itself, when it is no check that State
-/// knows, or several.
+/// knows, or several, or when more than the check decides how it ends (`pytest || true`, `SLOW=1 pytest`).
 pub fn as_check(line: &str) -> String {
     let all = crate::shell::commands(line);
+    let plain = line.replace("&&", " ").replace(">&", " ").replace("&>", " ");
+    let set = |c: &Command| c.words.first().is_some_and(|w| w.split_once('=').is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')));
+    if plain.contains([';', '&', '\n', '!']) || plain.contains("||") || all.iter().any(set) {
+        return line.trim().to_string();
+    }
     let mut checks = all.iter().filter_map(|c| Some((c, check(c)?)));
     match (checks.next(), checks.next()) {
         (Some((c, what)), None) if c.dir.as_os_str().is_empty() => what,
@@ -243,7 +248,7 @@ fn program(command: &str) -> &str {
 /// Whether `failed` passes too when `passed` does: the same command, or a wider one (`cargo test`
 /// for `cargo test cart`, not for `cargo test --workspace`). Tests of a compiled language that pass
 /// were built.
-pub fn covers(passed: &str, failed: &str) -> bool {
+fn covers(passed: &str, failed: &str) -> bool {
     if passed == failed || program(passed) != program(failed) {
         return passed == failed;
     }
@@ -254,6 +259,14 @@ pub fn covers(passed: &str, failed: &str) -> bool {
     // (`tests` has `tests/cart.py::test_total`)
     let below = |w: &str| theirs.iter().any(|t| t.strip_prefix(w.trim_end_matches('/')).is_some_and(|r| r.starts_with('/')) && !w.starts_with('-'));
     !more && ours.iter().all(|w| theirs.contains(w) || QUIET.contains(&w.as_str()) || built && w == "test" || below(w))
+}
+
+/// Whether a check that passed stands for another one that was asked for, so that it need not run. That one
+/// may name a part of it, but have no option of its own: what those ask for (`clippy -- -D warnings`,
+/// `pytest --runslow`) nobody saw pass.
+pub fn speaks_for(passed: &str, asked: &str) -> bool {
+    let own = |w: &str| w.starts_with('-') && !QUIET.contains(&w) && !passed.split(' ').any(|p| p == w);
+    covers(passed, asked) && !asked.split(' ').any(own)
 }
 
 /// Which of two checks says more: the one that has the other in it; tests before others; one of everything

@@ -538,3 +538,31 @@ fn a_copy_without_its_packages_breaks_no_commit() {
     let said = t.ran("ben", "ls", 0, "");
     assert!(said.contains("Cannot find module 'zod'"), "{said}");
 }
+
+#[test]
+fn which_check_speaks_for_which() {
+    use crate::broken::{as_check, speaks_for};
+    for (passed, asked, is) in [
+        ("pytest", "pytest tests/test_cart.py", true),
+        ("pytest -q", "pytest", true),
+        ("pytest", "pytest -v", true),
+        ("cargo test", "cargo build", true),
+        ("pytest tests", "pytest", false),
+        ("cargo clippy", "cargo clippy -- -D warnings", false),
+        ("pytest", "pytest --runslow", false),
+        ("npm test", "npm test -- --coverage", false),
+        ("npm test", "cd web && npm test", false),
+    ] {
+        assert_eq!(speaks_for(passed, asked), is, "{passed} for {asked}");
+    }
+    for (line, check) in [
+        ("python -m pytest -q 2>&1 | tail -5", "python -m pytest -q"),
+        (". .venv/bin/activate && pytest", "pytest"),
+        ("cd web && npm test", "cd web && npm test"),
+        ("pytest || true", "pytest || true"),
+        ("pytest; true", "pytest; true"),
+        ("SLOW=1 pytest", "SLOW=1 pytest"),
+    ] {
+        assert_eq!(as_check(line), check, "{line}");
+    }
+}

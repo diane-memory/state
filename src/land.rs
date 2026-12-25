@@ -42,8 +42,7 @@ pub fn run(args: &[String]) {
 
 /// A branch on its way.
 struct Landing {
-    /// the folder it was called in, and the worktree's
-    dir: String,
+    /// the worktree's folder
     root: String,
     branch: String,
     /// the branch it goes to: `main`, and the remote that is pushed to
@@ -93,13 +92,15 @@ pub fn land(dir: &str, check: Option<String>, into: Option<String>, push: bool, 
     let seen = Known::read(&root, Known::SEEN);
     let own = Known::read(&root, Known::CHECKED);
     let named = |run: String, how: &str| (Check { command: crate::broken::as_check(&run), run }, how.to_string());
-    let check = check.filter(|c| !c.trim().is_empty()).map(|c| named(c, "as you gave it"))
+    // (one that is given is meant for the folder it is given in: `npm test` is another in each)
+    let below = git(dir, &["rev-parse", "--show-prefix"]).map(|p| p.trim_end_matches(['\n', '/']).to_string()).filter(|p| !p.is_empty()).map(|p| format!("cd {} && ", crate::shell::quoted(&p))).unwrap_or_default();
+    let check = check.filter(|c| !c.trim().is_empty()).map(|c| named(format!("{below}{c}"), "as you gave it"))
         .or_else(|| line(&["config", "state.check"]).map(|c| named(c, "from git config state.check")))
         .or_else(|| seen.check.clone().map(|c| (c, "the one State saw pass here".to_string())));
     let light = !off() && !off_here(&root);
     let mut passed = [seen.passed, own.passed].concat();
     passed.sort_by_key(|p| p.ts);
-    let mut l = Landing { dir: dir.to_string(), root, branch, target, remote, common, check, passed, update_folder, light, ran: false, stands: None };
+    let mut l = Landing { root, branch, target, remote, common, check, passed, update_folder, light, ran: false, stands: None };
     l.go()
 }
 
@@ -273,7 +274,7 @@ impl Landing {
     fn need(&self, head: &str, tip: &str) -> Need {
         let owed = self.owed();
         // the last pass that speaks for this branch's work, by the check that counts (or a wider one)
-        let counts = |p: &&Passed| self.check.as_ref().is_none_or(|(c, _)| crate::broken::covers(&p.command, &c.command)) && owed.is_none_or(|since| p.ts > since);
+        let counts = |p: &&Passed| self.check.as_ref().is_none_or(|(c, _)| crate::broken::speaks_for(&p.command, &c.command)) && owed.is_none_or(|since| p.ts > since);
         let ran = self.stands.as_ref().map(|(passed, _)| passed.clone());
         let pass = ran.or_else(|| self.passed.iter().rev().filter(counts).find_map(|p| p.holds(&self.root)));
         if owed.is_some() && pass.is_none() {
@@ -327,9 +328,7 @@ impl Landing {
         // (`pytest | tail -5` fails when pytest does)
         let (shell, options): (&str, &[&str]) = if Path::new("/bin/bash").exists() { ("/bin/bash", &["-o", "pipefail", "-c"]) } else { ("/bin/sh", &["-c"]) };
         let to = |f: &File| f.try_clone().map(Stdio::from).map_err(|e| e.to_string());
-        // (one that was given is run where it was given, the others know the root)
-        let dir = if how.starts_with("as you") { &self.dir } else { &self.root };
-        let done = std::process::Command::new(shell).args(options).arg(&check.run).current_dir(dir).stdin(Stdio::null()).stdout(to(&out.0)?).stderr(to(&out.0)?).status().map_err(|e| format!("{shell} does not run: {e}"))?;
+        let done = std::process::Command::new(shell).args(options).arg(&check.run).current_dir(&self.root).stdin(Stdio::null()).stdout(to(&out.0)?).stderr(to(&out.0)?).status().map_err(|e| format!("{shell} does not run: {e}"))?;
         if !done.success() {
             self.owe(true);
             return Err(format!("The check fails on your branch merged with {}. Nothing was moved. Your branch has the merge: repair it, commit, and run this again. The end of the check:\n{}", self.target, out.end()));
