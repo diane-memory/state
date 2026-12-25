@@ -111,7 +111,8 @@ The worker tools also work: for example `state_tell` sends a directive to one ag
 - a task held by a quiet agent;
 - uncommitted work left by a quiet agent;
 - an agent with three or more failing tool calls in 15 minutes;
-- a note that needs a check, and a blocked task.
+- a note that needs a check, and a blocked task;
+- a test or an error that three agents or more met and nobody got to pass, once, with the note that speaks of it. Where many tests fail that way they are one item.
 
 When everyone involved has ended or been silent for six hours, an item that is not urgent joins a single line for its repository, "14 things left in shop by work that stopped". Ask for `all` to see them one by one.
 

@@ -11,8 +11,10 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use tree_sitter::{Language, Node, Parser, Tree};
 
+pub mod functions;
 mod go;
 mod js;
+pub mod parts;
 mod python;
 mod rust;
 
@@ -48,6 +50,7 @@ pub struct Facts {
     /// Rust: what a first path segment stands for here: `mod user;` → self::user, a `use`d name
     /// → its path
     pub local: BTreeMap<String, Vec<String>>,
+    pub functions: functions::Functions,
 }
 
 /// The types a route's handler names: of what it takes from a request, and of what it sends back.
@@ -118,7 +121,7 @@ type Members = HashMap<String, BTreeSet<String>>;
 /// A local name → the import it came from (index in `Facts::imports`) and its name there.
 type Locals = HashMap<String, (usize, String)>;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Lang {
     Ts,
     Tsx,
@@ -152,21 +155,33 @@ fn parse(l: Lang, src: &str) -> Option<Tree> {
     })
 }
 
-/// None: a language without a grammar here (the caller falls back to its own scan).
-pub fn facts(ext: &str, src: &str) -> Option<Facts> {
-    let (lang, code) = match ext {
+/// The grammar for a file's extension, and the text it reads: of a single-file component the
+/// `<script>` blocks, at their own offsets. None: a language without a grammar here.
+fn reads_as(ext: &str, src: &str) -> Option<(Lang, String)> {
+    Some(match ext {
         "ts" | "mts" | "cts" => (Lang::Ts, src.to_string()),
         "tsx" | "js" | "jsx" | "mjs" | "cjs" => (Lang::Tsx, src.to_string()),
-        // single-file components: the <script> blocks, at their own offsets
         "vue" | "svelte" => (Lang::Tsx, js::script_blocks(src)),
         "py" | "pyi" => (Lang::Py, src.to_string()),
         "rs" => (Lang::Rs, src.to_string()),
         "go" => (Lang::Go, src.to_string()),
         _ => return None,
-    };
+    })
+}
+
+/// None: a language without a grammar here (the caller falls back to its own scan).
+pub fn facts(ext: &str, src: &str) -> Option<Facts> {
+    let (lang, code) = reads_as(ext, src)?;
     let tree = parse(lang, &code)?;
-    let root = tree.root_node();
-    let b = code.as_bytes();
+    let mut f = facts_of(tree.root_node(), code.as_bytes(), lang, ext);
+    // (a stub has no bodies)
+    if ext == "pyi" {
+        f.functions = Default::default();
+    }
+    Some(f)
+}
+
+fn facts_of(root: Node, b: &[u8], lang: Lang, ext: &str) -> Facts {
     let mut f = Facts { broken: root.has_error(), ..Default::default() };
     match lang {
         Lang::Ts | Lang::Tsx => js::read(root, b, ext == "vue", &mut f),
@@ -174,7 +189,8 @@ pub fn facts(ext: &str, src: &str) -> Option<Facts> {
         Lang::Rs => rust::read(root, b, &mut f),
         Lang::Go => go::read(root, b, &mut f),
     }
-    Some(f)
+    f.functions = functions::read(root, b, lang);
+    f
 }
 
 fn text<'a>(n: Node, b: &'a [u8]) -> &'a str {
@@ -342,30 +358,34 @@ fn built_string(a: Node, b: &[u8]) -> Option<String> {
 
 /// The source with the given node kinds replaced by spaces (newlines kept).
 fn blank(root: Node, b: &[u8], kinds: &[&str]) -> String {
+    let of = root.language();
+    let kinds: Vec<u16> = (0..of.node_kind_count() as u16).filter(|id| of.node_kind_for_id(*id).is_some_and(|k| kinds.contains(&k))).collect();
     let mut out = b.to_vec();
-    let mut stack = vec![root];
-    while let Some(n) = stack.pop() {
-        if kinds.contains(&n.kind()) {
+    each(root, |n| {
+        if kinds.contains(&n.kind_id()) {
             for x in &mut out[n.start_byte()..n.end_byte()] {
                 if *x != b'\n' {
                     *x = b' ';
                 }
             }
-            continue;
         }
-        stack.extend(kids(n));
-    }
+    });
     String::from_utf8_lossy(&out).to_string()
 }
 
 /// Every node of the tree, depth first.
 fn each<'t>(root: Node<'t>, mut f: impl FnMut(Node<'t>)) {
-    let mut stack = vec![root];
-    while let Some(n) = stack.pop() {
-        f(n);
-        let mut k = kids(n);
-        k.reverse();
-        stack.extend(k);
+    let mut c = root.walk();
+    loop {
+        f(c.node());
+        if c.goto_first_child() {
+            continue;
+        }
+        while !c.goto_next_sibling() {
+            if !c.goto_parent() {
+                return;
+            }
+        }
     }
 }
 

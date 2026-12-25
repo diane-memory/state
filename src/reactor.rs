@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn notify(agent: &str, kind: &str, severity: &str, text: String, refs: Vec<String>, key: String) -> Body {
     Body::Notified {
-        n: Notification { id: String::new(), agent: agent.into(), kind: kind.into(), severity: severity.into(), text, refs, created: now_ms(), acked: false, key, from: None },
+        n: Notification { id: String::new(), agent: agent.into(), kind: kind.into(), severity: severity.into(), text, refs, created: now_ms(), acked: false, key, from: None, parts: vec![] },
     }
 }
 
@@ -218,7 +218,11 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
         // git brought the file in line with a commit (a pull, a rebase, a checkout): the worktree
         // caught up with others' work, nobody edited anything
         Body::Touched { via, resource, worktree, .. } if via == "sync" => caught_up(s, idx, resource, worktree.as_deref(), &mut out),
-        Body::Touched { agent, resource, action, file, worktree, .. } => touched(s, idx, now, agent, resource, action, file.as_ref(), worktree.as_deref(), &mut out),
+        Body::Touched { agent, resource, action, file, worktree, recalled, .. } => {
+            touched(s, idx, now, agent, resource, action, file.as_ref(), worktree.as_deref(), &mut out);
+            crate::recall::met(s, agent, recalled, &mut out);
+        }
+        Body::RecallClosed { id, .. } => crate::recall::over(s, id, &mut out),
         Body::ConflictChecked { id, agent, verdict, evidence } => api_news::checked(s, idx, id, agent, verdict, evidence, &mut out),
         Body::ContractChanged { agent, resource, .. } => {
             api_news::changed(s, idx, ev, &mut out);
@@ -286,7 +290,7 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
             merges(s, wt, &mut out);
         }
         // (whoever knew of the change hears that it was taken back, which says it all)
-        Body::ConflictResolved { note, .. } if note == TAKEN_BACK => {}
+        Body::ConflictResolved { id, note, .. } if note == TAKEN_BACK => unchecked(s, id, &mut out),
         Body::ConflictResolved { id, by, note } => closed(s, id, by, note, &mut out),
         _ => {}
     }
@@ -595,6 +599,27 @@ fn planned(s: &State, idx: &Index, now: Ms, agent: &str, text: &str, resources: 
     }
 }
 
+/// The agents that State told a word of the human which says all that this decision says.
+fn heard_from_the_human<'a>(s: &'a State, now: Ms, d: &Decision) -> BTreeSet<&'a String> {
+    // (many were told the same: each text is read once)
+    let mut says: BTreeMap<&str, bool> = BTreeMap::new();
+    let words = s.notifications.values().filter(|n| n.from.as_deref() == Some("human") && n.created > now - crate::housekeeping::DAY);
+    words.filter(|n| {
+        // (State's own words around it are none of the human's: `Your human writes: "…"`, and what
+        // follows the quotation is about the one it is told to)
+        let word = n.text.rfind('"').map_or(n.text.as_str(), |end| &n.text[..end]);
+        let word = word.split_once(" writes: \"").map_or(word, |x| x.1);
+        *says.entry(word).or_insert_with(|| crate::agree::says_no_more(&crate::agree::Statement { title: word, choice: "", why: "", scope: &[] }, &d.statement()))
+    }).map(|n| &n.agent).collect()
+}
+
+/// Whether State told everybody whom this decision would concern the same as a word of the human.
+pub(crate) fn all_heard_it(s: &State, idx: &Index, d: &Decision) -> bool {
+    let now = now_ms();
+    let heard = heard_from_the_human(s, now, d);
+    !heard.is_empty() && audience(s, idx, d, now).iter().all(|a| s.same_family(a, &d.by) || heard.contains(a))
+}
+
 /// A decision was made: whoever chose otherwise on the topic hears that the two disagree, and the
 /// agents it concerns hear of it.
 fn decided(s: &State, idx: &Index, now: Ms, d: &Decision, out: &mut Vec<Body>) {
@@ -614,7 +639,7 @@ fn decided(s: &State, idx: &Index, now: Ms, d: &Decision, out: &mut Vec<Body>) {
                 continue;
             }
             let (Some(theirs), Some(choice)) = (&o.choice, &d.choice) else { continue };
-            if crate::memory::same(theirs, choice) {
+            if crate::memory::same(theirs, choice) || crate::agree::go_together(&o.statement(), &d.statement()) {
                 continue;
             }
             let key = format!("contra:{}:{}", o.id, d.id);
@@ -628,6 +653,9 @@ fn decided(s: &State, idx: &Index, now: Ms, d: &Decision, out: &mut Vec<Body>) {
             }
         }
     }
+    // (nor is what the human told them)
+    let heard = if is_operator(&d.by) { BTreeSet::new() } else { heard_from_the_human(s, now, d) };
+    told.extend(heard);
     // a human's decision changes work already under way: it goes out on the next step;
     // an agent's waits for the others' next digest
     let sev = if is_operator(&d.by) { "high" } else { "info" };
@@ -665,15 +693,19 @@ fn no_longer_holds(s: &State, idx: &Index, now: Ms, actor: &str, id: &String, st
     let new = by.and_then(|b| s.decisions.get(b));
     // (a decision made to replace this one says so itself to those it concerns: reactions to it, above)
     let told = new.filter(|n| n.supersedes.as_ref() == Some(id)).map(|n| audience(s, idx, n, now)).unwrap_or_default();
+    // (who made the same decision after it has none of its own: this one is what it goes by)
+    let confirmed: BTreeSet<&str> = d.confirmed_by().collect();
     let mut to = audience(s, idx, d, now);
+    to.extend(confirmed.iter().map(|a| a.to_string()));
     to.retain(|a| !told.contains(a));
     to.insert(d.by.clone());
     for a in to.iter().filter(|a| live(s, a) && !is_operator(a) && !unheard.contains(a) && actor != a.as_str() && by != Some(a)) {
-        let mine = *a == d.by;
-        let title = quote(&d.title);
+        let also = confirmed.contains(a.as_str());
+        let mine = *a == d.by || also;
+        let title = format!("{}{}", quote(&d.title), if also { ", which you confirmed," } else { "" });
         let text = match new {
             Some(n) if n.by == *a => continue,
-            Some(n) => format!("{} {id} {title} was replaced by {}: {} ({}).", if mine { "Your decision" } else { "Decision" }, s.agent_label(&n.by), quote(&n.title), n.id),
+            Some(n) => format!("{} {id} {title} was replaced by {}: {} ({}).", if mine && !also { "Your decision" } else { "Decision" }, s.agent_label(&n.by), quote(&n.title), n.id),
             None => format!("Decision {id} {title} no longer holds: {} marked it {status}.", if by.is_some_and(|b| is_operator(b)) { "your human" } else { "the author" }),
         };
         // its author, and whoever the human told, would go on following it
@@ -747,9 +779,12 @@ fn written(s: &State, ev: &Event, from: &str, to: Option<&String>, text: &str, o
     // a human's word, or a message addressed to you, is urgent; an agent's word to everyone
     // is news (with many agents, broadcasts would otherwise interrupt everyone constantly)
     let severity = if human || to.is_some() { "high" } else { "info" };
+    // (what an agent tells everyone its colleagues pass on to their subagents if it concerns those; a
+    // human's "stop" has to reach whoever is at work, and a session that waits for its subagents reads late)
+    let told = |a: &&Agent| human || s.lead_of(a).is_none_or(|lead| lead.status == "ended");
     let targets: Vec<String> = match to {
         Some(a) => vec![a.clone()],
-        None => s.active_agents().filter(|a| a.id != from && s.agent_label(&a.id) != from).map(|a| a.id.clone()).collect(),
+        None => s.active_agents().filter(told).filter(|a| a.id != from && s.agent_label(&a.id) != from).map(|a| a.id.clone()).collect(),
     };
     let words = quote_to(text, crate::words::MESSAGE);
     for a in targets.into_iter().filter(|a| !is_operator(a)) {
@@ -907,9 +942,17 @@ fn merges(s: &State, wt: &Worktree, out: &mut Vec<Body>) {
     }
 }
 
+/// That a file does not match a change yet is no longer known to be true: who has not heard it is spared it.
+pub(crate) fn unchecked(s: &State, id: &str, out: &mut Vec<Body>) {
+    let check = format!("check:{id}");
+    let agents = s.conflicts.get(id).into_iter().flat_map(|c| &c.agents);
+    out.extend(agents.filter(|a| s.undelivered(a, &check).is_some()).map(|a| notify(a, "withdrawn", "info", String::new(), vec![], check.clone())));
+}
+
 /// A problem is over: the others it was about hear so.
 fn closed(s: &State, id: &String, by: &str, note: &str, out: &mut Vec<Body>) {
     if let Some(c) = s.conflicts.get(id) {
+        unchecked(s, id, out);
         let key = format!("c:{}", c.key);
         for a in &c.agents {
             // (what is over by itself asks nothing of the human)

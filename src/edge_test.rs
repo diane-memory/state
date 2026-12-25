@@ -46,7 +46,7 @@ fn stub(answer: impl Fn(&str, Value) -> (u16, String) + Send + Sync + 'static) -
 }
 
 /// Wait for it. (A minute is for ever here.)
-fn until(what: &str, ok: impl Fn() -> bool) {
+pub(crate) fn until(what: &str, ok: impl Fn() -> bool) {
     let t = Instant::now();
     while !ok() {
         assert!(t.elapsed() < Duration::from_secs(60), "waited too long for: {what}");
@@ -112,7 +112,7 @@ fn a_step_the_cloud_cannot_read_goes_alone() {
 }
 
 /// State's own cloud on a local port, with one workspace: (its URL, the server).
-fn cloud(name: &str) -> (String, Arc<crate::cloud::Cloud>) {
+pub(crate) fn cloud(name: &str) -> (String, Arc<crate::cloud::Cloud>) {
     let c = crate::cloud::Cloud::open(tmp(name)).unwrap();
     let (ws, _) = c.accounts.lock().unwrap().create_workspace("team").unwrap();
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -127,7 +127,7 @@ fn cloud(name: &str) -> (String, Arc<crate::cloud::Cloud>) {
 }
 
 /// An edge of the workspace at `url` with its up and down links running.
-fn edge(url: &str, c: &crate::cloud::Cloud, name: &str) -> (Arc<Engine>, Arc<Follower>) {
+pub(crate) fn edge(url: &str, c: &crate::cloud::Cloud, name: &str) -> (Arc<Engine>, Arc<Follower>) {
     let token = c.accounts.lock().unwrap().create_token("team", name, "operator").unwrap();
     let (e, f) = (Engine::open_edge(&tmp(name), name).unwrap(), Follower::new(url, &token, name));
     *e.follower.lock().unwrap() = Some(f.clone());
@@ -152,7 +152,7 @@ fn hook(e: &Arc<Engine>, cwd: &str, event: &str, v: Value) -> String {
     hook_of(e, "s1", cwd, event, v)
 }
 
-fn hook_of(e: &Arc<Engine>, session: &str, cwd: &str, event: &str, mut v: Value) -> String {
+pub(crate) fn hook_of(e: &Arc<Engine>, session: &str, cwd: &str, event: &str, mut v: Value) -> String {
     v["session_id"] = json!(session);
     v["cwd"] = json!(cwd);
     v["hook_event_name"] = json!(event);
@@ -681,6 +681,53 @@ fn a_broken_commit_is_told_on_another_machine() {
     assert!(said.contains("passed again for"), "{said}");
 }
 
+/// A failure that agents of three machines met: each hears of the others by its own output, and the
+/// name of the test, the error and the command stay where they are. A note is found where it fails.
+#[test]
+fn a_known_failure_is_told_on_another_machine_and_its_name_is_not() {
+    let (url, c) = cloud("known");
+    let machines = ["laptop", "desk", "tower"].map(|name| edge(&url, &c, name).0);
+    let first = repo(tmp("known-0"));
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).output().unwrap().status.success(), "{args:?}");
+    git(&["-C", &first, "remote", "add", "origin", "https://git.example/team/shop.git"]);
+    let folders = [1, 2, 3].map(|i| {
+        let at = tmp(&format!("known-{i}")).join("shop").to_string_lossy().to_string();
+        git(&["clone", "-q", &first, &at]);
+        git(&["-C", &at, "remote", "set-url", "origin", "https://git.example/team/shop.git"]);
+        // (with something uncommitted, so that it is no word on the commit)
+        std::fs::write(PathBuf::from(&at).join(format!("work{i}.ts")), "export const x = 1;\n").unwrap();
+        at
+    });
+    let sessions = ["ana", "ben", "cleo"];
+    (0..3).for_each(|i| drop(hook_of(&machines[i], sessions[i], &folders[i], "SessionStart", json!({}))));
+    let mut scan = crate::scan::TestScanner::new();
+    let mut fails = |i: usize| {
+        let out = "tests/test_acme.py:9: AssertionError\nE   AssertionError: 3 not less than 2, says margin_of_acme\nFAILED tests/test_acme.py::test_margin_of_acme\n1 failed";
+        let said = hook_of(&machines[i], sessions[i], &folders[i], "PostToolUse", json!({"tool_name": "Bash", "tool_input": {"command": "pytest tests/test_acme.py | tail"}, "tool_response": {"stdout": out}}));
+        scan.scan(&machines[i], &folders[i]);
+        said
+    };
+    let met = |e: &Engine| e.read(|s| s.worktrees.values().flat_map(|w| w.fails.iter().flat_map(|f| f.met.iter().map(|m| m.by.clone()))).collect::<std::collections::BTreeSet<_>>().len());
+    fails(0);
+    until("the second machine to know", || met(&machines[1]) == 1);
+    let said = fails(1);
+    assert!(said.contains("test_margin_of_acme fails for") && said.contains("too (first"), "{said}");
+    until("the third machine to know", || met(&machines[2]) == 2);
+    // a note that ana wrote is matched on cleo's machine, with who met it
+    crate::rpc::call(&machines[0], "memory.remember", &json!({"agent": crate::sessions::agent_id("claude", "ana"), "title": "test_margin_of_acme fails since the prices moved", "body": "Run tools/prices.py first.", "anchors": ["tests/test_acme.py"]})).unwrap();
+    until("the note to arrive", || machines[2].read(|s| !s.memories.is_empty()));
+    let said = fails(2);
+    assert!(said.contains("There is a note on this failure of test_margin_of_acme") && said.contains("2 others met it") && said.contains("Run tools/prices.py first."), "{said}");
+    // the team's server has who and when, and no names
+    let team = c.engine("team").unwrap();
+    until("the server to know", || met(&team) == 3);
+    let rows = team.read(|s| serde_json::to_string(&s.worktrees.values().map(|w| &w.fails).collect::<Vec<_>>()).unwrap());
+    assert!(!rows.contains("acme") && !rows.contains("AssertionError") && rows.contains("\"#"), "{rows}");
+    let items: Vec<Value> = crate::attention::queue(&team).into_iter().filter(|v| v["kind"] == "Fails for several agents").collect();
+    assert!(items.len() == 1 && items[0]["title"] == "One test or build (its name stays on their machines) fails for 3 agents, and nobody has got it to pass", "{items:?}");
+    assert!(items[0]["detail"].as_str().unwrap().contains("Run tools/prices.py first."), "{items:?}");
+}
+
 /// The cloud does not have the names in a file's text, so it cannot tell who reads a field two files
 /// away: it tells nobody, not everybody.
 #[test]
@@ -1026,14 +1073,14 @@ fn a_file_the_human_freezes_from_its_folder_is_frozen_on_a_connected_machine() {
 }
 
 /// Another clone of the team's shop, as each machine has one.
-fn clone_of_shop(name: &str) -> String {
+pub(crate) fn clone_of_shop(name: &str) -> String {
     let r = repo(tmp(name));
     assert!(std::process::Command::new("git").args(["-C", &r, "remote", "add", "origin", "https://git.example/team/shop.git"]).status().unwrap().success());
     r
 }
 
 /// An agent writes a file, and its hook says so.
-fn edit(e: &Arc<Engine>, who: &str, dir: &str, rel: &str, text: &str) {
+pub(crate) fn edit(e: &Arc<Engine>, who: &str, dir: &str, rel: &str, text: &str) {
     let path = PathBuf::from(dir).join(rel);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, text).unwrap();
@@ -1390,7 +1437,8 @@ fn an_agent_without_a_machine_is_somebody_where_it_works() {
     let team = c.engine("team").unwrap();
     until("the session and its files", || e.read(|s| s.agents.contains_key(&ana)) && !team.index.read().unwrap().files.is_empty());
     remote_tool(&url, &bot, "state_intend", json!({"text": "round the prices", "resources": ["price.ts"]}));
-    until("ana's machine to know of it", || e.read(|s| s.agents.len() == 2));
+    // (first that there is one, and with the next event where it works)
+    until("ana's machine to know of it", || e.read(|s| s.agents.len() == 2 && s.agents.values().all(|a| a.repo.is_some())));
     let mut wrong = vec![];
     let said = crate::rpc::call(&e, "state.sync", &json!({"agent": ana})).unwrap()["text"].as_str().unwrap().to_string();
     if said.contains("no other agent works here") {
@@ -1754,7 +1802,7 @@ fn profile_ten_machines_come_back() {
         let mut bodies = vec![Body::AgentSeen { agent: me.clone(), kind: "claude".into(), name: me.clone(), session: format!("s{m}"), cwd: wt.clone(), repo: Some("shop~1".into()), worktree: Some(wt.clone()), branch: Some("main".into()) }];
         for i in 0..400 {
             let n = (i * 37 + m * 1000) % FILES;
-            bodies.push(Body::Touched { agent: me.clone(), resource: format!("file:shop~1/{}", rel(n)), action: if i % 4 == 0 { "write" } else { "read" }.into(), file: None, worktree: Some(wt.clone()), via: String::new() });
+            bodies.push(Body::Touched { agent: me.clone(), resource: format!("file:shop~1/{}", rel(n)), action: if i % 4 == 0 { "write" } else { "read" }.into(), file: None, worktree: Some(wt.clone()), via: String::new(), recalled: vec![] });
         }
         for i in 0..30 {
             let n = i + m * 5;

@@ -261,6 +261,43 @@ def the_humans_decision_is_the_humans(srv):
     expect(srv.snapshot()["state"]["decisions"][d]["status"] == "superseded", "an operator could not replace it")
 
 
+@check("M-DEC-6", "M-DEC-1", "M-DEC-4")
+def a_decision_in_other_words_is_not_lost(srv):
+    a, b = srv.agent(), srv.agent()
+    new, old = srv.uniq("gross").replace("-", "_") + "_rate", srv.uniq("with").replace("-", "_") + "_tax"
+    topic = srv.uniq("rates")
+    first = srv.ok("decision.record", {"title": f"New documents take {new}(); {old} stays unchanged for reprints", "topic": topic, "choice": f"{new}()"}, a)
+    before = srv.version()
+    r = srv.ok("decision.record", {"title": f"New documents use {new}(), not {old}()", "topic": topic, "choice": new}, b)
+    if r.get("duplicate"):
+        expect(r["id"] == first["id"] and r["first"]["title"].startswith("New documents take"), f"merged without the first one's text: {r}")
+        ev = [e["body"] for e in srv.events_since(before) if e["body"]["type"].startswith("decision")]
+        expect(ev == [{"type": "decision_status", "id": first["id"], "status": "active", "by": b.id}], f"who confirmed it: {ev}")
+        kept = srv.ok("decision.record", {"title": f"New documents use {new}(), not {old}()", "topic": topic, "choice": new, "separate": True}, b)
+        expect(not kept.get("duplicate") and kept["id"] != first["id"], f"not kept apart: {kept}")
+        expect(not kept["conflicts"], f"two that agree are called a disagreement: {kept}")
+    for title, choice in [(f"New documents take {old}(); {new} stays for reprints", f"{old}() for new documents"), (f"Documents take {new}()", f"{new}() for documents"), (f"New documents take {new}() from 2027", f"{new}() from 2027"), (f"New documents take {new}() before rounding", f"{new}() before rounding")]:
+        r = srv.ok("decision.record", {"title": title, "topic": srv.uniq("t"), "choice": choice}, b)
+        expect(not r.get("duplicate") and r["id"] != first["id"], f"{title!r} was taken for the first: {r}")
+
+
+@check("M-DEC-7")
+def what_the_human_said_is_not_told_twice(srv):
+    op, cwd = Operator(srv), f"/conformance/{srv.uniq('shop')}"
+    a, b = srv.agent(cwd=cwd), srv.agent(cwd=cwd)
+    f = srv.uniq("price").replace("-", "_") + "_rounded"
+    srv.ok("note.send", {"text": f"New documents take {f}() from now on"}, op)
+    before = srv.version()
+    p = {"title": f"New documents take {f}()", "rationale": "The human said so"}
+    r = srv.ok("decision.record", p, a)
+    told = [e["body"]["n"] for e in srv.events_since(before) if e["body"]["type"] == "notified" and e["body"]["n"]["agent"] == b.id]
+    expect(not told, f"told again what the human told it: {told}")
+    if r.get("said") == "human":
+        expect(r["id"] is None and srv.version() == before, f"something was recorded: {r}")
+        r = srv.ok("decision.record", dict(p, separate=True), a)
+    expect(r["id"], f"not recorded: {r}")
+
+
 @check("M-DEC-1", "M-DEC-3")
 def the_human_may_say_what_an_agent_decided(srv):
     op, a = Operator(srv), srv.agent()
@@ -341,6 +378,23 @@ def opposite_notes_stay_apart(srv):
         r = srv.ok("memory.remember", {"title": f"{w} {one}", "body": f"Seen twice: {one}."}, a)
         r2 = srv.ok("memory.remember", {"title": f"{w} {other}", "body": f"Seen twice: {other}."}, b)
         expect(r2["merged"] is False and r2["id"] != r["id"], f"{one!r} and {other!r} became one note: {r2}")
+
+
+@check("M-MEM-7")
+def a_note_on_a_failure_is_not_lost(srv):
+    a, b = srv.agent(), srv.agent()
+    test = f"test_total_of_{srv.uniq('cart').replace('-', '_')}"
+    first = {"title": f"{test} fails when it runs alone", "body": "Also at the base commit f2848cc."}
+    r = srv.ok("memory.remember", first, a)
+    again = {"title": f"{test} fails when run alone", "body": "Seen at 3067a5e too, so no change of ours caused it."}
+    r2 = srv.ok("memory.remember", again, b)
+    if r2["merged"]:
+        expect(r2["id"] == r["id"] and r2["first"]["title"] == first["title"] and r2["first"]["body"] == first["body"], f"merged without the first one's text: {r2}")
+    kept = srv.ok("memory.remember", dict(again, separate=True), b)
+    expect(kept["merged"] is False or not r2["merged"], f"not kept apart: {kept}")
+    for title, body in [(f"{test} fails with the whole suite", ""), (f"{test} fails when it runs alone", "Import prices.py first."), (f"{test} no longer fails when it runs alone", ""), (f"{test} fails when it runs alone", "Fixed on main.")]:
+        r3 = srv.ok("memory.remember", {"title": title, "body": body}, b)
+        expect(r3["merged"] is False and r3["id"] != r["id"], f"{title!r} {body!r} was taken for the first: {r3}")
 
 
 @check("M-MEM-5", "M-MEM-6")

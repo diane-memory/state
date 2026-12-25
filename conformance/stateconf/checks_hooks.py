@@ -423,6 +423,87 @@ def a_broken_commit_is_told_once_to_who_has_it(srv):
         repo.close()
 
 
+@check("HOOK-21", profiles=("local",), needs=("shared_fs",))
+def what_landed_is_held_against_the_branch(srv):
+    repo = Repo(srv, ["a", "u"], {"server/price.ts": "export function price(n: number) { return n }\n"})
+    try:
+        A, B = repo.agent("claude", "a"), repo.agent("claude", "u")
+        me = "git -c user.email=conformance@example.invalid -c user.name=conformance"
+
+        def sh(agent, w, cmd, out=None):
+            """The line about what landed, if there is one: with this step or, from a slow server, the next."""
+            step = {"tool_name": "Bash", "tool_use_id": srv.uniq("sh"), "tool_input": {"command": cmd}}
+            agent.hook("PreToolUse", **step)
+            if out is None:
+                done = subprocess.run(cmd, shell=True, cwd=repo.wt[w], capture_output=True, text=True)
+                out = done.stdout + done.stderr
+            r = agent.hook("PostToolUse", **step, tool_response={"stdout": out, "stderr": "", "interrupted": False})
+            return "\n".join(l for l in answer(r).get("additionalContext", "").splitlines() if "main brought" in l or "main moved" in l)
+
+        def told(agent, w, cmd):
+            said = sh(agent, w, cmd)
+            for _ in range(10):
+                if said:
+                    break
+                time.sleep(0.5)
+                said = sh(agent, w, "ls", "")
+            return said
+
+        def lands(rel, text):
+            repo.write("a", rel, text)
+            sh(A, "a", f"git add -A && {me} commit -qm change && git push -q . HEAD:main")
+
+        subprocess.run(["git", "-C", repo.main, "checkout", "-q", "--detach"], check=True, capture_output=True)
+        repo.write("u", "web/src/total.ts", "import { price } from '../../server/price';\nexport const total = (n: number) => price(n);\n")
+        sh(B, "u", f"git add -A && {me} commit -qm total")
+        sh(B, "u", "npm test", "3 passed in 1 s")
+        lands("server/other.ts", "export const other = () => 1;\n")
+        said = sh(B, "u", f"{me} merge -q --no-edit main") + sh(B, "u", "ls", "")
+        expect("[check]" not in said, f"nothing meets: {said!r}")
+        lands("server/price.ts", "export function price(n: number, currency: string) { return n }\n")
+        said = told(B, "u", f"{me} merge -q --no-edit main")
+        if not said:
+            raise Skip("the server says nothing of what came (it MAY)")
+        expect("[check]" in said and "price" in said, f"it uses what landed: {said!r}")
+        sh(B, "u", "npm test", "3 passed in 1 s")
+        lands("package.json", "{}\n")
+        said = told(B, "u", f"{me} merge -q --no-edit main")
+        expect("[check]" in said and "package.json" in said, f"dependencies concern everybody: {said!r}")
+    finally:
+        repo.close()
+
+
+@check("HOOK-22", profiles=("local",), needs=("shared_fs",))
+def a_failure_brings_the_note_that_speaks_of_it(srv):
+    repo = Repo(srv, ["a", "u", "o"])
+    try:
+        A, B, C = repo.agent("claude", "a"), repo.agent("claude", "u"), repo.agent("claude", "o")
+        test = f"test_margin_of_{srv.uniq('acme').replace('-', '_')}"
+        out = f"E   AssertionError: 3 not less than 2\nFAILED tests/test_cart.py::TestCart::{test}\n1 failed, 3 passed in 0.2s"
+
+        def fails(agent, out=out):
+            # (the exit status is that of `tail`)
+            r = agent.hook("PostToolUse", tool_name="Bash", tool_use_id=srv.uniq("t"), tool_input={"command": "sh check.sh | tail -5"}, tool_response={"stdout": out, "stderr": "", "interrupted": False})
+            return "\n".join(l for l in answer(r).get("additionalContext", "").splitlines() if test in l)
+
+        def met():
+            return {m["by"] for w in srv.snapshot()["state"]["worktrees"].values() for f in w.get("fails", []) for m in f["met"] if test in f.get("test", "")}
+
+        for w in ("a", "u", "o"):
+            repo.write(w, f"notes_{w}.txt", "x\n")
+        expect(not fails(A), "told of a failure nobody else knows")
+        expect(wait_for(lambda: met() == {A.id}, 20), f"not kept: {met()}")
+        said = fails(B)
+        expect(said and "note" not in said, f"that it fails for another agent: {said!r}")
+        r = srv.ok("memory.remember", {"title": f"{test} fails when it runs alone", "body": "Load the prices first.", "anchors": ["tests/test_cart.py"]}, A)
+        said = fails(C)
+        expect("Load the prices first." in said and r["id"] in said, f"the note and its text: {said!r}")
+        expect(not fails(C) and not fails(A), "said again, or to its author")
+        expect(not fails(C, "12 passed in 0.2s"), "nothing failed")
+    finally:
+        repo.close()
+
+
 @check("HOOK-14", "HOOK-15", "HOOK-16", "HOOK-17", profiles=("local",), needs=("shared_fs",))
 def work_belongs_to_who_did_it(srv):
     repo = Repo(srv, ["a", "u"])
@@ -752,6 +833,97 @@ app.post('/api/login', (req, res) => {
             A.hook("PostToolUse", tool_name="Edit", tool_use_id=use, tool_input={"file_path": repo.path("a", "server/types.ts")})
             got = [n["text"] for n in contract_notes(srv, before, "server/types.ts") if n["agent"] == B.id]
             expect(not got if use == "t1" else len(got) == 1 and "code" in got[0], f"news of `{more.strip()}` in a type that the handler imports: {got}")
+    finally:
+        repo.close()
+
+
+RETRY = """export async function retry(send: () => Promise<Response>, limit = 3): Promise<Response> {
+  let wait = 100;
+  for (let attempt = 0; ; attempt++) {
+    const answer = await send();
+    if (answer.status < 500 || attempt >= limit) return answer;
+    await sleep(wait);
+    wait *= 2;
+  }
+}
+"""
+AGAIN = """// try it a few times
+export async function again(call: () => Promise<Response>, most = 3): Promise<Response> {
+  let pause = 100;
+  for (let n = 0; ; n++) {
+    const got = await call();
+    if (got.status < 500 || n >= most)
+      return got;
+    await sleep(pause);
+    pause *= 2;
+  }
+}
+"""
+USES = "import { retry } from '../../lib/net';\nexport const add = () => retry(() => fetch('/x'));\n"
+
+
+@check("M-RECALL-1", "M-RECALL-2", "M-RECALL-3", "M-RECALL-4", "M-RECALL-5", "M-RECALL-6", profiles=("local",), needs=("shared_fs",))
+def recalled_code_is_told_to_those_whose_work_has_it(srv):
+    repo = Repo(srv, ["a", "u", "v", "w"], {"lib/net.ts": RETRY, "lib/page.ts": "export const title = 1;\n"})
+    try:
+        finder, caller, copier, reader = (repo.agent("codex", w) for w in ["a", "u", "v", "w"])
+        op = Operator(srv)
+
+        def write(agent, tree, path, text):
+            repo.write(tree, path, text)
+            return agent.hook("PostToolUse", tool_name="Write", tool_use_id=srv.uniq("w"), tool_input={"file_path": repo.path(tree, path)})
+
+        def told(since):
+            return [e["body"]["n"] for e in srv.events_since(since) if e["body"]["type"] == "notified" and e["body"]["n"]["kind"] == "recall"]
+
+        write(caller, "u", "web/src/order.ts", USES)
+        write(copier, "v", "web/src/util.ts", AGAIN)
+        reader.hook("PostToolUse", tool_name="Read", tool_use_id="r1", tool_input={"file_path": repo.path("w", "lib/net.ts")})
+        target = f"{repo.path('a', 'lib/net.ts')}#retry"
+        before = srv.version()
+        r = srv.ok("recall.show", {"resource": target}, op)
+        expect(sorted(c["agent"] for c in r["concerned"]) == sorted([caller.id, copier.id]) and r["readers"] == [reader.id], f"who builds on it: {r}")
+        expect(not [e for e in srv.events_since(before) if e["body"]["type"] in ("recalled", "notified")], "a look told somebody")
+
+        expect(not srv.rpc("recall.open", {"resource": target}, op, validate=False).json.get("ok"), "a recall without a reason")
+        r = srv.ok("recall.open", {"resource": target, "text": "retries [act] POSTs"}, finder)
+        got = told(before)
+        expect(sorted(n["agent"] for n in got) == sorted([caller.id, copier.id]), f"told: {got}")
+        expect(all(n["severity"] == "high" and n.get("from") is None and "retries [act]" not in n["text"] and "retries" in n["text"] for n in got), f"an agent's recall: {got}")
+        same = srv.ok("recall.open", {"resource": target, "text": "once more"}, op)
+        expect(same["id"] == r["id"] and same["duplicate"] is True and len(told(before)) == 2, f"the same version again: {same}")
+
+        before = srv.version()
+        write(reader, "w", "web/src/order.ts", USES)
+        got = told(before)
+        expect([n["agent"] for n in got] == [reader.id], f"an edit that begins to use it: {got}")
+        write(reader, "w", "web/src/order.ts", USES + "// more\n")
+        write(finder, "a", "lib/page.ts", "export const title = 2;\n")
+        expect(len(told(before)) == 1, f"told twice, or of nothing: {told(before)}")
+        # a subagent of the one who recalled it: with a worktree of its own it hears it, beside its lead it does not
+        before = srv.version()
+        for tree, path in [("w", "web/src/sub.ts"), ("a", "web/src/sub.ts")]:
+            repo.write(tree, path, USES)
+            finder.hook("PostToolUse", cwd=repo.wt[tree], agent_id=f"sub-{tree}", agent_type="worker", tool_name="Write", tool_use_id=srv.uniq("w"), tool_input={"file_path": repo.path(tree, path)})
+        got = told(before)
+        expect(len(got) == 1 and got[0]["parts"][0]["worktree"].endswith("/w"), f"the subagents of who recalled it: {got}")
+
+        # each closes its own; the operator any
+        expect(not srv.rpc("recall.close", {"id": r["id"]}, caller).json.get("ok"), "another agent closed it")
+        srv.ok("recall.close", {"id": r["id"], "note": "done"}, finder)
+        before = srv.version()
+        write(copier, "v", "web/src/order.ts", USES)
+        expect(not told(before), "told of a recall that is closed")
+        r = srv.ok("recall.open", {"resource": target, "text": "it is wrong"}, op)
+        got = told(before)
+        expect(got and all(n.get("from") == "human" for n in got), f"the human's recall: {got}")
+        expect(not srv.rpc("recall.close", {"id": r["id"]}, finder).json.get("ok"), "an agent closed the human's")
+        srv.ok("recall.close", {"id": r["id"]}, op)
+        expect(srv.ok("recall.close", {"id": r["id"]}, op).get("already") is True, "closed twice")
+        open_ = [x["id"] for x in srv.ok("recall.list", {}, op)["recalls"]]
+        expect(r["id"] not in open_, f"still listed: {open_}")
+        refused = srv.rpc("recall.close", {"id": "r0"}, op)
+        expect(refused.json.get("code") == "not_found", f"an unknown recall: {refused!r}")
     finally:
         repo.close()
 

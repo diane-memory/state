@@ -11,7 +11,7 @@ use crate::words::quote;
 use std::collections::HashMap;
 
 /// A session is idle after this long without a step, and over after that long.
-const IDLE_AFTER: Ms = 15 * 60 * 1000;
+pub const IDLE_AFTER: Ms = 15 * 60 * 1000;
 const ENDED_AFTER: Ms = 3 * 3600 * 1000;
 
 pub const DAY: Ms = 86_400_000;

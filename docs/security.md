@@ -178,11 +178,18 @@ For a connected repository, the edge sends:
   calls, what a route's handler sends back as its code writes it (the expression, at most 240
   characters), plus a contract hash. The code index is first sent as a manifest of content hashes;
   only files the cloud does not know are described.
+- **The functions of a file:** their names, where they begin, how long they are, and prints of their text, which are
+  hashes ([Calling code back](recall.md#what-counts)): whoever has a text can tell whether a function has it,
+  nobody can read it from them. Also hashes of the names they use.
 - **Git state:** worktree status (branches, changed files, ahead/behind) and commit records
   (sha, branch, subject line, author, time, files).
 - **Tests and builds that say something about a commit:** the program and what it was asked for
   (`cargo test`), the commit, whether it passed, and by whom. Its other arguments and the first
   line of its error go as fingerprints.
+- **Failures that agents met** (`fails` of a worktree): who met one, when, at which commit, whether it
+  passed again and after changes to which files. The test's name, its file, the error and the command go as
+  fingerprints. By them another machine knows its own agent's failure as the same one, and names it from that
+  agent's own output. A note is matched to a failure on the machine where the command failed.
 - **Each prompt's goal:** the first non-empty line of the prompt, clipped to 240 characters (or
   the first line of a task file such as `TASK.md` the prompt points to, which only State on the
   agent's own machine looks into), as the agent's stated
@@ -214,7 +221,7 @@ where you run `state up` it does not reach the login service
 | `goals` | the line taken from each prompt | that the agent started a task |
 | `plans` | the text of plan items | their number and status |
 | `commits` | commit subjects and authors | sha, branch, files, time |
-| `api` | export signatures: sent as fingerprints (`api#…`); what a check of a dependent file found | that an API changed, who depends on it, and whether their file fits it |
+| `api` | export signatures: sent as fingerprints (`api#…`); what a check of a dependent file found; the functions of its files, by name and print | that an API changed, who depends on it, and whether their file fits it |
 
 Paths, branches and the import graph always go: coordination is about them. With `api`
 withheld, other machines still learn that a contract changed and who it affects, but notices

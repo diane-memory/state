@@ -249,8 +249,14 @@ impl Agent {
                 }
             }
             700..=829 => {
-                let code = if self.rng.below(10) == 0 { 1 } else { 0 };
-                self.shell(st, "npm test -- --silent", json!({"stdout": "ok", "stderr": "", "exit_code": code}));
+                let failed = self.rng.below(10) == 0;
+                // (one of a few tests that fail for many, as in a swarm on one repository)
+                let n = self.rng.below(40);
+                let out = if failed { format!("FAIL src/area{}/t{n}.test.ts\n  ● Cart {n} › totals the order of area {n}\n\n    TypeError: cannot read price_total_{n}\n\n      at src/area{}/t{n}.test.ts:12:5\n\nTests:       1 failed, 41 passed, 42 total", n % 8, n % 8) } else { "Tests:       42 passed, 42 total".into() };
+                self.shell(st, "npm test -- --silent", json!({"stdout": out, "stderr": "", "exit_code": failed as u8}));
+                if failed && self.rng.below(8) == 0 {
+                    self.call(st, "memory.remember", json!({"title": format!("Cart {n} › totals the order of area {n} fails without a warm cache"), "body": "Load the prices first."}));
+                }
             }
             830..=859 => {
                 let input = json!({"command": format!("sed -i 's/x + /x +  /' {path}")});

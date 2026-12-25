@@ -218,8 +218,10 @@ task.
 Params: `status` (filter). Result: array of Task, each with `holder` (label or null).
 
 ### `task.text` — caller
-Result `{text}`: the task list as short lines for an agent (informative). Asked again when nothing
-changed, State says so in one line, with what can be claimed.
+Params: `id`. Result `{text}`: the task list as short lines for an agent (informative). Asked again when nothing
+changed, State says so in one line, with what can be claimed. With an `id` that the server does not know, in a
+repository of which it holds no task, `{text, none: true}`: the task is of another list, the project's own.
+An MCP server SHOULD answer `state_task` with that text then, and not with an error.
 
 ### `task.ready` — caller
 Params: `landed` (bool), `resources` (list), `seen` (list of strings).
@@ -250,15 +252,17 @@ A server that does not know `landed` answers without these fields.
 | `scope` | list of resources | |
 | `evidence` | list of strings | |
 | `supersedes` | decision id | The new decision takes its topic when it gives none |
+| `separate` | bool | Record it beside one that says nearly the same (M-DEC-6, M-DEC-7) |
 
 Result `{id, conflicts: [string]}`, or `{id, duplicate: true}` when an active decision already says
-this (M-DEC-1). Appends `decision_recorded`; the reactor marks a superseded decision `superseded`
+this (M-DEC-1, M-DEC-6); `{id: null, duplicate: true, said: "human"}` when the human did (M-DEC-7). Appends `decision_recorded`; the reactor marks a superseded decision `superseded`
 and opens a `contradiction` conflict for an active decision with the same topic and another choice
 that concerns the same agents (M-DEC-4). It closes that conflict when either decision stops being
 active. Errors: `title` missing;
 `supersedes` unknown, or an operator's decision (M-DEC-3).
 - **[M-DEC-1]** The id is `d<base36 seq>`; recording the same title again answers the first id
-  with `duplicate: true` and appends nothing. A `topic`, `choice` or `scope` that the first one
+  with `duplicate: true` and appends nothing but, once for another agent, its confirmation: a `decision_status` of
+  `active` by that agent. But for M-DEC-6, a `topic`, `choice` or `scope` that the first one
   does not have, or a title that differs in a word, a number or a letter, makes it another
   decision. With `supersedes` naming another active decision, the first one stands and that other
   becomes `superseded`: `{id, duplicate: true, superseded: <its id>}`, and `decision_status` is
@@ -268,7 +272,16 @@ active. Errors: `title` missing;
   `supersedes` naming it, from anyone else, is refused and appends nothing.
 - **[M-DEC-4]** Two decisions are duplicates or contradict each other only if they concern the same
   agents: their authors work in one repository or, outside any, in one folder or a folder inside
-  it; or an operator made one of them; or their scopes share a resource.
+  it; or an operator made one of them; or their scopes share a resource. Choices that go together
+  do not contradict each other: each takes the names that the other one takes, for the same, and has no number,
+  word or condition that the other decision has not.
+- **[M-DEC-6]** A server MAY take a decision for an active one in other words, when each of its clauses is one of
+  the other's: the same names taken or refused, with the same other words, no condition more and none less; and when their topics are not about different things (State: all words of one are in the other). It MUST then
+  answer with the first one, as `{id, duplicate: true, first: {title, choice, by}}`, and MUST record the new one when
+  called with `separate`.
+- **[M-DEC-7]** A server MAY record nothing when an agent's decision says no more (as in M-DEC-6) than a word of the
+  human that the server told everybody whom the decision would concern; it MUST say so, and MUST record it when called with
+  `separate`. Of those a recorded decision concerns, whoever had the same from the human SHOULD NOT be told of it.
 
 - **[M-DEC-5]** Whom a decision concerned and the one that replaces it does not (its `scope` is
   narrower) MUST be told that it was replaced, unless the news of it had not reached them yet.
@@ -296,14 +309,19 @@ their ids as strings.
 | `anchors` | list of resources | Anchored to their current contract |
 | `derived_from` | list | |
 | `importance` | 0–5 | Default 3 |
+| `separate` | bool | Keep it beside a note that says nearly the same (M-MEM-7) |
 
 Result `{id, merged: false}`, or `{id, merged: true}` when a live note already says this (it is
 confirmed instead). Appends `memory_stored` or `memory_confirmed`.
 - **[M-MEM-1]** A new note's id is `m<base36 seq>`; remembering the same title and body again
   answers the same id with `merged: true`.
-- **[M-MEM-4]** Notes whose words differ, or stand in another order, are different notes: a server
+- **[M-MEM-4]** Notes whose words differ, or stand in another order, are different notes, but for M-MEM-7: a server
   MUST NOT merge two notes that differ in a number, a single letter, a sign, an operator (`!=` and
   `=`, `*` and `/`) or a negation. (It MAY overlook case, punctuation and articles.)
+- **[M-MEM-7]** A server MAY take a note for one that is there, in other words, when the titles of both name the same
+  test and say that it fails, under the same condition, and the new one names no file, identifier, number, kind of
+  error, cause or cure that the first does not. It MUST then answer with the first one's text, as
+  `{id, merged: true, first: {title, body, by}}`, and MUST keep the new one as a note of its own when called with `separate`.
 
 ### `memory.recall`
 Params: `query`, `limit` (default 8; at most 5 decisions), `all` (include notes and decisions no
@@ -360,7 +378,7 @@ Params: `ids` (default: all pending). Result `{acked: n}`. Appends `acked`.
 |---|---|---|
 | `text` | string, required | |
 | `to` | agent id or label; `all`/`everyone` (default); `human` | |
-| `all_matching` | bool | Send to every agent `to` matches |
+| `all_matching` | bool | Send to every session `to` matches |
 | `report` | bool | With `to` `human`: the sender needs no answer ([M-NOTE-5]) |
 | `from` | string | Operators only: speak as this |
 | `by` | string | Operators only |
@@ -368,7 +386,9 @@ Params: `ids` (default: all pending). Result `{acked: n}`. Appends `acked`.
 Result `{ok: true, text}`. Appends one `note` per recipient (`to: null` for everyone,
 `"human"` for the human). Errors: `text` missing; `to` matches no agent (one at
 work is looked for first, then one that ended, which the result's `text` says); `to` matches
-several and `all_matching` is not set.
+several and `all_matching` is not set. A name that fits a session means that session, not its
+subagents, whose names have its name in them: a subagent is meant by its id, by a branch that it alone
+works on, or by a name that fits no session.
 - **[M-NOTE-1]** A note to one agent makes a `directive` notification for that agent only,
   severity `high`.
 - **[M-NOTE-2]** An agent's note carries the agent's own label as `from`, and the step's actor is
@@ -405,6 +425,51 @@ is refused.
 - **[M-CONF-3]** The conflict's kind is `conflict_kind` when given, else the deprecated `kind`,
   else `issue`. A server MUST accept both names in 0.1. It MAY refuse a kind that is not a short
   word (as for `rel` in M-EDGE-1), and a `severity` other than `info`, `warn` and `high`.
+
+## 8a. Recalls
+
+A function that others already build on is called back. How a server knows a function again, under other names
+and in other files, and what it takes for a use of it, is its own; so are the texts. New in this draft: a server MAY
+leave these four methods out (it then refuses them as unknown, [RPC-1]).
+
+The `resource` of these calls is `<file>#<function>`, or `<file>#<function>@<branch>` for the version on that branch. `<function>` is a name as the
+code has it, a method with its class (`Client.send`), or without if one only has that name. `worktree` (opt) is the one whose
+version is meant when no branch is given; an edge sends it. If there are several versions and nothing says which, the call is
+refused with the branches of each.
+
+### `recall.show` — caller
+Params: `resource` (or a recall's id), `worktree`. Result `{text, id: string|null, resource, name, line, concerned:
+[{agent, label, parts}], readers: [agent], alike, main, left, same_on: [branch], other_on: [branch], unknown: [worktree],
+others: n}`: who has it in its work (and would be told, but for the caller's own: M-RECALL-2), who read the function and has nothing of it, what only looks like it, what
+is on the base branch, what sessions left that are over, and how many agents it does not concern. `late` (opt): agents
+that have some of it, where the server had no time to find out whether that is their own work; none of them is told by this call.
+- **[M-RECALL-1]** It tells nobody and appends no `recalled`.
+
+### `recall.open` — caller. Durable.
+Params: `resource`, `text` (why; required, at most 600 characters), `worktree`. Result as `recall.show`, with `id`, `told:
+[agent]` and `duplicate`. Appends `recalled`, and `notified` for those told. Errors: no such file or function; no reason; too many
+open recalls.
+- **[M-RECALL-2]** Each live agent whose own work uses or copied the function gets one `notified` of kind `recall` and severity
+  `high`, with the reason. Its own work is what its worktree has and the base it began from had not. An agent that only
+  read the function, or has nothing to do with it, MUST NOT get one. Nor does the caller, nor a member of its session
+  family for what is in the worktree that the caller works in; for what is in another worktree a member of the family
+  gets it like any other agent (as with an API change, [G-ROUTE-1]).
+- **[M-RECALL-3]** While the recall is open, an agent whose edit begins to use or copy the recalled version gets
+  it with that edit, also if its session began later, with the same exceptions. The same place is told once.
+- **[M-RECALL-4]** `from` is `human` only when an operator recalled it. The text of an agent's recall names that
+  agent, and its reason is quoted ([HOOK-10]).
+- **[M-RECALL-5]** Recalling the same version of a function while it is open answers the same id with `duplicate: true`.
+
+### `recall.list`
+Result `{text, recalls: [{id, resource, name, why, by, created, told, clean, left: [label], unread: [label], ended, main, over}]}`:
+the open ones, with how many were told, how many of these have it no more, and who still has it. `unknown` (opt) are those of
+whose files the server does not know the functions: they are not counted as `clean`. `over`: nothing
+of it is left that the server sees. A server MUST NOT close a recall by itself for that.
+
+### `recall.close` — caller. Durable.
+Params: `id` (required), `note`. Result `{ok: true, text, already?: true}`. Appends `recall_closed`. Errors: unknown recall.
+- **[M-RECALL-6]** An operator closes any recall, an agent only one of its own family; another is refused. Afterwards
+  nobody is told of it, and news of it that was not read is withdrawn.
 
 ## 9. Interventions (operator)
 

@@ -16,6 +16,7 @@ const MODEL: &str = include_str!("model.rs");
 const CONTRACTS: &str = include_str!("contracts.rs");
 const CHANGES: &str = include_str!("changes.rs");
 const RENAMED: &str = include_str!("renamed.rs");
+const RECALLS: &str = include_str!("recall/state.rs");
 /// What a pure function has no use for.
 const IMPURE: &[&str] = &["now_ms(", "SystemTime", "Instant", "env::", "rand::", "thread_rng", "static ", "std::fs", "std::process", "std::net", "HashMap", "HashSet", "Mutex", "RefCell", "Cell<", "unsafe", "as_ptr"];
 
@@ -36,6 +37,7 @@ fn apply_reads_nothing_but_the_state_and_the_event() {
         assert!(!CONTRACTS.replace("\"unsafe\"", "").contains(word), "contracts.rs uses `{word}`");
         assert!(!CHANGES.contains(word), "changes.rs uses `{word}`");
         assert!(!RENAMED.contains(word), "renamed.rs uses `{word}`");
+        assert!(!RECALLS.contains(word), "recall/state.rs uses `{word}`");
     }
     // apply calls no free function of another module (its own in model.rs, such as
     // `unacked_by_key`, are under the checks below), only methods of containers and constructors,
@@ -43,14 +45,16 @@ fn apply_reads_nothing_but_the_state_and_the_event() {
     // own steps, `acquire`, `release`, `renew` and `wait`, are its methods), a task's `add_note` and
     // `take`, a plan's `said`, and `contracts.rs` and `changes.rs`, functions of their arguments that call nothing
     // outside themselves; and `rename_project` in `renamed.rs`, which sends the state through its
-    // own JSON, as a snapshot does
+    // own JSON, as a snapshot does; and the `recall_…` methods in `recall/state.rs`, which take nothing
+    // from elsewhere but the types of the model
     assert!(!CONTRACTS.contains("crate::") && !CONTRACTS.replace("use super::", "").contains("super::"), "contracts.rs calls out");
     assert!(!CHANGES.contains("crate::") && !CHANGES.replace("use super::", "").contains("super::"), "changes.rs calls out");
+    assert_eq!(RECALLS.matches("crate::").count(), 1, "recall/state.rs calls out");
     let calls: Vec<&str> = apply.match_indices("crate::").map(|(i, _)| &apply[i..(i + 40).min(apply.len())]).filter(|c| !c.starts_with("crate::locktable::") && !c.starts_with("crate::contracts::") && !c.starts_with("crate::changes::")).collect();
     assert!(calls.is_empty(), "State::apply calls out: {calls:?}");
     // the methods it calls are the standard library's, on containers, strings and options: a new
     // one is reviewed and added here
-    const STD: &[&str] = &["acquire", "release", "renew", "wait", "add_note", "holder", "said", "rename_project", "and_then", "any", "as_deref", "as_ref", "chain", "chars", "clear", "clone", "collect", "contains", "contains_key", "count", "entry", "extend", "filter", "find", "first", "flatten", "follow", "get", "get_mut", "insert", "into", "into_iter", "is_empty", "is_none", "is_some", "iter", "iter_mut", "key", "last", "len", "map", "max", "or", "or_default", "or_insert_with", "push", "push_front", "remove", "retain", "sort", "starts_with", "take", "truncate", "unwrap_or_default", "values"];
+    const STD: &[&str] = &["acquire", "release", "renew", "wait", "add_note", "holder", "said", "rename_project", "recall_made", "recall_over", "recall_told", "recall_heard", "forget_recalls", "and_then", "any", "as_deref", "as_ref", "chain", "chars", "clear", "clone", "collect", "contains", "contains_key", "count", "entry", "extend", "filter", "find", "first", "flatten", "follow", "get", "get_mut", "insert", "into", "into_iter", "is_empty", "is_none", "is_some", "iter", "iter_mut", "key", "last", "len", "map", "max", "or", "or_default", "or_insert_with", "push", "push_front", "remove", "retain", "sort", "starts_with", "take", "truncate", "unwrap_or_default", "values"];
     for (i, _) in apply.match_indices('.') {
         let name: String = apply[i + 1..].chars().take_while(|c| c.is_ascii_lowercase() || *c == '_').collect();
         if !name.is_empty() && apply[i + 1 + name.len()..].starts_with('(') {
@@ -104,7 +108,7 @@ fn every_way_of_rebuilding_the_state_gives_the_same_state() {
             0..=3 => {
                 let worktree = engine.read(|s| s.agents.get(&a).and_then(|x| x.worktree.clone()));
                 let file = worktree.as_ref().map(|_| FileVer { hash: format!("h{}", rand(100)), contract: Some(exports.join(";")), exports: exports.clone() });
-                engine.commit(&a, None, vec![Body::Touched { agent: a.clone(), resource: f, action: if rand(2) == 0 { "read".into() } else { "edit".into() }, worktree, file, via: String::new() }]).map(|_| ())
+                engine.commit(&a, None, vec![Body::Touched { agent: a.clone(), resource: f, action: if rand(2) == 0 { "read".into() } else { "edit".into() }, worktree, file, via: String::new(), recalled: vec![] }]).map(|_| ())
             }
             4 => {
                 let worktree = engine.read(|s| s.agents.get(&a).and_then(|x| x.worktree.clone()));
@@ -380,7 +384,7 @@ fn record_the_replay_log() {
         let _ = match rand(10) {
             0..=2 => {
                 let file = Some(FileVer { hash: format!("h{}", rand(100)), contract: Some(exports.join(";")), exports: exports.clone() });
-                engine.commit(&a, None, vec![Body::Touched { agent: a.clone(), resource: f, action: if rand(2) == 0 { "read".into() } else { "edit".into() }, worktree, file, via: String::new() }]).map(|_| ())
+                engine.commit(&a, None, vec![Body::Touched { agent: a.clone(), resource: f, action: if rand(2) == 0 { "read".into() } else { "edit".into() }, worktree, file, via: String::new(), recalled: vec![] }]).map(|_| ())
             }
             3 => engine.commit(&a, None, vec![Body::ContractChanged { agent: Some(a.clone()), resource: f, worktree, removed: vec!["export function f0(x0)".into()], added: exports.clone(), contract: Some(exports.join(";")), exports }]).map(|_| ()),
             4 => crate::rpc::call(&engine, "claim.acquire", &json!({"agent": a, "resources": [f], "mode": "exclusive"})).map(|_| ()),
@@ -413,6 +417,9 @@ fn record_the_replay_log() {
     let mended = crate::model::Run { command: "npm test".into(), commit: "def456".into(), ok: true, open: true, by: a1.clone(), ts: now, mends: vec!["abc123".into()], ..Default::default() };
     let trial = Some(crate::model::Trial { files: vec!["server/auth.ts".into()], since: now });
     let wt1 = Worktree { path: "/w/1".into(), name: "w1".into(), branch: "b1".into(), head: "def456".into(), trial, store: "/r/.git".into(), more: 3, runs: vec![mended], ..wt.clone() };
+    let print = crate::recall::Print { scheme: 1, tokens: 80, exact: "0a".into(), shape: "0b".into(), sketch: vec![1, 2, 3] };
+    let called_back = crate::recall::Recall { id: "r1".into(), resource: files[0].into(), name: "Store.get".into(), line: 12, why: "it retries what must not be".into(), by: "human".into(), created: now, print, ..Default::default() };
+    let used = crate::recall::Part { recall: "r1".into(), worktree: "/w/1".into(), file: files[1].into(), name: "submit".into(), how: "uses".into(), of: "Copy.get".into(), shape: "0c".into() };
     let bodies = vec![
         Body::ClaimRenewed { id: claim.0.clone(), agent: a0.clone(), expires: now + 900_000 },
         Body::ClaimBlocked { agent: a1.clone(), claim: claim.0.clone(), resource: claim.1.clone() },
@@ -437,6 +444,9 @@ fn record_the_replay_log() {
         Body::Acked { agent: a0.clone(), ids: notes },
         Body::Note { from: "human".into(), to: Some(a0.clone()), text: "thanks".into(), report: false },
         Body::Asked { agent: a0.clone(), text: "Add tenants to login.\nThe tenant comes first; keep logout as it is.".into() },
+        Body::Recalled { recall: called_back.clone() },
+        Body::Touched { agent: a1.clone(), resource: files[1].into(), action: "write".into(), worktree: Some("/w/1".into()), file: None, via: "hook".into(), recalled: vec![used] },
+        Body::RecallClosed { id: "r1".into(), by: "human".into(), note: "repaired".into() },
         Body::Forgotten { before: now - 7 * 86_400_000 },
         Body::AgentState { agent: agents[3].clone(), status: "ended".into() },
         Body::ClaimReleased { id: claim.0, by: a0.clone(), reason: "done".into(), resource: claim.1 },

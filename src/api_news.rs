@@ -705,6 +705,6 @@ pub fn checked(s: &State, idx: &Index, id: &String, agent: &str, verdict: &str, 
         }
         // the verdict is on the problem; the agent has heard of the change itself, and a line
         // about what State cannot tell asked for nothing (48 of them in one run, no reaction)
-        _ => {}
+        _ => crate::reactor::unchecked(s, id, out),
     }
 }

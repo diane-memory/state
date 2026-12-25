@@ -88,6 +88,7 @@ impl FileVer {
 }
 
 pub use crate::changes::ContractChange;
+use crate::recall::{Closed, Part, Recall};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -128,6 +129,10 @@ pub enum Body {
         file: Option<FileVer>,
         #[serde(default)]
         via: String,
+        /// what of recalled code this edit began to use or copy, by the machine that has the file
+        /// (`recall::begins`)
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        recalled: Vec<Part>,
     },
     ContractChanged {
         #[serde(default)]
@@ -278,6 +283,16 @@ pub enum Body {
         by: String,
         reason: String,
     },
+    /// A function was called back (`recall.rs`).
+    Recalled {
+        recall: Recall,
+    },
+    RecallClosed {
+        id: String,
+        by: String,
+        #[serde(default)]
+        note: String,
+    },
     Notified {
         n: Notification,
     },
@@ -329,6 +344,8 @@ impl Body {
             Body::Asked { .. } => "asked",
             Body::Snoozed { .. } => "snoozed",
             Body::Forgotten { .. } => "forgotten",
+            Body::Recalled { .. } => "recalled",
+            Body::RecallClosed { .. } => "recall_closed",
             Body::Notified { .. } => "notified",
             Body::Acked { .. } => "acked",
             Body::Note { .. } => "note",
@@ -574,6 +591,18 @@ pub struct Decision {
     pub history: Vec<String>,
 }
 
+impl Decision {
+    pub fn statement(&self) -> crate::agree::Statement<'_> {
+        crate::agree::Statement { title: &self.title, choice: self.choice.as_deref().unwrap_or(""), why: &self.rationale, scope: &self.scope }
+    }
+
+    /// The agents that said the same after it was made: a status of `active`, by one that may not
+    /// change it. (Its history has a line for each: when, the status, by whom.)
+    pub fn confirmed_by(&self) -> impl Iterator<Item = &str> {
+        self.history.iter().filter_map(|h| h.split_once(" active by ")).map(|(_, by)| by).filter(|by| !crate::reactor::is_operator(by))
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Anchor {
     pub resource: String,
@@ -680,6 +709,9 @@ pub struct Worktree {
     /// the last tests and builds here that say something about a commit (`broken.rs`)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub runs: Vec<Run>,
+    /// the tests and errors that failed for agents here, and what became of them (`known.rs`)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fails: Vec<Failure>,
     /// it was removed: the row leaves the state (never set on a row of the state itself)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub gone: bool,
@@ -751,6 +783,49 @@ pub struct Run {
     pub mends: Vec<String>,
 }
 
+/// A test or an error that failed for agents, whatever they had changed. From a machine in a cloud
+/// workspace `file`, `test`, `error` and the commands come as fingerprints (`#…`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Failure {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub file: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub test: String,
+    /// without its numbers, folders and values; empty: not known
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub error: String,
+    /// the note that speaks of it, where one was found for who met it
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    pub met: Vec<Met>,
+}
+
+/// Who met a failure, once for each agent.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Met {
+    pub by: String,
+    pub ts: Ms,
+    /// where HEAD was
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub commit: String,
+    /// the command, if it is one that tests or builds the code and nothing else did there
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub command: String,
+    /// it passed again for them
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub over: Option<Over>,
+}
+
+/// How a failure ended for who met it: when, at which commit, and the files they had changed since.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Over {
+    pub ts: Ms,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub commit: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CommitRec {
     pub sha: String,
@@ -790,7 +865,7 @@ pub struct Conflict {
     pub check: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Notification {
     pub id: String,
     pub agent: String,
@@ -809,6 +884,9 @@ pub struct Notification {
     /// theirs. None: State's own news, or another agent's words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
+    /// news of a recall: what of the agent's work it is about
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<Part>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -865,6 +943,9 @@ pub struct State {
     pub contract_changes: BTreeMap<String, ContractChange>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub other_changes: BTreeMap<String, Vec<ContractChange>>,
+    /// code that was called back (`recall.rs`)
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub recalls: BTreeMap<String, Recall>,
     /// attention item id -> hidden until
     #[serde(default)]
     pub snoozed: BTreeMap<String, Ms>,
@@ -1173,7 +1254,7 @@ impl State {
                     a.last_seen = ts;
                 }
             }
-            Body::Touched { agent, resource, action, worktree, file, via } => {
+            Body::Touched { agent, resource, action, worktree, file, via, .. } => {
                 let t = self.touches.entry(resource.clone()).or_default().entry(agent.clone()).or_default();
                 if via == "sync" {
                     // a pull or a rebase only moves the baseline (below): it is not the agent's edit
@@ -1383,7 +1464,14 @@ impl State {
                     c.resolved_at = Some(ts);
                 }
             }
+            Body::Recalled { recall } => {
+                self.recall_made(recall);
+            }
+            Body::RecallClosed { id, by, note } => {
+                self.recall_over(id, Closed { by: by.clone(), at: ts, note: note.clone() });
+            }
             Body::Notified { n } => {
+                self.recall_told(n);
                 if !n.key.is_empty() {
                     // the unacknowledged ones with this agent and key, from the index
                     let stale = self.unacked.remove(&(n.agent.clone(), n.key.clone())).unwrap_or_default();
@@ -1417,6 +1505,7 @@ impl State {
                     a.last_seen = a.last_seen.max(ts);
                 }
                 for id in ids {
+                    self.recall_heard(id);
                     if let Some(n) = self.notifications.get_mut(id) {
                         if let Some(r) = n.refs.first().filter(|_| n.kind == "contract_changed" && !n.acked) {
                             let changes = self.contract_changes.get_mut(r).into_iter().chain(self.other_changes.get_mut(r).into_iter().flatten());
@@ -1449,6 +1538,7 @@ impl State {
                     by.retain(|a, _| !over.contains(a) || kept.contains(&(a.clone(), r.clone())));
                     !by.is_empty()
                 });
+                self.forget_recalls(*before);
                 self.unacked = unacked_by_key(&self.notifications);
                 self.open = open_by_key(&self.conflicts);
             }
@@ -1480,6 +1570,7 @@ impl State {
         self.conflicts.values().any(|c| conflict_over(c, &over, before))
             || self.notifications.values().any(|n| n.created < before && over.contains(&n.agent))
             || self.questions.values().any(|q| q.ts < before && over.contains(&q.agent))
+            || self.recalls.values().any(|r| r.closed.as_ref().is_some_and(|c| c.at < before))
             || self.touches.iter().any(|(r, by)| by.keys().any(|a| over.contains(a) && !kept.contains(&(a.clone(), r.clone()))))
     }
 

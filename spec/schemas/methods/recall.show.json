@@ -1,0 +1,292 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://github.com/one-state/state/spec/schemas/methods/recall.show.json",
+ "title": "State protocol 0.1: recall.show",
+ "description": "See spec/methods.md. $defs.params validates the call's params, $defs.result the result inside {ok: true, result}.",
+ "$defs": {
+  "params": {
+   "type": "object",
+   "properties": {
+    "resource": {
+     "type": "string"
+    },
+    "agent": {
+     "type": "string"
+    },
+    "kind": {
+     "type": "string"
+    },
+    "cwd": {
+     "type": "string"
+    },
+    "worktree": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "resource"
+   ]
+  },
+  "result": {
+   "type": "object",
+   "properties": {
+    "text": {
+     "type": "string"
+    },
+    "id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "resource": {
+     "type": "string"
+    },
+    "name": {
+     "type": "string"
+    },
+    "concerned": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "agent": {
+        "type": "string"
+       },
+       "label": {
+        "type": "string"
+       },
+       "parts": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "file": {
+           "type": "string"
+          },
+          "name": {
+           "type": "string"
+          },
+          "how": {
+           "type": "string"
+          },
+          "worktree": {
+           "type": "string"
+          },
+          "says": {
+           "type": "string"
+          },
+          "agent": {
+           "anyOf": [
+            {
+             "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          }
+         },
+         "required": [
+          "file",
+          "name",
+          "how",
+          "worktree"
+         ]
+        }
+       }
+      },
+      "required": [
+       "agent",
+       "label",
+       "parts"
+      ]
+     }
+    },
+    "readers": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "others": {
+     "type": "integer"
+    },
+    "line": {
+     "type": "integer"
+    },
+    "tokens": {
+     "type": "integer"
+    },
+    "told": {
+     "anyOf": [
+      {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "duplicate": {
+     "type": "boolean"
+    },
+    "main": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "file": {
+        "type": "string"
+       },
+       "name": {
+        "type": "string"
+       },
+       "how": {
+        "type": "string"
+       },
+       "worktree": {
+        "type": "string"
+       },
+       "says": {
+        "type": "string"
+       },
+       "agent": {
+        "anyOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       }
+      },
+      "required": [
+       "file",
+       "name",
+       "how",
+       "worktree"
+      ]
+     }
+    },
+    "left": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "file": {
+        "type": "string"
+       },
+       "name": {
+        "type": "string"
+       },
+       "how": {
+        "type": "string"
+       },
+       "worktree": {
+        "type": "string"
+       },
+       "says": {
+        "type": "string"
+       },
+       "agent": {
+        "anyOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       }
+      },
+      "required": [
+       "file",
+       "name",
+       "how",
+       "worktree"
+      ]
+     }
+    },
+    "alike": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "file": {
+        "type": "string"
+       },
+       "name": {
+        "type": "string"
+       },
+       "worktree": {
+        "type": "string"
+       },
+       "likeness": {
+        "type": "number"
+       },
+       "agent": {
+        "anyOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       }
+      },
+      "required": [
+       "file",
+       "name",
+       "worktree",
+       "likeness"
+      ]
+     }
+    },
+    "same_on": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "other_on": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "unknown": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "text",
+    "id",
+    "resource",
+    "name",
+    "concerned",
+    "readers",
+    "others"
+   ]
+  }
+ }
+}

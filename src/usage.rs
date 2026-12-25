@@ -30,6 +30,8 @@ const COMMANDS: &[Command] = &[
     c("value", "value [DAYS]", "What State caught in the last DAYS (7) and what it cost the agents.", &[], Some(1)),
     c("watch", "watch [--until] [--json] [--every MIN]", "Print what happens among the agents. --until stops after the first news.", &["--until", "--json", "--every="], Some(0)),
     c("check", "check [FOLDER] [--base BRANCH] [--all] [--json]", "Try the merges of all branches before you make them. Changes nothing.", &["--base=", "--all", "--json"], Some(1)),
+    c("land", "land [--check CMD] [--into BRANCH] [--push] [--update-folder]", "Bring this branch onto the branch that all work goes to, in one step. It merges what is new there, checks the\nresult again only if something of it concerns your branch (or nobody saw your branch pass its check), and\nmoves the branch before others come in between. When it stops, it says why, and nothing was moved.\n\n  --check CMD      the check. Else: git config state.check, else the one State saw pass in this folder\n  --into BRANCH    the branch to land on (default: the main branch)\n  --push           push it to the remote, too\n  --update-folder  if BRANCH is checked out in another folder without changes, bring that folder along", &["--check=", "--into=", "--push", "--update-folder"], Some(0)),
+    c("recall", "recall [FILE#FUNCTION [WHY] [--tell]] | recall ID | recall --close ID [NOTE]", "Call a function back that others already build on. It only shows who calls it, copied it or read it, until you add\n--tell with the reason: then each agent whose work has it hears so at its next step, and whoever begins to use or copy\nit later, until you close the recall. Without a function: the open recalls and how far each is.\n\n  FILE#FUNCTION   src/net.ts#retry, src/net.ts#Client.send; #retry@BRANCH for the version on that branch\n  --tell          recall it: tell those it concerns\n  --close ID      end a recall\n  --json          the answer as data", &["--tell", "--json", "--close="], Some(2)),
     c("rpc", "rpc METHOD [JSON]", "Call the daemon's API.", &[], Some(2)),
     c("cloud", "cloud init NAME | cloud token WS NAME [ROLE] | cloud tokens WS | cloud revoke WS ID|NAME | cloud list", "Manage workspaces and tokens in this server's storage.", &[], Some(4)),
     c("bench", "bench [N] | bench scale [FILES WORKTREES AGENTS OPS] | bench swarm | bench chaos", "Benchmarks and load tests (docs/cli.md).", &["--agents=", "--minutes=", "--pace=", "--files=", "--edges=", "--repo=", "--url=", "--setup=", "--out=", "--only="], Some(5)),
@@ -115,13 +117,13 @@ mod tests {
     #[test]
     fn a_question_or_a_mistake_runs_nothing() {
         let code = |line: &str| super::answer(&line.split_whitespace().map(str::to_string).collect::<Vec<_>>()).map(|a| a.1);
-        for ok in ["up", "up https://x --all --no-service", "install .", "serve --upstream https://x --token -t", "check /r --base main --json", "watch --every 5", "value 3", "hook claude --anything", "mcp claude", "rpc a.b {\"x\":-1}", "bench swarm --agents 5 --minutes 1", "--version", "cloud token a b agent"] {
+        for ok in ["up", "up https://x --all --no-service", "install .", "serve --upstream https://x --token -t", "check /r --base main --json", "watch --every 5", "value 3", "hook claude --anything", "mcp claude", "rpc a.b {\"x\":-1}", "recall", "recall a.ts#f why --tell", "recall --close r1 done", "bench swarm --agents 5 --minutes 1", "--version", "cloud token a b agent"] {
             assert_eq!(code(ok), None, "{ok}");
         }
         for asked in ["", "help", "--help", "help up", "up --help", "install -h", "mcp --help", "cloud token --help", "up --all --help"] {
             assert_eq!(code(asked), Some(0), "{asked}");
         }
-        for wrong in ["upp", "up --bogus", "up a b", "down now", "open foo", "serve --upstream", "serve --upstream --token", "install --force", "status -v"] {
+        for wrong in ["upp", "up --bogus", "up a b", "down now", "open foo", "serve --upstream", "serve --upstream --token", "install --force", "status -v", "recall a b c", "recall --close"] {
             assert_eq!(code(wrong), Some(2), "{wrong}");
         }
     }

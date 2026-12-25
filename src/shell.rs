@@ -512,6 +512,24 @@ pub fn sed_in_place<'a>(args: &[&'a str]) -> Option<Vec<&'a str>> {
     in_place.then(|| paths(plain.get(!has_script as usize..).unwrap_or_default()))
 }
 
+/// The folder, the verb and the arguments of a command that calls git; `dir`: where it runs.
+pub fn git_call<'a>(dir: &Path, words: &'a [String]) -> Option<(PathBuf, &'a str, Vec<&'a str>)> {
+    let mut words = run(words).iter().map(String::as_str);
+    if base(words.next()?) != "git" {
+        return None;
+    }
+    let mut dir = dir.to_path_buf();
+    while let Some(w) = words.next() {
+        match w {
+            "-C" => dir.push(words.next()?),
+            "-c" | "--git-dir" | "--work-tree" => drop(words.next()),
+            w if w.starts_with('-') => {}
+            w => return Some((dir, w, words.collect())),
+        }
+    }
+    None
+}
+
 /// The files `git checkout`, `restore`, `rm`, `mv` and `reset --hard` change.
 fn git_changed(args: &[&str], dir: &Path) -> Vec<(String, Reach)> {
     let (mut at, mut i) = (PathBuf::new(), 0);

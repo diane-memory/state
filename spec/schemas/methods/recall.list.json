@@ -1,0 +1,90 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://github.com/one-state/state/spec/schemas/methods/recall.list.json",
+ "title": "State protocol 0.1: recall.list",
+ "description": "See spec/methods.md. $defs.params validates the call's params, $defs.result the result inside {ok: true, result}.",
+ "$defs": {
+  "params": {
+   "type": "object",
+   "properties": {
+    "agent": {
+     "type": "string"
+    },
+    "kind": {
+     "type": "string"
+    },
+    "cwd": {
+     "type": "string"
+    }
+   }
+  },
+  "result": {
+   "type": "object",
+   "properties": {
+    "text": {
+     "type": "string"
+    },
+    "recalls": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "resource": {
+        "type": "string"
+       },
+       "name": {
+        "type": "string"
+       },
+       "why": {
+        "type": "string"
+       },
+       "by": {
+        "type": "string"
+       },
+       "created": {
+        "type": "integer"
+       },
+       "told": {
+        "type": "integer"
+       },
+       "clean": {
+        "type": "integer"
+       },
+       "left": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "unread": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "ended": {
+        "type": "integer"
+       },
+       "main": {
+        "type": "integer"
+       },
+       "over": {
+        "type": "boolean"
+       }
+      },
+      "required": [
+       "id"
+      ]
+     }
+    }
+   },
+   "required": [
+    "text",
+    "recalls"
+   ]
+  }
+ }
+}

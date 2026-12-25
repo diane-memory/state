@@ -15,6 +15,9 @@
     },
     "cwd": {
      "type": "string"
+    },
+    "id": {
+     "type": "string"
     }
    }
   },
@@ -23,6 +26,9 @@
    "properties": {
     "text": {
      "type": "string"
+    },
+    "none": {
+     "type": "boolean"
     }
    },
    "required": [

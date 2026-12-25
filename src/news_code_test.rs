@@ -544,7 +544,7 @@ fn after_an_upgrade_a_change_is_measured_by_what_was_there() {
             let resource = f.engine.read(|s| s.touches.keys().find(|r| r.ends_with("/src/page.ts")).unwrap().replace("page.ts", "user.ts"));
             let file = crate::model::FileVer { hash: crate::index::hash_hex(logged.as_bytes()), contract: Some("t2:0123456789ab".into()), exports: vec!["export const { load } = make(id)".into(), "export function save(id: string)".into()] };
             let top = f.engine.read(|s| s.agents[&agent].worktree.clone());
-            f.engine.commit(&agent, None, vec![crate::model::Body::Touched { agent: agent.clone(), resource, action: "write".into(), worktree: top.or(Some(wt.clone())), file: Some(file), via: "hook".into() }]).unwrap();
+            f.engine.commit(&agent, None, vec![crate::model::Body::Touched { agent: agent.clone(), resource, action: "write".into(), worktree: top.or(Some(wt.clone())), file: Some(file), via: "hook".into(), recalled: vec![] }]).unwrap();
         }
         edits.iter().for_each(|text| write(&f, "author", &f.a, "src/user.ts", text));
         asked(&f, at)

@@ -174,6 +174,14 @@ pub struct Live {
     pub ran: crate::steps::Steps,
     /// worktree -> tests and builds that ran there since its last scan (see broken.rs)
     pub checks: HashMap<String, Vec<crate::broken::Outcome>>,
+    /// worktree -> what the green light remembers of it (light.rs)
+    pub lights: HashMap<String, Arc<std::sync::Mutex<crate::light::Seat>>>,
+    /// repository -> what holds for all its folders when work lands (light/repo.rs)
+    pub repos: crate::light::repo::Repos,
+    /// worktree -> what failed and passed for its agents since its last scan (see known.rs)
+    pub fails: HashMap<String, Vec<crate::known::Step>>,
+    /// project -> the sessions in whose runs many tests failed, and when last (see known.rs)
+    pub red: HashMap<String, HashMap<String, Ms>>,
     /// folder and HEAD (or a commit) -> which commits its history has, and when HEAD had moved last
     pub reach: HashMap<String, (Ms, HashMap<String, bool>)>,
     /// agent -> notices this machine gives it itself, connected to a cloud (which takes none from it)
@@ -249,6 +257,8 @@ pub type Keeper = Box<dyn Fn(&crate::git::GitInfo) -> Option<Arc<Engine>> + Send
 
 pub struct Engine {
     pub inner: Mutex<Inner>,
+    /// which notes have which words (noted.rs)
+    pub noted: Mutex<crate::noted::Words>,
     /// the state as `survey` reads it, and when it last did
     copy: Mutex<(Option<State>, Ms)>,
     /// the log again, on a connection of its own: long reads of old events hold nobody up
@@ -258,6 +268,8 @@ pub struct Engine {
     forgot: AtomicI64,
     /// when the tick last looked at the open problems again
     looked: AtomicI64,
+    /// when the open recalls were last held against the index (`recall::look_again`)
+    pub recalls_looked: AtomicI64,
     /// asks the snapshot writer for one
     snapshot_tx: mpsc::SyncSender<()>,
     pub index: RwLock<Index>,
@@ -324,6 +336,7 @@ fn assign_ids(body: &mut Body, seq: Seq) {
         Body::DecisionRecorded { decision } if decision.id.is_empty() => decision.id = make_id("d", seq),
         Body::MemoryStored { memory } if memory.id.is_empty() => memory.id = make_id("m", seq),
         Body::ConflictOpened { conflict } if conflict.id.is_empty() => conflict.id = make_id("x", seq),
+        Body::Recalled { recall } if recall.id.is_empty() => recall.id = make_id("r", seq),
         Body::Notified { n } if n.id.is_empty() => n.id = make_id("n", seq),
         _ => {}
     }
@@ -393,14 +406,16 @@ impl Engine {
         let (traces_tx, traces_rx) = mpsc::sync_channel::<TraceRow>(20_000);
         let (snapshot_tx, snapshot_rx) = mpsc::sync_channel::<()>(1);
         let engine = Arc::new(Engine {
-            live: Mutex::new(Live { processes: if remote { HashMap::new() } else { crate::callers::load(dir) }, alone: if remote { HashSet::new() } else { crate::company::load(dir, &start.state) }, ..Default::default() }),
+            live: Mutex::new(Live { processes: if remote { HashMap::new() } else { crate::callers::load(dir) }, alone: if remote { HashSet::new() } else { crate::company::load(dir, &start.state) }, repos: if remote { HashMap::new() } else { crate::light::repo::load(dir) }, ..Default::default() }),
             inner: Mutex::new(Inner::new(start)),
+            noted: Default::default(),
             copy: Mutex::new((None, 0)),
             past: Mutex::new(None),
             cfg: cfg.clone(),
             forgot: Default::default(),
             // (a minute after the start: by then the copies are indexed again)
             looked: (now_ms() - LOOK_AGAIN + 60_000).into(),
+            recalls_looked: now_ms().into(),
             snapshot_tx,
             index: RwLock::new(Index::default()),
             metrics: Arc::new(Metrics::default()),
@@ -1009,6 +1024,7 @@ impl Engine {
     pub fn forget_worktree(&self, wt: &str) {
         self.index.write().unwrap().forget(wt);
         self.trials.lock().unwrap().remove(wt);
+        self.live.lock().unwrap().lights.remove(wt);
         self.git_cache.lock().unwrap().remove(&self.real(wt));
         self.remote_git.lock().unwrap().retain(|_, i| i.toplevel != wt);
         if let Some(f) = self.follower.lock().unwrap().as_ref() {
