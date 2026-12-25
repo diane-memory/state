@@ -296,14 +296,19 @@ their ids as strings.
 | `anchors` | list of resources | Anchored to their current contract |
 | `derived_from` | list | |
 | `importance` | 0–5 | Default 3 |
+| `separate` | bool | Keep it beside a note that says nearly the same (M-MEM-7) |
 
 Result `{id, merged: false}`, or `{id, merged: true}` when a live note already says this (it is
 confirmed instead). Appends `memory_stored` or `memory_confirmed`.
 - **[M-MEM-1]** A new note's id is `m<base36 seq>`; remembering the same title and body again
   answers the same id with `merged: true`.
-- **[M-MEM-4]** Notes whose words differ, or stand in another order, are different notes: a server
+- **[M-MEM-4]** Notes whose words differ, or stand in another order, are different notes, but for M-MEM-7: a server
   MUST NOT merge two notes that differ in a number, a single letter, a sign, an operator (`!=` and
   `=`, `*` and `/`) or a negation. (It MAY overlook case, punctuation and articles.)
+- **[M-MEM-7]** A server MAY take a note for one that is there, in other words, when the titles of both name the same
+  test and say that it fails, under the same condition, and the new one names no file, identifier, number, kind of
+  error, cause or cure that the first does not. It MUST then answer with the first one's text, as
+  `{id, merged: true, first: {title, body, by}}`, and MUST keep the new one as a note of its own when called with `separate`.
 
 ### `memory.recall`
 Params: `query`, `limit` (default 8; at most 5 decisions), `all` (include notes and decisions no

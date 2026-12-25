@@ -127,6 +127,7 @@ Save a fact that others or later sessions need, one per note. Whoever works on w
 | `body` | string | yes | 1-3 sentences |
 | `derived_from` | string[] |  | decision ids |
 | `keywords` | string[] |  |  |
+| `separate` | boolean |  | keep it beside a note that says nearly the same |
 | `title` | string | yes | one line |
 
 ### `state_recall`

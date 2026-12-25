@@ -343,6 +343,23 @@ def opposite_notes_stay_apart(srv):
         expect(r2["merged"] is False and r2["id"] != r["id"], f"{one!r} and {other!r} became one note: {r2}")
 
 
+@check("M-MEM-7")
+def a_note_on_a_failure_is_not_lost(srv):
+    a, b = srv.agent(), srv.agent()
+    test = f"test_total_of_{srv.uniq('cart').replace('-', '_')}"
+    first = {"title": f"{test} fails when it runs alone", "body": "Also at the base commit f2848cc."}
+    r = srv.ok("memory.remember", first, a)
+    again = {"title": f"{test} fails when run alone", "body": "Seen at 3067a5e too, so no change of ours caused it."}
+    r2 = srv.ok("memory.remember", again, b)
+    if r2["merged"]:
+        expect(r2["id"] == r["id"] and r2["first"]["title"] == first["title"] and r2["first"]["body"] == first["body"], f"merged without the first one's text: {r2}")
+    kept = srv.ok("memory.remember", dict(again, separate=True), b)
+    expect(kept["merged"] is False or not r2["merged"], f"not kept apart: {kept}")
+    for title, body in [(f"{test} fails with the whole suite", ""), (f"{test} fails when it runs alone", "Import prices.py first."), (f"{test} no longer fails when it runs alone", ""), (f"{test} fails when it runs alone", "Fixed on main.")]:
+        r3 = srv.ok("memory.remember", {"title": title, "body": body}, b)
+        expect(r3["merged"] is False and r3["id"] != r["id"], f"{title!r} {body!r} was taken for the first: {r3}")
+
+
 @check("M-MEM-5", "M-MEM-6")
 def recall_answers_what_was_asked(srv):
     a, b = srv.agent(), srv.agent()

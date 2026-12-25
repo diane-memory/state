@@ -168,6 +168,11 @@ fn answer(tool: &str, args: &Value, v: &Value) -> Result<String, String> {
                 false => format!("Recorded as {id}, but it disagrees with another decision: {}. Both stand until one of them is closed.", against.join("; ")),
             }
         }
+        "state_remember" if v["first"].is_object() => {
+            let (first, id) = (&v["first"], str(v, "id"));
+            let text = [str(first, "title"), str(first, "body")].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(": ");
+            format!("Already known, as note {id} by {}: {} Yours counts as a confirmation of it and is not saved beside it. If yours says more, save it again with separate=true.", str(first, "by"), quote_to(&text, 600))
+        }
         "state_remember" if v["merged"] == true => format!("Already known as {}: your confirmation was added to it.", str(v, "id")),
         "state_remember" => format!("Saved as {}.", str(v, "id")),
         "state_recall" => recall(args, v),

@@ -251,6 +251,24 @@ fn how_it_ended_for_others_is_said() {
     }
 }
 
+#[test]
+fn a_note_that_says_the_same_confirms_the_first() {
+    let t = team("known-same", &["ana", "ben", "cleo"]);
+    let first = remember(&t, "ana", "test_gen_memory fails when tests/test_gen.py runs alone", "\"1989 not less than 1024\", also at f2848cc.", json!({}));
+    let (title, body) = ("test_gen_memory fails when run alone (pre-existing)", "It is so at the base 3067a5e too, so it isn't caused by a recent commit.");
+    let again = remember(&t, "ben", title, body, json!({}));
+    assert_eq!((&again["id"], &again["merged"], &again["first"]["title"]), (&first["id"], &json!(true), &json!("test_gen_memory fails when tests/test_gen.py runs alone")));
+    let said = crate::replies::text("state_remember", &json!({}), &again).unwrap();
+    assert!(said.contains("Already known, as note ") && said.contains("1989 not less than 1024") && said.contains("separate=true"), "{said}");
+    let known = |id: &Value| t.engine.read(|s| s.memories.get(id.as_str().unwrap()).map(|m| (m.confirmations, m.provenance.clone())));
+    assert_eq!(known(&first["id"]), Some((1, vec![id("ana"), id("ben")])));
+    // what says more, or is meant to stand beside it, does
+    for (more, title, body) in [(json!({}), title, "Import test_dialect.py first and it passes."), (json!({"separate": true}), title, body)] {
+        let other = remember(&t, "cleo", title, body, more);
+        assert!(other["merged"] == false && other["id"] != first["id"], "{other}");
+    }
+}
+
 /// The error is another's words, or the output of a program.
 #[test]
 fn what_is_quoted_is_redacted_and_cannot_pass_for_state() {

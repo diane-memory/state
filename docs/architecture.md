@@ -38,7 +38,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 |---|---|
 | raw → trace | payload truncation (file contents are not stored), merging identical consecutive calls within 30 s into one row with a counter, retention of 200k rows |
 | trace → significant event | a file read is one event per (agent, file) per 30 min; a write is one per 10 min if the contract did not change and there is no open conflict; search and shell without writes produce no events |
-| event → knowledge | contract changes, decisions, notes; note dedup (the same words in the same order: numbers, signs and negations count, case, punctuation and articles do not) |
+| event → knowledge | contract changes, decisions, notes; note dedup (the same words in the same order: numbers, signs and negations count, case, punctuation and articles do not; and a second note on a test that fails, if it names nothing new) |
 | knowledge → state | in-memory `State`; notifications with a collapse key (a new one replaces an unread one with the same key) |
 
 ## Modules
@@ -82,7 +82,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | `landed.rs` | what others have committed or pushed, for an agent that waits for it (`state_sync` with `wait_s`) |
 | `broken.rs` | which commit does not build or pass its tests, from runs in folders with nothing uncommitted: who is told, who is on it, where it passed again |
 | `failed.rs` | what failed, from the output of a command: the tests of the common tools by name, the error, the files it names |
-| `known.rs`, `noted.rs` | a failure others know: who met it and what became of it, the note that speaks of it |
+| `known.rs`, `noted.rs` | a failure others know: who met it and what became of it, the note that speaks of it, whether two notes say the same of one failure |
 | `changes.rs` | the record of an API change: how an author's edits add up, and what of it is news to a copy |
 | `contracts.rs` | whether a change to a file's API asks anything of the code that uses it |
 | `rpc.rs`, `params.rs` | internal API shared by HTTP, MCP, and CLI: the table of methods; what a call carries, and the files and ids it names |

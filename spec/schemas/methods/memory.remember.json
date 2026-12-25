@@ -66,6 +66,9 @@
     },
     "importance": {
      "type": "integer"
+    },
+    "separate": {
+     "type": "boolean"
     }
    },
    "required": [
@@ -104,6 +107,32 @@
       },
       "merged": {
        "const": true
+      },
+      "first": {
+       "type": "object",
+       "properties": {
+        "title": {
+         "type": "string"
+        },
+        "body": {
+         "type": "string"
+        },
+        "by": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        }
+       },
+       "required": [
+        "title",
+        "body",
+        "by"
+       ]
       }
      },
      "required": [

@@ -1,4 +1,4 @@
-//! Whether a note speaks of a failure. By what is
+//! Whether a note speaks of a failure, and whether two notes say the same of one. By what is
 //! specific only: the name of a test, an identifier, the error's own words. A wrong hint sends an
 //! agent astray, so what is merely alike is no match.
 
@@ -228,6 +228,90 @@ fn of_error(m: &Memory, error: &str) -> u8 {
     if score >= 3 { 2 } else { 0 }
 }
 
+// ---------------------------------------------------------------- two notes on one failure
+
+/// What a text names: identifiers, files and numbers, each as the last part of its path. Commits,
+/// dates and `also` (whose words these are) say when and by whom it was seen, not what.
+fn specifics(text: &str, also: &[String]) -> Vec<String> {
+    let commit = |w: &str| (7..=40).contains(&w.len()) && w.bytes().all(|b| b.is_ascii_hexdigit()) && w.bytes().any(|b| b.is_ascii_digit());
+    let mut out = Vec::new();
+    for word in text.split(|c: char| c.is_whitespace() || matches!(c, '`' | '"' | '\'' | '’' | ',' | ';' | '(' | ')' | '[' | ']' | '=')) {
+        let word = word.trim_matches(|c: char| !c.is_alphanumeric() && c != '_');
+        // (2026-12-25)
+        if word.len() == 10 && word.split('-').count() == 3 && word.bytes().all(|b| b.is_ascii_digit() || b == b'-') {
+            continue;
+        }
+        for atom in word.split('/').flat_map(|w| w.split("::")).flat_map(|w| w.split('-')) {
+            let atom = atom.trim_matches(|c: char| !c.is_alphanumeric() && c != '_');
+            let named = atom.contains(['_', '.', ':']) || atom.contains(|c: char| c.is_ascii_digit()) || atom.chars().zip(atom.chars().skip(1)).any(|(a, b)| a.is_lowercase() && b.is_uppercase());
+            if !named || commit(atom) || also.iter().any(|a| a == atom) {
+                continue;
+            }
+            // (`test_cart` is the file `test_cart.py`)
+            let name = atom.rsplit_once('.').filter(|(n, ext)| n.len() > 2 && ext.len() <= 4 && ext.starts_with(|c: char| c.is_alphabetic())).map_or(atom, |x| x.0);
+            out.push(name.to_string());
+        }
+    }
+    out
+}
+
+/// Whether one of the words before `i` says no: "not caused by", "isn't fixed", "no longer fails".
+fn denied(words: &[String], i: usize) -> bool {
+    words[i.saturating_sub(5)..i].iter().any(|w| matches!(w.as_str(), "not" | "no" | "never" | "nothing" | "without" | "cannot") || w.ends_with("n't") || w.ends_with("n’t"))
+}
+
+/// Which of `what` a text says, and does not deny.
+fn affirms<'a>(text: &str, what: &[&'a str]) -> Vec<&'a str> {
+    let words: Vec<String> = text.split(|c: char| !(c.is_alphanumeric() || matches!(c, '\'' | '’'))).filter(|w| !w.is_empty()).map(str::to_lowercase).collect();
+    what.iter().filter(|w| (0..words.len()).any(|i| words[i].starts_with(**w) && !denied(&words, i))).copied().collect()
+}
+
+const IT_FAILS: &[&str] = &["fail", "flak", "broken", "crash", "panic", "overflow", "hang"];
+const IT_IS_CURED: &[&str] = &["fix", "cure", "repair", "mend", "solve", "resolv", "workaround", "caus", "because", "culprit", "due"];
+
+/// Pairs that turn a condition round: "fails with a cache", "fails without a cache".
+const OPPOSITE: &[(&str, &str)] = &[("with", "without"), ("before", "after"), ("on", "off"), ("first", "last"), ("enabled", "disabled"), ("always", "sometimes"), ("old", "new"), ("more", "less"), ("inside", "outside")];
+/// Words of a title that say no condition.
+const PLAIN: &[&str] = &["test", "tests", "run", "runs", "running", "when", "if", "py", "pre", "existing", "exist", "runn", "known", "still", "also", "note", "failure"];
+
+/// Whether the new title fails under the condition of the old note, as far as words tell.
+fn same_condition(old: &Memory, title: &str) -> bool {
+    let words = |t: &str| t.split(|c: char| !c.is_alphanumeric()).map(str::to_lowercase).collect::<Vec<_>>();
+    let (was, is) = (words(&old.title), words(title));
+    let turned = |a: &str, b: &str| is.iter().any(|w| w == a) && !was.iter().any(|w| w == a) && was.iter().any(|w| w == b);
+    let known = crate::memory::tokens(&format!("{} {}", old.title, old.body));
+    !OPPOSITE.iter().any(|(a, b)| turned(a, b) || turned(b, a)) && crate::memory::tokens(title).iter().all(|w| PLAIN.contains(&w.as_str()) || known.contains(w))
+}
+
+/// The one of these notes that already says what this title and text say.
+pub fn said_before<'a>(mut notes: impl Iterator<Item = &'a Memory>, title: &str, body: &str, also: &[String]) -> Option<&'a Memory> {
+    // (most notes are about no test that fails, and nobody waits for the others to be read)
+    let tests: Vec<String> = specifics(title, also).into_iter().filter(|w| w.contains('_') && parts(w).len() >= 2 || w.contains(':')).collect();
+    if tests.is_empty() || affirms(title, IT_FAILS).is_empty() {
+        return None;
+    }
+    notes.find(|m| tests.iter().any(|t| m.title.contains(t.as_str())) && says_the_same(m, &tests, title, body, also))
+}
+
+/// Whether the note already says what this title and text say: both are about the same test, that it
+/// fails and when, and the new one names nothing that the old one does not, no error of another kind
+/// and no cause or cure. The words of its text may differ: how it was seen is not another fact.
+fn says_the_same(old: &Memory, tests: &[String], title: &str, body: &str, also: &[String]) -> bool {
+    let of_old = specifics(&old.title, &[]);
+    if !tests.iter().any(|t| of_old.contains(t)) || affirms(&old.title, IT_FAILS).is_empty() {
+        return false;
+    }
+    if !same_condition(old, title) {
+        return false;
+    }
+    let (before, now) = (format!("{} {}", old.title, old.body), format!("{title} {body}"));
+    let class = |w: &String| w.ends_with("Error") || w.ends_with("Exception");
+    let (had, new) = (specifics(&before, &[]), specifics(&now, also));
+    let nothing_new = new.iter().all(|w| had.contains(w) || class(w) && !had.iter().any(class));
+    let cures = affirms(&before, IT_IS_CURED);
+    nothing_new && affirms(&now, IT_IS_CURED).iter().all(|w| cures.contains(w))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,6 +319,10 @@ mod tests {
     pub fn note(title: &str, body: &str, anchors: &[&str]) -> Memory {
         serde_json::from_value(serde_json::json!({"id": "m1", "title": title, "body": body, "status": "active", "provenance": ["claude-1"], "confirmations": 0, "importance": 3, "created": 0, "updated": 0, "fingerprint": "",
             "anchors": anchors.iter().map(|a| serde_json::json!({"resource": format!("file:shop/{a}")})).collect::<Vec<_>>()})).unwrap()
+    }
+
+    fn says_the_same(old: &Memory, title: &str, body: &str, also: &[String]) -> bool {
+        said_before(std::iter::once(old), title, body, also).is_some()
     }
 
     fn failed(out: &str) -> Failed {
@@ -306,11 +394,48 @@ mod tests {
             let f = failed(&out);
             let m = note(&out, &out, &[&out]);
             speaks(&m, &f);
+            says_the_same(&m, &out, &out, &[]);
             crate::failed::masked(&out);
             crate::failed::passed(&out).count();
             let mut words = Words::default();
             words.look_over(&[(m.id.clone(), m)].into());
             words.may_speak(&f);
         }
+    }
+
+    #[test]
+    fn a_second_note_on_one_failure_is_the_first_again() {
+        let old = note("test_gen_memory fails when tests/test_gen.py runs alone (pre-existing)", "\"1989 not less than 1024\" for the base case also happens on the commit f2848cc, so no branch caused it; it passed in the full-suite runs.", &[]);
+        let also = ["t14".to_string()];
+        for (title, body) in [
+            ("test_gen_memory fails when tests/test_gen.py runs alone (pre-existing)", "`AssertionError: 1989 not less than 1024` also happens on base commit f2848cc when the file runs in its own process, so it isn't a regression from anyone's change."),
+            ("test_gen_memory fails for the base case when run alone (\"not less than 1024\")", "`pytest tests/test_gen.py` alone fails, also on 3067a5e (seen by t14, 2026-12-25). It isn't caused by recent commits. Not fixed."),
+        ] {
+            assert!(says_the_same(&old, title, body, &also), "{title}");
+        }
+        for (title, body) in [
+            ("test_gen_memory fails when tests/test_gen.py runs alone", "It passes with `pytest tests/test_dialect.py tests/test_gen.py`."),
+            ("test_gen_memory fails when tests/test_gen.py runs alone", "The cause: the generator keeps a cache."),
+            ("test_gen_memory fails when tests/test_gen.py runs alone", "Fixed on main."),
+            ("test_gen_memory fails when tests/test_gen.py runs alone", "512 not less than 256 on arm."),
+            ("test_gen_memory fails when tests/test_gen.py runs on a mac", ""),
+            ("test_gen_memory fails when tests/test_gen.py runs without the network", ""),
+            ("test_gen_memory no longer fails when tests/test_gen.py runs alone", ""),
+            ("test_gen_memory passes when tests/test_gen.py runs alone", ""),
+            ("test_gen_speed fails when tests/test_gen.py runs alone", ""),
+            ("tests/test_gen.py fails", ""),
+            ("How the memory of the generator is tested", "See test_gen_memory."),
+        ] {
+            assert!(!says_the_same(&old, title, body, &also), "{title} / {body}");
+        }
+        let caused = note("test_gen_memory fails when run alone", "The generator caused it.", &[]);
+        assert!(!says_the_same(&caused, "test_gen_memory fails when run alone", "Fixed on main.", &[]));
+        let cache = note("test_gen_memory fails without a cache", "", &[]);
+        assert!(!says_the_same(&cache, "test_gen_memory fails with a cache", "", &[]));
+        let kind = note("test_sum_total fails on arm", "With a KeyError.", &[]);
+        assert!(!says_the_same(&kind, "test_sum_total fails on arm", "With a ValueError.", &[]));
+        assert!(says_the_same(&kind, "test_sum_total fails on arm", "Seen again.", &[]));
+        // (word for word is `memory::same`)
+        assert!(!says_the_same(&note("Restart the worker before a deploy", "", &[]), "Restart the worker after a deploy", "", &[]));
     }
 }

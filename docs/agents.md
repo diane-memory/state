@@ -20,6 +20,8 @@ A failure may be an old acquaintance. When the output of a command shows a faile
 
 Nothing is said of a program or package that is not installed, of a run in which more than five tests fail, or in a project where many tests fail for many agents. The exit code does not matter: agents pipe their tests into `tail` or run them in scripts of their own.
 
+An agent that saves a note on a failing test that another note already covers is told so, with that note's text; its own counts as a confirmation and nobody hears of it again. If it names anything the first does not (a file, a cause, a cure), it stays a note of its own, and `separate=true` keeps it in any case.
+
 When the Claude Code process of a session is gone (killed, a closed terminal), State ends the session within 5 seconds and puts its task back.
 
 Subagents are agents of their own, with their own plan, tasks and messages. They end when they finish or with their session. A lock belongs to the whole session; a task a subagent leaves unfinished goes to the session that started it. Subagents working in one folder with their session are one party: State does not report their edits to each other. The same goes for the teammates of a Claude Code [agent team](https://code.claude.com/docs/en/agent-teams) that run inside their lead's process (its default): their hooks carry the session of the lead. Teammates in panes of their own are sessions of their own. A subagent with a worktree of its own hears of the others' API changes, overlapping edits and migration numbers as any other session does.

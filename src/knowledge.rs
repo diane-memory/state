@@ -165,9 +165,19 @@ pub fn remember(engine: &Arc<Engine>, p: &Value) -> R {
         updated: now_ms(),
     };
     let mut known = None;
+    // what the first note says and whose it is, where this one says the same in other words
+    let mut first = None;
+    let separate = p["separate"] == true;
     // (as with decisions: several may find out the same thing at the same moment)
     let events = engine.commit_if(&agent, |s| {
-        known = memory::find_duplicate(s.memories.values().filter(|m| m.live()), &title, &body).map(|m| m.id.clone());
+        let live = || s.memories.values().filter(|m| m.live());
+        known = memory::find_duplicate(live(), &title, &body).map(|m| m.id.clone());
+        if known.is_none() && !separate {
+            let also = names_of(s, &agent);
+            let same = crate::noted::said_before(live().filter(|m| m.provenance.first().is_some_and(|by| colleagues(s, by, &agent))), &title, &body, &also);
+            known = same.map(|m| m.id.clone());
+            first = same.map(|m| json!({"title": m.title, "body": m.body, "by": m.provenance.first().map(|a| s.agent_label(a))}));
+        }
         vec![match &known {
             Some(id) => Body::MemoryConfirmed { id: id.clone(), agent: agent.clone(), anchors },
             None => Body::MemoryStored { memory: m },
@@ -175,7 +185,18 @@ pub fn remember(engine: &Arc<Engine>, p: &Value) -> R {
     })?;
     let merged = known.is_some();
     let stored = events.into_iter().find_map(|e| if let Body::MemoryStored { memory } = e.body { Some(memory.id) } else { None });
-    Ok(json!({"id": known.or(stored), "merged": merged}))
+    let mut v = json!({"id": known.or(stored), "merged": merged});
+    if let Some(first) = first {
+        v["first"] = first;
+    }
+    Ok(v)
+}
+
+/// The words an agent calls itself by: its branch, and those of its name.
+fn names_of(s: &State, agent: &str) -> Vec<String> {
+    let a = s.agents.get(agent);
+    let name = a.map(|a| a.name.split([' ', '·', '-', '/']).map(str::to_string).collect::<Vec<_>>()).unwrap_or_default();
+    a.and_then(|a| a.branch.clone()).into_iter().chain(name).filter(|w| w.len() > 1).collect()
 }
 
 /// What a session was shown of the team's knowledge, so that it is not shown it again. In memory
