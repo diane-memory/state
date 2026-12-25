@@ -220,8 +220,13 @@ pub fn list(engine: &Arc<Engine>, p: &Value) -> R {
     let open: Vec<Recall> = engine.read(|s| s.recalls.values().filter(|r| r.is_open() && repo.as_ref().is_none_or(|x| parts_of(&r.resource).is_some_and(|(o, _)| o == x))).cloned().collect());
     let mut lines = Vec::new();
     let mut all = Vec::new();
-    for r in &open {
-        let found = survey(engine, r, true);
+    // (each looks over the whole repository, mostly waiting for git)
+    let looked: Vec<Survey> = std::thread::scope(|sc| {
+        let part = open.len().div_ceil(4).max(1);
+        let all: Vec<_> = open.chunks(part).map(|some| sc.spawn(|| some.iter().map(|r| survey(engine, r, true)).collect::<Vec<_>>())).collect();
+        all.into_iter().flat_map(|t| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
+    });
+    for (r, found) in open.iter().zip(looked) {
         let (line, v) = engine.read(|s| {
             let at = progress(s, r, &found);
             let ended = found.left.len();

@@ -286,52 +286,98 @@ fn on_base(w: &Worktree) -> bool {
     !w.base.is_empty() && !w.detached() && (w.branch == w.base || w.base.ends_with(&format!("/{}", w.branch)))
 }
 
-/// The versions of the files of a repository that have recalled code, read in small steps: the index is
-/// what a hook waits for.
+/// The index, read for a long look over all of it. Whoever wrote a file waits for the reader, and with it the step
+/// of an agent: so it is let go again and again.
+struct Look<'a> {
+    engine: &'a Engine,
+    held: Option<(std::sync::RwLockReadGuard<'a, Index>, std::time::Instant)>,
+    /// how often it was let go: what was seen before may be another by now
+    turn: u32,
+}
+
+impl<'a> Look<'a> {
+    const HOLD: std::time::Duration = std::time::Duration::from_micros(500);
+
+    fn over(engine: &'a Engine) -> Look<'a> {
+        Look { engine, held: None, turn: 0 }
+    }
+
+    fn index(&mut self) -> &Index {
+        if self.held.as_ref().is_some_and(|(_, since)| since.elapsed() > Look::HOLD) {
+            self.held = None;
+            self.turn += 1;
+            // (or this thread has it again before the one that waits is awake)
+            std::thread::sleep(Look::HOLD / 2);
+        }
+        let engine = self.engine;
+        &self.held.get_or_insert_with(|| (engine.index.read().unwrap(), std::time::Instant::now())).0
+    }
+
+    /// The same, not let go before.
+    fn index_now(&mut self) -> &Index {
+        let engine = self.engine;
+        &self.held.get_or_insert_with(|| (engine.index.read().unwrap(), std::time::Instant::now())).0
+    }
+}
+
+/// The versions of the files of a repository that have recalled code.
 fn holders(engine: &Engine, r: &Recall) -> (Vec<Version>, Survey) {
     let repo = parts_of(&r.resource).map(|x| x.0).unwrap_or("");
-    let files = engine.index.read().unwrap().files_of(repo);
+    let mut look = Look::over(engine);
+    let files = look.index().files_of(repo);
     let mut out = Vec::new();
     let mut found = Survey::default();
-    for some in files.chunks(50) {
-        let idx = engine.index.read().unwrap();
-        for res in some {
-            let versions = idx.versions(res);
-            // (any file could hold a copy)
-            found.unknown.extend(versions.iter().filter(|v| v.file.functions().is_none()).flat_map(|v| v.places.iter().cloned()));
-            if *res == r.resource {
-                for v in versions.iter().filter(|v| v.file.functions().is_some()) {
-                    let same = v.file.functions().unwrap_or_default().iter().filter(|f| f.name == r.name).map(|f| hex(f.shape) == r.print.shape).reduce(|a, b| a || b);
-                    found.forms.extend(same.into_iter().flat_map(|s| v.places.iter().map(move |p| (p.clone(), s))));
-                }
-            }
-            out.extend(versions.into_iter().filter(|v| !own(r, res, &v.file).is_empty()));
+    for res in &files {
+        let idx = look.index();
+        let origin = *res == r.resource;
+        // (most files have nothing of it: who holds which version is asked only of the others)
+        if !origin && idx.each_version(res).all(|f| f.functions().is_some() && own(r, res, f).is_empty()) {
+            continue;
         }
+        let versions = idx.versions(res);
+        // (any file could hold a copy)
+        found.unknown.extend(versions.iter().filter(|v| v.file.functions().is_none()).flat_map(|v| v.places.iter().cloned()));
+        if origin {
+            for v in versions.iter().filter(|v| v.file.functions().is_some()) {
+                let same = v.file.functions().unwrap_or_default().iter().filter(|f| f.name == r.name).map(|f| hex(f.shape) == r.print.shape).reduce(|a, b| a || b);
+                found.forms.extend(same.into_iter().flat_map(|s| v.places.iter().map(move |p| (p.clone(), s))));
+            }
+        }
+        out.extend(versions.into_iter().filter(|v| !own(r, res, &v.file).is_empty()));
     }
     (out, found)
 }
 
 /// Everything that has or uses recalled code, in every worktree, with how much of it.
 fn everywhere(engine: &Engine, r: &Recall, holders: &[Version]) -> Vec<(Part, f32)> {
+    let mut look = Look::over(engine);
     let mut at: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for v in holders {
         // (what is only alike has no users of the recalled code)
         let real = own(r, &v.res, &v.file).iter().any(|(how, ..)| *how != "alike");
-        let users = if real { engine.index.read().unwrap().may_use(&v.res) } else { BTreeSet::from([v.res.clone()]) };
+        let users = if real { look.index().may_use(&v.res) } else { BTreeSet::from([v.res.clone()]) };
         for u in users {
             at.entry(u).or_default().extend(v.places.iter().cloned());
         }
     }
-    // (many files may use one function, in many copies: again step by step)
-    let all: Vec<(String, BTreeSet<String>)> = at.into_iter().collect();
     let mut out = Vec::new();
-    for some in all.chunks(20) {
-        let idx = engine.index.read().unwrap();
-        for (res, places) in some {
-            for v in idx.versions(res) {
-                for wt in v.places.iter().filter(|p| places.contains(*p)) {
-                    out.extend(parts_in(&idx, r, res, &v.file, wt));
+    for (res, places) in at {
+        for v in look.index().versions(&res) {
+            // most worktrees have one version of the file and of all that it imports: one look says it for them
+            let mut known: HashMap<Vec<*const FileInfo>, Vec<(Part, f32)>> = HashMap::new();
+            let mut turn = look.turn;
+            for wt in v.places.iter().filter(|p| places.contains(*p)) {
+                look.index();
+                if std::mem::replace(&mut turn, look.turn) != look.turn {
+                    known.clear();
                 }
+                let idx = look.index_now();
+                let Some(around) = idx.around(&res, &v.file, wt) else {
+                    out.extend(parts_in(idx, r, &res, &v.file, wt));
+                    continue;
+                };
+                let found = known.entry(around).or_insert_with(|| parts_in(idx, r, &res, &v.file, wt));
+                out.extend(found.iter().map(|(p, much)| (Part { worktree: wt.clone(), ..p.clone() }, *much)));
             }
         }
     }

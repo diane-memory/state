@@ -58,6 +58,29 @@ impl Index {
         self.any_version(res).find(|f| f.hash == file.hash && f.functions().is_some()).unwrap_or(file)
     }
 
+    /// The versions of a file, without who holds them.
+    pub fn each_version<'a>(&'a self, res: &str) -> impl Iterator<Item = &'a FileInfo> + 'a {
+        self.any_version(res)
+    }
+
+    /// What decides which functions of others a version of a file uses in the worktree `wt`: the versions of
+    /// the files that it imports there. None: one of these hands on what others have, and it is not so easy.
+    pub fn around(&self, res: &str, file: &FileInfo, wt: &str) -> Option<Vec<*const FileInfo>> {
+        let repo = repo_of(res);
+        let mut out = Vec::with_capacity(file.uses.len());
+        for p in file.uses.keys() {
+            if p.ends_with('/') {
+                return None;
+            }
+            let there = self.get(&file_res(repo, p), wt);
+            if there.is_some_and(|f| !f.passes.is_empty()) {
+                return None;
+            }
+            out.push(there.map_or(std::ptr::null(), |f| f as *const FileInfo));
+        }
+        Some(out)
+    }
+
     /// When this form of a function was first seen in this file, if that was since State runs: another
     /// form of it was there before.
     pub fn born(&self, res: &str, shape: u64) -> Option<crate::model::Ms> {
@@ -140,5 +163,86 @@ impl Index {
             return Some(naming(&[plain, member]));
         }
         if any { some(naming(&[plain, member])) } else { None }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::analyze::analyze_path;
+    use crate::imports::tests::temp_repo;
+
+    /// Who uses the function `at#name` in one worktree with these files: `file: function` or `file`.
+    fn users(name: &str, files: &[(&str, &str)], at: &str, func: &str) -> Vec<String> {
+        let root = temp_repo(&format!("users-{name}"), files);
+        let mut idx = Index::default();
+        for (rel, _) in files {
+            idx.put(file_res("shop", rel), "/w", Arc::new(analyze_path(&root, rel).unwrap()));
+        }
+        let res = file_res("shop", at);
+        let there = idx.get(&res, "/w").unwrap();
+        let of = there.function(func).unwrap_or_else(|| panic!("{:?}", there.functions()));
+        let mut out = Vec::new();
+        for (rel, _) in files {
+            let r = file_res("shop", rel);
+            let f = idx.get(&r, "/w").unwrap();
+            let together = rel.ends_with(".go") && rel.rsplit_once('/').map(|x| x.0) == at.rsplit_once('/').map(|x| x.0);
+            let taken = idx.takes_from(&r, f, "/w").into_iter().find(|(a, _)| *a == res).map(|(_, names)| names);
+            let found = if r == res || together { Index::users(&r, f, &res, there, of, None) } else { taken.and_then(|t| Index::users(&r, f, &res, there, of, Some(&t))) };
+            for n in found.into_iter().flat_map(|n| if n.is_empty() { vec![String::new()] } else { n }) {
+                out.push(if n.is_empty() { rel.to_string() } else { format!("{rel}: {n}") });
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn whoever_takes_a_function_uses_it_however_it_comes() {
+        let files = [
+            ("net.ts", "export function retry(f) { return f() }\nexport function get(u) { return retry(() => fetch(u)) }\nexport function other() { return 1 }\n"),
+            ("index.ts", "export { retry as again } from './net';\n"),
+            ("a.ts", "import { retry } from './net';\nexport const one = () => retry(x);\nexport const two = () => 2;\n"),
+            ("alias.ts", "import { retry as r } from './net';\nexport const one = () => r(x);\n"),
+            ("all.ts", "import * as net from './net';\nexport function one() { return net.retry(x) }\nexport function two() { return net.other() }\n"),
+            ("barrel.ts", "import { again } from './index';\nagain(x);\n"),
+            ("callback.ts", "import { retry } from './net';\nexport const one = () => run(retry);\n"),
+            ("not.ts", "import { other } from './net';\nexport const one = () => { const retry = other; return retry() };\n"),
+            ("own.ts", "function retry() {}\nexport const one = () => retry();\n"),
+        ];
+        assert_eq!(users("ts", &files, "net.ts", "retry"), ["net.ts: get", "a.ts: one", "alias.ts", "all.ts: one", "barrel.ts", "callback.ts: one"]);
+    }
+
+    #[test]
+    fn a_method_and_a_default_export_have_users_too() {
+        let files = [
+            ("store.ts", "export class Store {\n  get(id) { return this.all[id] }\n  first() { return this.get(1) }\n}\n"),
+            ("a.ts", "import { Store } from './store';\nexport function one() { return new Store().get(1) }\nexport function two(s: Store) { return s.first() }\n"),
+            ("b.ts", "export function one(m) { return m.get(1) }\n"),
+            ("page.tsx", "export default function Page() { return <a/> }\n"),
+            ("c.tsx", "import Front from './page';\nexport const App = () => <Front/>;\n"),
+            ("d.tsx", "import { x } from './page';\nexport const App = () => x;\n"),
+        ];
+        assert_eq!(users("method", &files, "store.ts", "Store.get"), ["store.ts: Store.first", "a.ts: one"]);
+        assert_eq!(users("default", &files, "page.tsx", "Page"), ["c.tsx"]);
+    }
+
+    #[test]
+    fn users_in_python_rust_and_go() {
+        let py = [("app/__init__.py", "from .net import retry\n"), ("app/net.py", "def retry(f): return f()\nclass Client:\n    def send(self): return retry(self.go)\n"), ("a.py", "from app import retry\ndef one(): return retry(x)\n"), ("b.py", "import app.net\ndef one(): return app.net.retry(x)\ndef two(): return 2\n"), ("c.py", "from app.net import Client\ndef one(): return Client().send()\n")];
+        assert_eq!(users("py", &py, "app/net.py", "retry"), ["app/__init__.py", "app/net.py: Client.send", "a.py: one", "b.py: one"]);
+        assert_eq!(users("pym", &py, "app/net.py", "Client.send"), ["c.py: one"]);
+        let rs = [("src/main.rs", "mod net;\nmod a;\nmod b;\nfn main() { net::retry() }\n"), ("src/net.rs", "pub fn retry() {}\npub fn get() { retry() }\n"), ("src/a.rs", "use crate::net::retry;\npub fn one() { retry() }\npub fn two() {}\n"), ("src/b.rs", "pub fn one() { crate::net::get() }\n")];
+        assert_eq!(users("rs", &rs, "src/net.rs", "retry"), ["src/main.rs: main", "src/net.rs: get", "src/a.rs: one"]);
+        let go = [("go.mod.go", "package x\n"), ("net/net.go", "package net\n\nfunc Retry() {}\n"), ("net/get.go", "package net\n\nfunc Get() { Retry() }\n"), ("a/a.go", "package a\n\nimport \"example.com/shop/net\"\n\nfunc One() { net.Retry() }\n\nfunc Two() { net.Get() }\n")];
+        let mut go: Vec<(&str, &str)> = go.to_vec();
+        go[0] = ("tools/x.go", "package tools\n");
+        let root = [("go.mod", "module example.com/shop\n")];
+        assert_eq!(users_with("go", &root, &go, "net/net.go", "Retry"), ["net/get.go: Get", "a/a.go: One"]);
+    }
+
+    /// The same with files beside them that are no code.
+    fn users_with(name: &str, beside: &[(&str, &str)], files: &[(&str, &str)], at: &str, func: &str) -> Vec<String> {
+        let all: Vec<(&str, &str)> = beside.iter().chain(files).copied().collect();
+        users(name, &all, at, func)
     }
 }
