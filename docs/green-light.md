@@ -15,7 +15,7 @@ see](#what-it-does-not-see) says how. It blocks nothing.
 After a `git merge`, `git pull` or `git rebase`, alone or in a longer command or a script:
 
 > [fyi] main brought 3 commits (cart, pay). None alters what your branch changed or uses: your `pytest -q tests` of
-> 2 min ago still holds, so push.
+> 2 min ago still holds, so push now, before main moves again.
 
 > [check] main brought 1 commit (cart). cart changed grouper(); your columns() uses it. Run the check on the merged
 > state before you push.
@@ -23,7 +23,10 @@ After a `git merge`, `git pull` or `git rebase`, alone or in a longer command or
 When a push was refused because main moved, the same about what is on main now, before the agent merges it:
 
 > [fyi] main moved by 2 commits (cart, pay). None alters what your branch changed or uses: your `pytest -q tests` of
-> 40 s ago still holds, so merge it and push, no second check needed for them.
+> 40 s ago still holds. No second check is needed for them: merge and push in one command, before main moves again. If
+> you want to check once more, do it after the push.
+
+An agent that has merged main and checks the result hears it already at the end of that check, if main moved meanwhile.
 
 - **Your check** is named only if State saw a test or a build pass and the branch's own work is still what was
   checked, byte for byte. Committing it, or a merge that git made alone, changes nothing about that. An edit, a commit
@@ -31,7 +34,7 @@ When a push was refused because main moved, the same about what is on main now, 
   held against the branch, not only the last merge.
 - **A loop** (`for i in 1 2 3; do git merge main; pytest -q; git push …; done`) is one step: the line comes at its end.
 - **Nothing is said** when nothing new came since the check, when the branch has no work of its own, when the push went
-  through and nothing meets, and when State cannot tell.
+  through and nothing meets, when a conflict was solved by hand and not checked since, and when State cannot tell.
 - The line usually comes with the answer to that step. If it takes more than 0.6 s, it comes with the next one.
 
 ## What counts as a meeting

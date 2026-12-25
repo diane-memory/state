@@ -47,6 +47,8 @@ pub struct Seat {
     seen: Option<u64>,
     /// its checks that passed, the last one last
     passed: Vec<Passed>,
+    /// others' work came in from here (`main`, `origin/main`), and the branch is not on it yet
+    landing: Option<String>,
 }
 
 /// `STATE_LIGHT=off` for a machine.
@@ -120,7 +122,11 @@ pub fn after(engine: &Arc<Engine>, step: &Step) {
         let job = Job { engine: engine.clone(), agent: step.agent.into(), root, line: line.clone(), refused, checked: checked.cloned(), length };
         let (done, wait) = sync_channel(1);
         let began = std::thread::Builder::new().name("light".into()).spawn(move || {
+            let t0 = std::time::Instant::now();
             if let Some((severity, text)) = job.run(&mut seat.lock().unwrap_or_else(|e| e.into_inner())) {
+                if std::env::var("STATE_DEBUG").is_ok() {
+                    eprintln!("light {} {} ms: [{severity}] {text}", job.agent, t0.elapsed().as_millis());
+                }
                 let n = Notification { agent: job.agent.clone(), kind: KIND.into(), severity: severity.into(), text, ..Default::default() };
                 job.engine.live.lock().unwrap().aside.entry(job.agent.clone()).or_default().push(n);
             }
@@ -165,6 +171,8 @@ enum Landing {
     Merged,
     /// a push was refused for it
     Refused,
+    /// it came there while the branch, which had merged it before, was checked: a push would be refused
+    Moved,
     /// the branch is on it already
     Done,
 }
@@ -196,11 +204,12 @@ impl Job {
             }
         }
         let others = came.iter().any(|m| matches!(m.what, What::Came { .. } | What::ByHand { .. }));
+        let checked = self.checked.as_ref().is_some_and(|o| o.ok) && seat.landing.is_some();
         // (while a conflict is open nobody pushes)
-        if !others && self.line.pushes.is_empty() && !self.refused || git_busy(&self.root) || off_here(&self.root) {
+        if !others && !checked && self.line.pushes.is_empty() && !self.refused || git_busy(&self.root) || off_here(&self.root) {
             return None;
         }
-        let landed = self.landed(&came, &head)?;
+        let landed = self.landed(&came, &head, &mut seat.landing)?;
         let check = passed::best(&self.root, &seat.passed);
         // what the branch has seen: at its last check, or before this step
         let first = came.iter().find(|m| matches!(m.what, What::Came { .. } | What::ByHand { .. }));
@@ -218,7 +227,7 @@ impl Job {
         }
         let verdict = judge(&self.root, Change { from: &from, to: Some(&landed.tip) }, mine);
         let by_hand = came.iter().any(|m| matches!(m.what, What::ByHand { .. }));
-        if verdict == Verdict::Clear && (by_hand || landed.how == Landing::Done) || verdict == Verdict::Unsure(None) {
+        if verdict == Verdict::Clear && (by_hand && check.is_none() || landed.how == Landing::Done) || verdict == Verdict::Unsure(None) {
             return None;
         }
         // (what came before this step was told then)
@@ -228,8 +237,9 @@ impl Job {
         Some(self.say(&landed, &commits, &new, verdict, check))
     }
 
-    /// What the step brought or ran into; None: nothing that is here.
-    fn landed(&self, came: &[Move], head: &str) -> Option<Landed> {
+    /// What the step brought or ran into; None: nothing that is here. `landing`: where others' work came
+    /// from last, kept from step to step until the branch is there.
+    fn landed(&self, came: &[Move], head: &str, landing: &mut Option<String>) -> Option<Landed> {
         let contains = |a: &str, b: &str| self.base(a, b).as_deref() == Some(b);
         let base = || crate::git::base_branch(&self.root);
         let here = |p: &&moves::Push| crate::git::on_disk(&p.dir.to_string_lossy(), "").starts_with(&self.root);
@@ -241,13 +251,25 @@ impl Job {
             if let Some(tip) = self.sha(&at) {
                 if contains(&tip, head) {
                     done = true;
+                    *landing = None;
                 } else if !contains(head, &tip) {
                     let of = if branch.is_empty() { base() } else { branch };
                     return Some(Landed { tip, of, how: Landing::Refused });
                 }
             }
         }
-        let m = came.iter().rfind(|m| matches!(m.what, What::Came { .. } | What::ByHand { .. }))?;
+        let m = came.iter().rfind(|m| matches!(m.what, What::Came { .. } | What::ByHand { .. }));
+        let named = |of: &str| Some(of).filter(|o| !o.is_empty() && self.sha(o).is_some()).map(String::from).unwrap_or_else(base);
+        let short = |of: &str| of.strip_prefix("origin/").unwrap_or(of).to_string();
+        if let Some(Move { what: What::Came { of, .. } | What::ByHand { of }, .. }) = m.filter(|_| !done) {
+            *landing = Some(named(of));
+        }
+        if let Some(of) = landing.as_ref().filter(|_| self.checked.as_ref().is_some_and(|o| o.ok)) {
+            if let Some(tip) = self.sha(of).filter(|tip| !contains(head, tip) && !contains(tip, head)) {
+                return Some(Landed { tip, of: short(of), how: Landing::Moved });
+            }
+        }
+        let m = m?;
         let (of, merge) = match &m.what {
             What::Came { of, merge } => (of.clone(), *merge),
             What::ByHand { of } => (of.clone(), true),
@@ -255,9 +277,7 @@ impl Job {
         };
         // (a rebase that was solved by hand began with the commit it went to)
         let tip = if merge { self.sha(&format!("{}^2", m.to)).or_else(|| came.iter().find(|m| matches!(m.what, What::Came { merge: false, .. })).map(|m| m.to.clone()))? } else { m.to.clone() };
-        let of = Some(of).filter(|o| !o.is_empty() && self.sha(o).is_some()).unwrap_or_else(base);
-        let of = of.strip_prefix("origin/").unwrap_or(&of).to_string();
-        Some(Landed { tip, of, how: if done { Landing::Done } else { Landing::Merged } })
+        Some(Landed { tip, of: short(&named(&of)), how: if done { Landing::Done } else { Landing::Merged } })
     }
 
     /// The commits between the two, the last one first, each with the files it changed.
@@ -287,21 +307,22 @@ impl Job {
         let new = format!("{}{from}", plural(new.len().max(1), "commit"));
         let came = match landed.how {
             Landing::Refused => format!("{of} moved by {new}."),
+            Landing::Moved => format!("While you checked, {of} moved by {new}."),
             _ => format!("{of} brought {new}."),
         };
         let run = match landed.how {
-            Landing::Refused => "Merge it, and run the check on the merged state before you push.",
+            Landing::Refused | Landing::Moved => "Merge it, and run the check on the merged state before you push.",
             Landing::Merged => "Run the check on the merged state before you push.",
             Landing::Done => "Your push went through: run the check on it now.",
         };
         match verdict {
             Verdict::Clear => {
-                let still = check.map(|p| format!("your {} of {} still holds", quote_to(&p.command, 80).replace('"', "`"), ago(now_ms() - p.ts)));
-                let then = match (landed.how, still) {
-                    (Landing::Refused, Some(still)) => format!(": {still}, so merge it and push, no second check needed for them."),
-                    (Landing::Refused, None) => ": merge it and push, no second check needed for them.".into(),
-                    (_, Some(still)) => format!(": {still}, so push."),
-                    (_, None) => ".".into(),
+                let still = check.map(|p| format!(": your {} of {} still holds", quote_to(&p.command, 80).replace('"', "`"), ago(now_ms() - p.ts))).unwrap_or_default();
+                // (who checks between the merge and the push finds that it has moved again)
+                let then = match landed.how {
+                    Landing::Refused | Landing::Moved => format!("{still}. No second check is needed for them: merge and push in one command, before {of} moves again. If you want to check once more, do it after the push."),
+                    _ if still.is_empty() => ".".into(),
+                    _ => format!("{still}, so push now, before {of} moves again."),
                 };
                 ("info", format!("{came} None alters what your branch changed or uses{then}"))
             }

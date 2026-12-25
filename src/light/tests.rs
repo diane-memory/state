@@ -104,7 +104,7 @@ fn what_came_does_not_concern_the_branch() {
     t.put("ben", "report.py", "from shop import total\n\n\ndef report(orders):\n    return total(orders)\n");
     assert_eq!(t.run("ben", "git add -A && git commit -qm report && pytest -q"), "");
     t.lands("ana", "more.py", "import os\n\n\ndef other():\n    return 2\n");
-    assert_eq!(timeless(&t.run("ben", "git merge --no-edit main 2>&1 | tail -3")), "[fyi] main brought 1 commit (ana). None alters what your branch changed or uses: your `pytest -q` of NOW still holds, so push.");
+    assert_eq!(timeless(&t.run("ben", "git merge --no-edit main 2>&1 | tail -3")), "[fyi] main brought 1 commit (ana). None alters what your branch changed or uses: your `pytest -q` of NOW still holds, so push now, before main moves again.");
     assert_eq!(t.run("ben", "git push . HEAD:main"), "", "it landed: nothing more to say");
     assert_eq!(t.run("ben", "git status"), "");
 }
@@ -119,7 +119,7 @@ fn what_came_meets_the_branch() {
     // the check passed on the merged state: a refused push asks only about what came after it
     t.run("ben", "pytest -q");
     t.lands("ana", "more.py", "import os\n\n\ndef other():\n    return 3\n");
-    assert_eq!(timeless(&t.run("ben", "git push . HEAD:main 2>/dev/null || true")), "[fyi] main moved by 1 commit (ana). None alters what your branch changed or uses: your `pytest -q` of NOW still holds, so merge it and push, no second check needed for them.");
+    assert_eq!(timeless(&t.run("ben", "git push . HEAD:main 2>/dev/null || true")), "[fyi] main moved by 1 commit (ana). None alters what your branch changed or uses: your `pytest -q` of NOW still holds. No second check is needed for them: merge and push in one command, before main moves again. If you want to check once more, do it after the push.");
 }
 
 /// The other way round: what came uses what the branch changed, or both changed one thing.
@@ -145,7 +145,7 @@ fn a_loop_that_merges_checks_and_pushes_is_one_step() {
     t.run("cleo", "git add -A && git commit -qm one");
     let moves = "(cd ../cleo && git merge -q --no-edit main && git commit -q --allow-empty -m again && git push -q . HEAD:main)";
     let said = t.run("ben", &format!("for i in 1 2; do\n  git merge --no-edit main >/dev/null 2>&1 || break\n  pytest -q || break\n  {moves}\n  if git push . HEAD:main 2>/dev/null; then echo pushed; break; fi\ndone"));
-    assert!(said.starts_with("[fyi] main moved by ") && said.contains("None alters") && said.contains("still holds, so merge it and push"), "{said}");
+    assert!(said.starts_with("[fyi] main moved by ") && said.contains("None alters") && said.contains("still holds. No second check"), "{said}");
     assert_eq!(t.run("ben", "for i in 1 2; do git merge -q --no-edit main; pytest -q; git push -q . HEAD:main && break; done"), "", "checked after the merge, and landed");
 }
 
@@ -155,7 +155,7 @@ fn a_rebase_and_a_pull_bring_it_too() {
     t.put("ben", "report.py", "from shop import first\n\n\ndef report(orders):\n    return first(orders)\n");
     t.run("ben", "git add -A && git commit -qm report && pytest -q");
     t.lands("ana", "more.py", "import os\n\n\ndef other():\n    return 2\n");
-    let green = "[fyi] main brought 1 commit (ana). None alters what your branch changed or uses: your `pytest -q` of NOW still holds, so push.";
+    let green = "[fyi] main brought 1 commit (ana). None alters what your branch changed or uses: your `pytest -q` of NOW still holds, so push now, before main moves again.";
     assert_eq!(timeless(&t.run("ben", "git rebase main")), green);
     t.lands("ana", "more.py", "import os\n\n\ndef other():\n    return 3\n");
     assert_eq!(timeless(&t.run("ben", "git pull -q --no-rebase --no-edit . main")), green);
@@ -195,6 +195,22 @@ fn what_state_cannot_tell_is_not_green() {
     assert!(t.run("ben", "git merge -q --no-edit main").contains("None alters"));
 }
 
+/// The check of the merged state takes its time, and main moves: said at the end of the check, before a
+/// push is refused for it.
+#[test]
+fn main_moved_while_the_branch_was_checked() {
+    let t = Team::new("moved", &["ana", "ben"]);
+    let ana = "(cd ../ana && printf 'def other():\\n    return 9\\n' > more.py && git commit -qam nine && git merge -q --no-edit main && git push -q . HEAD:main)";
+    t.put("ben", "report.py", "def report(orders):\n    return len(orders)\n");
+    t.run("ben", "git add -A && git commit -qm report");
+    assert_eq!(t.run("ben", &format!("pytest -q; {ana}")), "", "it has merged nothing yet: main is no matter of this step");
+    t.run("ben", "git merge -q --no-edit main");
+    let said = t.run("ben", &format!("pytest -q; {}", ana.replace("return 9", "return 8")));
+    assert!(said.starts_with("[fyi] While you checked, main moved by 1 commit") && said.contains("still holds. No second check"), "{said}");
+    assert_eq!(t.run("ben", "git merge -q --no-edit main && git push -q . HEAD:main"), "");
+    assert_eq!(t.run("ben", &format!("pytest -q; {}", ana.replace("return 9", "return 7"))), "", "it is on main: what comes there now is others' affair");
+}
+
 /// Conflicts that somebody solved by hand: the check from before says nothing about that.
 #[test]
 fn a_conflict_solved_by_hand_is_not_green() {
@@ -206,6 +222,10 @@ fn a_conflict_solved_by_hand_is_not_green() {
     t.put("ben", "more.py", "import os\n\n\ndef other():\n    return 7\n");
     let said = t.run("ben", "git commit -qam merged");
     assert_eq!(said, "[check] main brought 1 commit (ana). ana changed other(), and so did you. Run the check on the merged state before you push.");
+    // checked since: what comes now is held against that
+    t.run("ben", "pytest -q");
+    t.lands("ana", "one.py", "def one():\n    return 1\n");
+    assert!(t.run("ben", "git push . HEAD:main").contains("still holds. No second check"));
 }
 
 /// A machine of a team: its folders go by its name there, and what others hear of a command is a
@@ -216,7 +236,7 @@ fn on_a_machine_of_a_team() {
     t.put("ben", "report.py", "def report(orders):\n    return len(orders)\n");
     t.run("ben", "git add -A && git commit -qm report && pytest -q tests/one.py");
     t.lands("ana", "more.py", "import os\n\n\ndef other():\n    return 2\n");
-    assert_eq!(timeless(&t.run("ben", "git merge -q --no-edit main")), "[fyi] main brought 1 commit (ana). None alters what your branch changed or uses: your `pytest -q tests/one.py` of NOW still holds, so push.");
+    assert_eq!(timeless(&t.run("ben", "git merge -q --no-edit main")), "[fyi] main brought 1 commit (ana). None alters what your branch changed or uses: your `pytest -q tests/one.py` of NOW still holds, so push now, before main moves again.");
     let log = t.engine.history_after(0, 10_000).iter().map(|e| serde_json::to_string(&**e).unwrap()).collect::<String>();
     assert!(!log.contains("still holds") && !log.contains("None alters"));
 }
