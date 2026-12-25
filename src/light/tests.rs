@@ -246,6 +246,27 @@ fn what_state_cannot_tell_is_not_green() {
     assert_eq!(t.run("ben", "git merge -q --no-edit main"), "[check] main brought 1 commit (ana). Among it is requirements.txt (dependencies), which can matter to any code. Run the check on the merged state before you push.");
 }
 
+/// Too much to be read, on either side, or a lock file of the branch's own.
+#[test]
+fn what_was_not_read_is_not_green() {
+    use super::judge::{judge, Change, Verdict};
+    let t = Team::new("unread", &["many", "large", "locks", "ben"]);
+    (0..401).for_each(|i| t.put("many", &format!("m{i}.py"), "x = 1\n"));
+    (0..15).for_each(|i| t.put("large", &format!("l{i}.py"), &format!("y{i} = 1\n").repeat(65_000)));
+    t.put("locks", "uv.lock", "a\n");
+    t.put("ben", "report.py", "def report(orders):\n    return 1\n");
+    for w in ["many", "large", "locks", "ben"] {
+        assert!(t.sh(w, "git add . && git commit -qm all").0);
+    }
+    let root = t.tmp.join("main").to_string_lossy().to_string();
+    let of = |theirs: &str, mine: &str| judge(&root, Change { from: "main", to: Some(theirs) }, Change { from: "main", to: Some(mine) });
+    for w in ["many", "large"] {
+        assert_eq!((of(w, "ben"), of("ben", w)), (Verdict::Unsure(None), Verdict::Unsure(None)), "{w}");
+    }
+    let lock = |theirs: bool| Verdict::Unsure(Some(("uv.lock".into(), "a lock file", theirs)));
+    assert_eq!((of("locks", "ben"), of("ben", "locks")), (lock(true), lock(false)));
+}
+
 /// What a link leads to and which commit a submodule is at are no text that could be read for names.
 #[test]
 fn a_link_or_a_submodule_that_changed_is_not_green() {

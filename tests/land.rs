@@ -583,3 +583,28 @@ fn a_commit_that_comes_onto_main_during_the_merge_is_merged_too() {
     assert!(ok && text.contains("2 commits landed on main since your branch began."), "{text}");
     s.sh("repo", "for w in ana ben cleo; do git merge-base --is-ancestor $w main || exit 1; done");
 }
+
+#[test]
+fn where_the_judgement_is_switched_off_whatever_landed_is_checked() {
+    let s = Shop::new("off", &["ana", "ben"]);
+    s.commit("ana", "a.py", "def a():\n    return 1\n");
+    s.commit("ben", "b.py", "def b():\n    return 1\n");
+    s.passes("ben", RUNS);
+    assert!(s.lands("ana", &[]).0);
+    s.sh("repo", "git config state.light off");
+    let (ok, text) = s.lands("ben", &["--check", RUNS]);
+    assert!(ok && text.contains("The check passed on the merged state."), "{text}");
+    assert_eq!(runs(&s), 2);
+}
+
+#[test]
+fn a_main_that_went_apart_from_the_remotes_is_nobodys_to_push() {
+    let s = Shop::new("apart", &[]);
+    s.sh("repo", "git clone -q --bare . ../origin.git && git clone -q ../origin.git ../ana && git clone -q ../origin.git ../ben");
+    s.sh("ben", "git commit -q --allow-empty -m theirs && git push -q");
+    s.sh("ana", "git commit -q --allow-empty -m mine && git checkout -q -b ana");
+    s.commit("ana", "a.py", "def a():\n    return 1\n");
+    let (ok, text) = s.lands("ana", &["--push"]);
+    assert!(!ok && text.contains("main here and at origin have gone apart"), "{text}");
+    assert_eq!(s.sh("origin.git", "git log -1 --format=%s main"), "theirs");
+}
