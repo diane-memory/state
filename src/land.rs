@@ -59,6 +59,8 @@ struct Landing {
     light: bool,
     /// the check ran in this call
     ran: bool,
+    /// the commit that passed it, and the branch as it is since: that commit, or it with merges made here
+    stands: Option<(String, String)>,
 }
 
 /// What keeps the target where it is.
@@ -97,7 +99,7 @@ pub fn land(dir: &str, check: Option<String>, into: Option<String>, push: bool, 
     let light = !off() && !off_here(&root);
     let mut passed = [seen.passed, own.passed].concat();
     passed.sort_by_key(|p| p.ts);
-    let mut l = Landing { dir: dir.to_string(), root, branch, target, remote, common, check, passed, update_folder, light, ran: false };
+    let mut l = Landing { dir: dir.to_string(), root, branch, target, remote, common, check, passed, update_folder, light, ran: false, stands: None };
     l.go()
 }
 
@@ -138,11 +140,14 @@ impl Landing {
             if self.contains(&tip, &head) {
                 return Err(format!("{} has all of this branch already: there is nothing to land.{merged}", self.target));
             }
-            if !self.contains(&head, &tip) {
+            let before = head;
+            if !self.contains(&before, &tip) {
                 self.merge(&tip)?;
                 merged = " (Your branch has the merge.)".into();
             }
             let head = self.sha(&own).ok_or("the branch is gone")?;
+            // (only the merge that was made just now may have come on top)
+            self.stands = self.stands.take().filter(|(_, at)| *at == before && (head == before || self.sha(&format!("{head}^1")).as_ref() == Some(at))).map(|(passed, _)| (passed, head.clone()));
             // (whatever git was told, by its configuration or by a hook: main only ever goes forward)
             if !self.contains(&head, &tip) {
                 return Err(format!("{} ({}) is not in your branch, although git merged it. Nothing was moved. Look at git status and git log, commit the merge, and run this again.", self.target, short_sha(&tip)));
@@ -249,7 +254,8 @@ impl Landing {
         let owed = self.owed();
         // the last pass that speaks for this branch's work, by the check that counts (or a wider one)
         let counts = |p: &&Passed| self.check.as_ref().is_none_or(|(c, _)| crate::broken::covers(&p.command, &c.command)) && owed.is_none_or(|since| p.ts > since);
-        let pass = self.passed.iter().rev().filter(counts).find_map(|p| p.holds(&self.root));
+        let ran = self.stands.as_ref().map(|(passed, _)| passed.clone());
+        let pass = ran.or_else(|| self.passed.iter().rev().filter(counts).find_map(|p| p.holds(&self.root)));
         if owed.is_some() && pass.is_none() {
             return Need::Check("Your branch has to pass the check first: it failed here before, or a conflict was solved by hand.".into());
         }
@@ -309,6 +315,8 @@ impl Landing {
         // (it may have been committed to meanwhile: then this speaks for what was there)
         self.owe(false);
         self.ran = true;
+        // (without a reflog nothing else tells it)
+        self.stands = Some((head.to_string(), head.to_string()));
         self.passed.push(Passed::now(&self.root, &check.command, head));
         Known { check: None, passed: self.passed.iter().rev().take(1).cloned().collect() }.leave(&self.root, Known::CHECKED);
         self.nothing_open().map_err(|e| format!("The check passed and changed files of yours. {e}"))

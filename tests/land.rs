@@ -380,3 +380,16 @@ fn a_folder_that_went_to_another_branch_lands_nothing() {
     assert!(!ok && text.contains("another branch"), "{text}");
     assert_eq!(s.main(), main);
 }
+
+/// Git may keep no reflog, and it is the daemon's checks that need one, not the one that just ran.
+#[test]
+fn a_check_that_passed_counts_without_a_reflog() {
+    let s = Shop::new("no-reflog", &[]);
+    s.sh("repo", "git config core.logAllRefUpdates false && git worktree add -q ../ben -b ben main && git worktree add -q ../ana -b ana main");
+    s.commit("ana", "a.py", "def a():\n    return 1\n");
+    s.commit("ben", "b.py", "def b():\n    return 1\n");
+    let state = env!("CARGO_BIN_EXE_state");
+    let (ok, text) = s.lands("ben", &["--check", &format!("{RUNS}; [ $(wc -l < ../runs) -lt 5 ] || exit 1; [ -e ../once ] || {{ touch ../once; cd ../ana && {state} land --check true; }}")]);
+    assert!(ok && text.contains("None of it alters what your branch"), "{text}");
+    assert_eq!(runs(&s), 1);
+}
