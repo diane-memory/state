@@ -216,7 +216,7 @@ METHODS = {
                      obj({"ok": {"const": True}}, {"locks_released": I, "can_start": arr(obj({"id": S, "title": S}, {"meant_for": S}))}), caller=True),
     "task.get": m({"id": S}, None, obj({**TASK_FULL[0], "status": S, "created_by": S}, {**TASK_FULL[1], "holder": opt(S)}), caller=True),
     "task.list": m(None, {"status": S}, arr(ref("Task"))),
-    "task.text": m(result=TEXT, caller=True),
+    "task.text": m(None, {"id": S}, obj({"text": S}, {"none": B}), caller=True),
     "task.ready": m(None, {"landed": B, "resources": LIST, "seen": LIST},
                     obj({"claimable": B, "others_work": B, "news": B}, {"any_news": B, "landed": LIST, "seen": LIST, "alone": B}), caller=True),
     # decisions

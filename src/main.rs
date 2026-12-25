@@ -185,6 +185,8 @@ mod broken_test;
 #[cfg(test)]
 mod known_test;
 #[cfg(test)]
+mod own_list_test;
+#[cfg(test)]
 mod replay_test;
 #[cfg(test)]
 mod two_step_test;

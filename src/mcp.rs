@@ -422,7 +422,21 @@ fn call_tool(name: &str, args: &Value, daemon: &Daemon) -> Result<String, String
             let plain = p.get("status").is_none() && !json;
             daemon.ask(if plain { "task.text" } else { "task.list" }, p)?
         }
-        _ => daemon.ask(&method, p)?,
+        _ => {
+            let asked = p["id"].clone();
+            let answer = daemon.ask(&method, p);
+            // a project's own list has ids, too: that State does not know them is no mistake of the agent's
+            let unknown = |why: &str| tool == "state_task" && why.starts_with("no task");
+            let none = answer.as_ref().map_or_else(|e| unknown(e), |v| unknown(v["reason"].as_str().unwrap_or("")));
+            match none.then(|| daemon.ask("task.text", json!({"id": asked}))) {
+                Some(Ok(v)) if v["none"] == true => {
+                    // (what it noted there is lost otherwise)
+                    let note = if args["note"].is_string() { " What others need to know of your note: state_remember." } else { "" };
+                    json!({"text": format!("{}{note}", v["text"].as_str().unwrap_or(""))})
+                }
+                _ => answer?,
+            }
+        }
     };
     if json {
         return Ok(answer.to_string());

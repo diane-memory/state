@@ -218,8 +218,10 @@ task.
 Params: `status` (filter). Result: array of Task, each with `holder` (label or null).
 
 ### `task.text` — caller
-Result `{text}`: the task list as short lines for an agent (informative). Asked again when nothing
-changed, State says so in one line, with what can be claimed.
+Params: `id`. Result `{text}`: the task list as short lines for an agent (informative). Asked again when nothing
+changed, State says so in one line, with what can be claimed. With an `id` that the server does not know, in a
+repository of which it holds no task, `{text, none: true}`: the task is of another list, the project's own.
+An MCP server SHOULD answer `state_task` with that text then, and not with an error.
 
 ### `task.ready` — caller
 Params: `landed` (bool), `resources` (list), `seen` (list of strings).

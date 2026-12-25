@@ -273,8 +273,25 @@ pub fn last_note(s: &State, t: &Task) -> String {
     }
 }
 
+/// Whether State holds no task that is about the project `agent` works in. Many projects keep a list
+/// of their own, whose ids look the same (`t06` of a TASKS.json).
+fn holds_none(s: &State, agent: &str) -> bool {
+    let Some(repo) = s.agents.get(agent).and_then(|a| a.repo.as_deref()) else { return s.tasks.is_empty() };
+    !s.tasks.values().any(|t| s.concerns(repo, &t.resources, std::iter::once(&t.created_by).chain(&t.assignee)))
+}
+
+/// `task.text`. With an `id` that State does not know, in a project whose tasks it does not hold:
+/// that this is so, as `none`.
 pub fn text(engine: &Engine, p: &Value) -> R {
     let me = caller(engine, p).unwrap_or_default();
+    if let Some(id) = ps(p, "id") {
+        if engine.read(|s| !s.tasks.contains_key(id) && holds_none(s, &me)) {
+            return Ok(json!({"none": true, "text": format!("State holds no tasks for this repository, so {} is probably from a list that the project keeps itself. Nothing need be recorded here, and nothing was.", line(id, 60))}));
+        }
+    }
+    if engine.read(|s| s.tasks.is_empty()) {
+        return Ok(json!({"text": "State holds no tasks for this repository. If the project keeps a list of its own, that one counts, and nothing need be recorded here."}));
+    }
     let text = list_text(engine, &me);
     // the same list again: say so in one line instead of repeating it into the context, but always
     // what can be claimed. (A task taken and given back leaves the list as it was.)
