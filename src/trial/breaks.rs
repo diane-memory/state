@@ -324,6 +324,37 @@ fn each<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
     all.into_iter().map(|x| x.1).collect()
 }
 
+/// Top-level definitions introduced independently by both sides in the same cleanly-merged file
+/// (e.g. Rust E0428): only flagged when the merged file has more copies than either side alone.
+fn dupes(texts: &mut Texts, path: &str, left_name: &str, left_tree: &str, right_name: &str, right_tree: &str, merged_tree: &str) -> Vec<Value> {
+    let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("");
+    let (Some(ml), Some(mr), Some(mm)) = (texts.get(left_tree, path), texts.get(right_tree, path), texts.get(merged_tree, path)) else {
+        return Vec::new();
+    };
+    let merged = crate::syntax::top_level_defs(ext, &mm);
+    if !merged.values().any(|&c| c >= 2) {
+        return Vec::new();
+    }
+    let left = crate::syntax::top_level_defs(ext, &ml);
+    let right = crate::syntax::top_level_defs(ext, &mr);
+    let mut out = Vec::new();
+    for ((ns, name), count) in merged {
+        if count < 2 {
+            continue;
+        }
+        let was = left.get(&(ns, name.clone())).copied().unwrap_or(0).max(right.get(&(ns, name.clone())).copied().unwrap_or(0));
+        if count > was {
+            out.push(json!({
+                "branch": left_name, "file": path, "with": right_name, "changed": path, "gone": false,
+                "change": format!("also defines `{name}`"),
+                "why": format!("defines `{name}` twice after merge"),
+                "severity": "high", "removed": [], "added": [name],
+            }));
+        }
+    }
+    out
+}
+
 /// Every branch that merges cleanly against each other one, and against what the base got since it was
 /// begun. How many pairs were looked at comes with it.
 pub(super) fn find(g: &Git, base: &Base, clean: &[Branch], met: &Met, most: usize) -> (Vec<Value>, usize) {
@@ -345,29 +376,79 @@ pub(super) fn find(g: &Git, base: &Base, clean: &[Branch], met: &Met, most: usiz
         let others = |j: &usize| *j != i && !works[*j].offers.is_empty() && met.inside[i].is_none() && met.inside[*j].is_none() && !met.clash[i].iter().any(|(k, _)| k == j);
         let with: Vec<usize> = (0..n).filter(others).collect();
         let old = begun[i].as_ref().map(|m| &since[m]).filter(|w| !w.offers.is_empty());
-        if mine.is_empty() || with.is_empty() && old.is_none() {
+        let shared_pairs: Vec<(usize, &String)> = (i + 1..n)
+            .filter(|&j| met.inside[i].is_none() && met.inside[j].is_none())
+            .filter_map(|j| met.trees.get(&(i, j)).map(|t| (j, t)))
+            .collect();
+        let base_shared: Vec<&String> = begun[i]
+            .as_ref()
+            .map(|m| since[m].files.iter().map(|(p, _)| p).filter(|p| mine.contains(*p)).collect())
+            .unwrap_or_default();
+        if mine.is_empty() || with.is_empty() && old.is_none() && shared_pairs.is_empty() && base_shared.is_empty() {
             return (vec![], 0);
         }
         let Some(mut texts) = Texts::open(g) else { return (vec![], 0) };
-        let all: Vec<&Work> = with.iter().map(|j| &works[*j]).chain(old).collect();
-        let mut idx = look.around(&mut texts, b, &mine, &all);
         let mut out = Vec::new();
-        for j in &with {
-            // (the two change no file in common: each file is as the one that changed it has it)
-            let merged = met.trees.get(&(i.min(*j), i.max(*j)));
-            let a = &clean[*j];
-            let pair = Pair { with: &a.name, work: &works[*j], before: &b.tree, after: merged.unwrap_or(&b.tree), alone: &a.tree };
-            out.extend(look.broken(&mut texts, &mut idx, b, &mine, &pair));
+        let all: Vec<&Work> = with.iter().map(|j| &works[*j]).chain(old).collect();
+        if !all.is_empty() {
+            let mut idx = look.around(&mut texts, b, &mine, &all);
+            for j in &with {
+                // (the two change no file in common: each file is as the one that changed it has it)
+                let merged = met.trees.get(&(i.min(*j), i.max(*j)));
+                let a = &clean[*j];
+                let pair = Pair { with: &a.name, work: &works[*j], before: &b.tree, after: merged.unwrap_or(&b.tree), alone: &a.tree };
+                out.extend(look.broken(&mut texts, &mut idx, b, &mine, &pair));
+            }
+            if let Some(work) = old {
+                let pair = Pair { with: &base.name, work, before: &b.tip, after: &b.tree, alone: &base.tree };
+                out.extend(look.broken(&mut texts, &mut idx, b, &mine, &pair));
+            }
         }
-        if let Some(work) = old {
-            let pair = Pair { with: &base.name, work, before: &b.tip, after: &b.tree, alone: &base.tree };
-            out.extend(look.broken(&mut texts, &mut idx, b, &mine, &pair));
+        // Cleanly-merged shared files: catch duplicate top-level definitions added by both sides.
+        for (j, merged) in shared_pairs {
+            let a = &clean[j];
+            for path in mine.iter().filter(|p| a.files.contains(*p)) {
+                out.extend(dupes(&mut texts, path, &b.name, &b.tree, &a.name, &a.tree, merged));
+            }
+        }
+        for path in base_shared {
+            out.extend(dupes(&mut texts, path, &b.name, &b.tip, &base.name, &base.tree, &b.tree));
         }
         (out, all.len())
     };
     let found = each(n, one);
-    let pairs = found.iter().map(|f| f.1).sum();
+    let mut pairs: usize = found.iter().map(|f| f.1).sum();
     let mut all: Vec<Value> = found.into_iter().flat_map(|f| f.0).collect();
+
+    // Reverse post-land check: waiting branches whose API changes break files that landed on base
+    // since the branch was begun. Grouped by fork commit so base's neighborhood is indexed once.
+    let mut by_start: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for i in 0..n {
+        if let Some(m) = begun[i].as_deref() {
+            if !works[i].offers.is_empty() && !since[m].files.is_empty() {
+                by_start.entry(m).or_default().push(i);
+            }
+        }
+    }
+    let groups: Vec<(&str, Vec<usize>)> = by_start.into_iter().collect();
+    let reverse = each(groups.len(), |gi| -> (Vec<Value>, usize) {
+        let (m, idxs) = &groups[gi];
+        let base_files: BTreeSet<String> = since[*m].files.iter().map(|(p, _)| p.clone()).collect();
+        let Some(mut texts) = Texts::open(g) else { return (vec![], 0) };
+        let base_branch = Branch { name: base.name.clone(), tree: base.tree.clone(), ..Default::default() };
+        let wrefs: Vec<&Work> = idxs.iter().map(|&i| &works[i]).collect();
+        let mut idx = look.around(&mut texts, &base_branch, &base_files, &wrefs);
+        let mut out = Vec::new();
+        for &i in idxs {
+            let b = &clean[i];
+            let pair = Pair { with: &b.name, work: &works[i], before: &base.tree, after: &b.tree, alone: &b.tip };
+            out.extend(look.broken(&mut texts, &mut idx, &base_branch, &base_files, &pair));
+        }
+        (out, idxs.len())
+    });
+    pairs += reverse.iter().map(|r| r.1).sum::<usize>();
+    all.extend(reverse.into_iter().flat_map(|r| r.0));
+
     // (a name that is gone from its file, and from the one that handed it on)
     let mut said = BTreeSet::new();
     all.retain(|v| said.insert(["branch", "file", "with", "why"].map(|k| v[k].to_string())));
@@ -513,5 +594,54 @@ mod tests {
             ("page", &[("web/page.ts", "export const load = () => fetch('/api/users/list');\n")]),
         ]);
         assert_eq!(found(&dir), ["+page web/page.ts < moved: still uses `/list`"]);
+    }
+
+    /// The reverse post-land direction: callers landed on the base after a branch forked, and the
+    /// waiting branch changes a definition those newly landed callers depend on.
+    #[test]
+    fn a_waiting_branch_that_breaks_what_landed_in_base_is_named() {
+        let with = |from: &str, to: &str| USER.replace(from, to);
+        let more = with("pub id: u32,", "pub id: u32,\n    pub mail: String,");
+        let typed = with("pub role: Role,", "pub role: RoleName,");
+        let dir = repo("landed-reverse", RUST, &[
+            ("more", &[("core/src/user.rs", &more)]),
+            ("typed", &[("core/src/user.rs", &typed)]),
+            ("calm", &[("app/src/calm.rs", "use core_lib::User;\npub fn id(u: &User) -> u32 { u.id }\n")]),
+        ]);
+        // Now a wave lands on main with a new caller written against the old User struct.
+        let fresh = "use core_lib::{User, Role};\npub fn new() -> User { User { id: 7, role: Role::Admin } }\n";
+        commit(&dir, &[("app/src/fresh.rs", fresh)]);
+        assert_eq!(found(&dir), [
+            "+main app/src/fresh.rs < more: does not use `mail` yet",
+            "?main app/src/fresh.rs < typed: uses `role`, which changed in a way names do not show",
+        ]);
+    }
+
+    /// Two branches that merge cleanly in git yet both introduce the same top-level definition in
+    /// one file (e.g. Rust E0428) are named, while legal same-name forms (cfg-gated, inline mods,
+    /// distinct type/value namespaces, TS interface merging, TS const+type) stay quiet.
+    #[test]
+    fn two_branches_that_define_the_same_top_level_symbol_in_one_file_are_named() {
+        let base_rs = "pub struct A {\n    pub x: u8,\n}\n\n\n\n\n\npub struct B {\n    pub y: u8,\n}\n";
+        let rs_a = format!("pub fn is_false(v: &bool) -> bool {{ !v }}\n#[cfg(unix)]\nfn plat() {{}}\npub struct Tag;\n{base_rs}");
+        let rs_b = format!("{base_rs}\nfn is_false(flag: &bool) -> bool {{ !*flag }}\n#[cfg(windows)]\nfn plat() {{}}\n#[allow(non_snake_case)]\npub fn Tag() {{}}\nmod sub {{ fn is_false() {{}} }}\n");
+        let base_ts = "export const BASE = 1;\n\n\n\n\n\nexport const END = 2;\n";
+        let ts_a = format!("export function helper() {{ return 1; }}\nexport interface Opts {{ a: number }}\nexport const Schema = 1;\n{base_ts}");
+        let ts_b = format!("{base_ts}\nfunction helper() {{ return 2; }}\nexport interface Opts {{ b: string }}\nexport type Schema = number;\n");
+        let dir = repo("dupes", &[("src/lib.rs", base_rs), ("src/util.ts", base_ts)], &[
+            ("a", &[("src/lib.rs", &rs_a), ("src/util.ts", &ts_a)]),
+            ("b", &[("src/lib.rs", &rs_b), ("src/util.ts", &ts_b)]),
+        ]);
+        let got = found(&dir);
+        assert_eq!(got.len(), 2, "expected exactly 2 duplicate-def breaks (1 Rust, 1 TS), got: {got:?}");
+        assert!(got.iter().any(|l| l.contains("src/lib.rs") && l.contains("defines `is_false` twice after merge") && l.starts_with('+')), "{got:?}");
+        assert!(got.iter().any(|l| l.contains("src/util.ts") && l.contains("defines `helper` twice after merge") && l.starts_with('+')), "{got:?}");
+        assert!(!got.iter().any(|l| l.contains("plat") || l.contains("Tag") || l.contains("Opts") || l.contains("Schema")), "false positive in {got:?}");
+
+        // Also catches when one definition landed on base after the branch forked.
+        let dir2 = repo("dupes-base", &[("src/lib.rs", base_rs)], &[("waiting", &[("src/lib.rs", &rs_b)])]);
+        commit(&dir2, &[("src/lib.rs", &rs_a)]);
+        let got2 = found(&dir2);
+        assert_eq!(got2, ["+waiting src/lib.rs < main: defines `is_false` twice after merge"]);
     }
 }
