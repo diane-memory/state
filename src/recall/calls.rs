@@ -199,16 +199,26 @@ struct Progress {
     /// their work has it no more
     clean: Vec<String>,
     left: Vec<String>,
+    /// their machine does not say what is in their files now
+    unknown: Vec<String>,
     unread: Vec<String>,
 }
 
+impl Progress {
+    fn told(&self) -> usize {
+        self.clean.len() + self.left.len() + self.unknown.len()
+    }
+}
+
 fn progress(s: &State, r: &Recall, found: &Survey) -> Progress {
-    let mut out = Progress { clean: vec![], left: vec![], unread: vec![] };
+    let mut out = Progress { clean: vec![], left: vec![], unknown: vec![], unread: vec![] };
     for (a, parts) in r.told.iter().filter(|(a, _)| live(s, a)) {
         // (a changed copy is seen to once it was changed again)
         let stands = |p: &Part| found.all.iter().any(|f| f.is(p) && f.of == p.of && f.shape == p.shape);
         let label = s.agent_label(a);
-        if parts.iter().any(stands) { out.left.push(label.clone()) } else { out.clean.push(label.clone()) }
+        let hidden = |p: &Part| found.unknown.contains(&p.worktree);
+        let of = if parts.iter().any(stands) { &mut out.left } else if parts.iter().any(hidden) { &mut out.unknown } else { &mut out.clean };
+        of.push(label.clone());
         if !r.heard.contains(a) {
             out.unread.push(label);
         }
@@ -237,7 +247,10 @@ pub fn list(engine: &Arc<Engine>, p: &Value) -> R {
                 line.push_str("\n   made by another version of State, which read code in another way: recall it again");
                 return (line, json!({"id": r.id, "other_scheme": true}));
             }
-            line.push_str(&format!("\n   told {}, clean now {}, left {}{}", at.clean.len() + at.left.len(), at.clean.len(), at.left.len(), if at.left.is_empty() { String::new() } else { format!(" ({})", some(&at.left, 5)) }));
+            line.push_str(&format!("\n   told {}, clean now {}, left {}{}", at.told(), at.clean.len(), at.left.len(), if at.left.is_empty() { String::new() } else { format!(" ({})", some(&at.left, 5)) }));
+            if !at.unknown.is_empty() {
+                line.push_str(&format!(", not known {} ({}): a State older than recalls runs there, or its API is kept on its machine", at.unknown.len(), some(&at.unknown, 5)));
+            }
             if !at.unread.is_empty() {
                 line.push_str(&format!("\n   not read yet by {}: they hear it with their next step", some(&at.unread, 5)));
             }
@@ -249,7 +262,7 @@ pub fn list(engine: &Arc<Engine>, p: &Value) -> R {
             if over {
                 line.push_str(&format!("\n   nothing of it is left that State sees. Close it: state recall --close {}", r.id));
             }
-            let v = json!({"id": r.id, "resource": r.resource, "name": r.name, "why": r.why, "by": r.by, "created": r.created, "told": at.clean.len() + at.left.len(), "clean": at.clean.len(), "left": at.left, "unread": at.unread, "ended": ended, "main": found.main.len(), "over": over});
+            let v = json!({"id": r.id, "resource": r.resource, "name": r.name, "why": r.why, "by": r.by, "created": r.created, "told": at.told(), "clean": at.clean.len(), "left": at.left, "unknown": at.unknown, "unread": at.unread, "ended": ended, "main": found.main.len(), "over": over});
             (line, v)
         });
         lines.push(line);

@@ -442,7 +442,8 @@ open recalls.
 
 ### `recall.list`
 Result `{text, recalls: [{id, resource, name, why, by, created, told, clean, left: [label], unread: [label], ended, main, over}]}`:
-the open ones, with how many were told, how many of these have it no more, and who still has it. `over`: nothing
+the open ones, with how many were told, how many of these have it no more, and who still has it. `unknown` (opt) are those of
+whose files the server does not know the functions: they are not counted as `clean`. `over`: nothing
 of it is left that the server sees. A server MUST NOT close a recall by itself for that.
 
 ### `recall.close` — caller. Durable.

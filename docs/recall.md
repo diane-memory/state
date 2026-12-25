@@ -39,7 +39,7 @@ With `--tell` each agent whose work has it hears one line at its next step:
 - **Who only read it** is left alone, and hears it with the edit that begins to use or copy it. So does a
   session that starts tomorrow.
 - **Whom it does not concern** hears nothing. That includes an agent that edits something else in a file
-  which always called the function: what was there before it came is not its work.
+  which always called the function, or gives such a file another name: what its branch began with is not its work.
 - **An idle agent** hears it when somebody starts its next turn, like all news.
 
 `state recall` alone lists the open recalls: how many were told, how many are clean now, who is left, and
@@ -78,6 +78,8 @@ Yours only you close. At most 10 recalls of one session and 100 in all are open 
 ## Limits
 
 - **Clean means changed, not repaired.** State sees that the text is another one, not whether it is right now.
+- **What stands around a function is not looked at**: a decorator, `async`, an attribute. A repair that only adds or
+  takes away one of these is not seen, and the function still counts as the recalled one.
 - **Functions and methods only**, in TypeScript and JavaScript, Python, Rust and Go. No types, values, SQL or prose.
 - **Decisions and notes cannot be recalled.** Who was shown one is not in the log: what a session read in
   its briefing or with `state_recall` is remembered for half an hour, in memory. A decision that you revoke is
@@ -87,6 +89,13 @@ Yours only you close. At most 10 recalls of one session and 100 in all are open 
 - **Two functions that are written alike** on purpose (handlers, tests) can be "changed copies" of each
   other, when the author had read the first.
 - **That a file was read** is known, not which lines of it.
+- **A branch that somebody else began** counts as a whole: a session that goes on in it and writes in a file which calls the
+  function since an earlier session put that in, is told.
+- **Subagents of whoever recalls** are not told, also those with a worktree of their own: the answer names them.
+- **A place is told once.** An agent that took the use out and puts it in again hears nothing; the list shows it as left.
+- **Moved to another file and changed in the same edit**, a function counts as a changed copy of itself.
+- **A State older than recalls that opens the same data folder** (or a server that is rolled back) loses the open
+  recalls when it saves its next snapshot. Make them again after the upgrade.
 - **Several sessions in one folder**: whoever wrote the file is told, and when two did, both may be.
 - **Behind a team's server** what an agent began with is known from a copy of the main branch that some machine has.
   Where none has, everything that it wrote counts as its own.

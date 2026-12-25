@@ -743,6 +743,9 @@ fn older_peers_go_on_without_it() {
     crate::intake::files(&team, "oldbox", &json!({"wt": wt, "repo": repo, "files": [old("src/net.ts", &NET.replace("wait *= 2", "wait *= 4"))]})).unwrap();
     let v = call(&a, "recall.show", &json!({"kind": "human", "cwd": here, "resource": "src/net.ts#retryWithBackoff"})).unwrap();
     assert_eq!(v["unknown"], json!([wt]), "{}", v["text"]);
+    let l = call(&a, "recall.list", &json!({"kind": "human", "cwd": here})).unwrap();
+    let r = &l["recalls"][0];
+    assert_eq!((&r["told"], &r["clean"], r["unknown"].as_array().map(Vec::len), &r["over"]), (&json!(1), &json!(0), Some(1), &json!(false)), "{}", l["text"]);
     // the machine is updated: the server asks for the files again, though it has their text
     let hash = crate::index::hash_hex(USE.as_bytes());
     let ask = |functions: Value| crate::intake::manifest(&team, "oldbox", &json!({"wt": wt, "repo": repo, "entries": [["src/order.ts", hash]], "functions": functions})).unwrap()["missing"].clone();
