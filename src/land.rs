@@ -276,7 +276,7 @@ impl Landing {
         // the last pass that speaks for this branch's work, by the check that counts (or a wider one)
         let counts = |p: &&Passed| self.check.as_ref().is_none_or(|(c, _)| crate::broken::speaks_for(&p.command, &c.command)) && owed.is_none_or(|since| p.ts > since);
         let ran = self.stands.as_ref().map(|(passed, _)| passed.clone());
-        let pass = ran.or_else(|| self.passed.iter().rev().filter(counts).find_map(|p| p.holds(&self.root)));
+        let pass = ran.or_else(|| self.passed.iter().rev().filter(counts).find_map(|p| p.holds(&self.root, tip)));
         if owed.is_some() && pass.is_none() {
             return Need::Check("Your branch has to pass the check first: it failed here before, or a conflict was solved by hand.".into());
         }

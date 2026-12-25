@@ -470,3 +470,16 @@ fn a_check_counts_for_the_folder_it_ran_in() {
     let (ok, text) = s.lands("ben/api", &["--check", "python3 check.py"]);
     assert!(ok, "{text}");
 }
+
+/// What passed is this branch, not what somebody else has on theirs.
+#[test]
+fn a_branch_that_did_not_land_and_was_merged_has_to_be_checked() {
+    let s = Shop::new("others", &["ana", "ben"]);
+    s.commit("ben", "b.py", "from shop import grouper\n\n\ndef columns(a):\n    return grouper(a, 3)\n");
+    s.commit("ana", "shop.py", "def grouper(items, n, strict):\n    return items\n");
+    s.passes("ben", RUNS);
+    s.sh("ben", "git merge -q --no-edit ana");
+    let (ok, text) = s.lands("ben", &["--check", RUNS]);
+    assert!(ok && text.contains("The check passed on the merged state."), "{text}");
+    assert_eq!(runs(&s), 2);
+}

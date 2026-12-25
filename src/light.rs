@@ -201,7 +201,7 @@ impl Job {
         }
         let landed = self.landed(&came, done)?;
         // what the branch has seen: at its last check, or before this step
-        let check = passed::seen(&self.root, &seat.passed);
+        let check = passed::seen(&self.root, &seat.passed, &landed.tip);
         let before = came.iter().find(|m| matches!(m.what, What::Came { .. } | What::ByHand { .. }))?.from.as_str();
         let from = self.base(check.as_deref().unwrap_or(before), &landed.tip)?;
         if from == landed.tip {

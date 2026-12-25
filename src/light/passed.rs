@@ -74,9 +74,11 @@ pub fn passed(root: &str, command: &str, ts: Ms, line: &Line, came: &[Move], hea
         return None;
     }
     let first = came.first()?;
+    // (what is open now lay there for the check, and is not in the commit)
+    let dirty = dirty(root)?;
     let commit = if after[0] == "commit" { Some(&first.to).filter(|_| first.what == What::Commit) } else { Some(&first.from) };
     // (all moves of the step count from its beginning: a commit made right away is what was checked)
-    Some(Passed { command, ts, commit: commit?.clone(), dirty: BTreeMap::new(), at: began })
+    Some(Passed { command, ts, commit: commit?.clone(), dirty, at: began })
 }
 
 impl Passed {
@@ -93,8 +95,9 @@ fn dirty(root: &str) -> Option<BTreeMap<String, Option<u64>>> {
 }
 
 impl Passed {
-    /// If the branch's own work is still what passed: the commit that has what was checked.
-    pub fn holds(&self, root: &str) -> Option<String> {
+    /// If the branch's own work is still what passed: the commit that has what was checked. `main`: where
+    /// what others landed is; work that came from elsewhere nobody checked with this.
+    pub fn holds(&self, root: &str, main: &str) -> Option<String> {
         let mut own = self.commit.as_str();
         let mut others = false;
         let moves = super::moves::since(root, self.at)?;
@@ -103,11 +106,15 @@ impl Passed {
         if head.trim() != moves.last().map_or(self.commit.as_str(), |m| m.to.as_str()) {
             return None;
         }
+        // (git shortens it at its beginning: what is at `at` now may have come later)
+        if moves.first().is_some_and(|m| m.from != self.commit && m.to != self.commit) {
+            return None;
+        }
         for m in &moves {
             match m.what {
                 // (`git stash` resets to where HEAD is)
                 _ if m.from == m.to => {}
-                What::Came { .. } => others = true,
+                What::Came { .. } if landed(root, m, main) => others = true,
                 What::Again if others => {}
                 // (also of a merge with conflicts, when it was checked before it was committed)
                 What::Commit | What::ByHand { .. } if !others => own = &m.to,
@@ -136,11 +143,16 @@ impl Passed {
     }
 }
 
+/// Whether all that a merge or a rebase brought in is on the main branch.
+fn landed(root: &str, m: &Move, main: &str) -> bool {
+    git(root, &["rev-list", "-n1", "--no-merges", &m.to, &format!("^{}", m.from), &format!("^{main}")]).is_some_and(|l| l.trim().is_empty())
+}
+
 /// Of the checks that still speak for the branch, tests before others, the last one: up to which commit.
-pub fn seen(root: &str, all: &[Passed]) -> Option<String> {
+pub fn seen(root: &str, all: &[Passed], main: &str) -> Option<String> {
     let mut all: Vec<&Passed> = all.iter().collect();
     all.sort_by_key(|p| (p.command.contains("test"), p.ts));
-    all.iter().rev().find_map(|p| p.holds(root))
+    all.iter().rev().find_map(|p| p.holds(root, main))
 }
 
 #[cfg(test)]
@@ -184,10 +196,10 @@ mod tests {
         r.put("b.py", "def b(): return 1\n");
         r.put("out.log", "3 passed\n");
         let p = r.check();
-        assert!(p.holds(&r.0).is_none(), "b.py is not committed: nobody else has it");
+        assert!(p.holds(&r.0, "main").is_none(), "b.py is not committed: nobody else has it");
         r.git(&["add", "b.py"]);
         r.git(&["commit", "-qm", "b"]);
-        assert!(p.holds(&r.0).is_some(), "committed as it was");
+        assert!(p.holds(&r.0, "main").is_some(), "committed as it was");
         // others' work comes in, twice
         for f in ["c.py", "d.py"] {
             r.git(&["checkout", "-q", "main"]);
@@ -198,21 +210,21 @@ mod tests {
         }
         let p = r.check();
         r.git(&["merge", "-q", "--no-edit", "main"]);
-        assert!(p.holds(&r.0).is_some(), "a merge that git made alone");
+        assert!(p.holds(&r.0, "main").is_some(), "a merge that git made alone");
         r.put("b.py", "def b(): return 2\n");
         r.git(&["commit", "-qam", "more"]);
-        assert!(p.holds(&r.0).is_none(), "a commit after it");
+        assert!(p.holds(&r.0, "main").is_none(), "a commit after it");
         let p = r.check();
         // a reflog that somebody shortened says nothing
         let log = Path::new(&r.0).join(".git/logs/HEAD");
         let whole = std::fs::read(&log).unwrap();
         std::fs::write(&log, "").unwrap();
-        assert!(p.holds(&r.0).is_none());
+        assert!(p.holds(&r.0, "main").is_none());
         std::fs::write(&log, whole).unwrap();
-        assert!(p.holds(&r.0).is_some());
+        assert!(p.holds(&r.0, "main").is_some());
         r.put("b.py", "def b(): return 3\n");
         r.git(&["commit", "-qam", "more"]);
-        assert!(p.holds(&r.0).is_none());
+        assert!(p.holds(&r.0, "main").is_none());
     }
 
     #[test]
@@ -226,8 +238,32 @@ mod tests {
         let is_check = |c: &crate::shell::Command| c.program() == "pytest";
         let of = |text: &str| passed(&r.0, "pytest", 1, &moves::line(text, &r.0, is_check), &moves::since(&r.0, began).unwrap(), &r.head(), began, moves::length(&r.0).unwrap());
         assert_eq!(of("pytest && git add . && git commit -qm b").unwrap().commit, r.head());
-        assert!(of("pytest && git add . && git commit -qm b").unwrap().holds(&r.0).is_some());
+        assert!(of("pytest && git add . && git commit -qm b").unwrap().holds(&r.0, "main").is_some());
         assert!(of("git merge main; pytest; git commit -qam b").is_none(), "it cannot be told what it ran on");
         assert_eq!(of("git commit -qam b; pytest").unwrap().commit, r.head());
+        // a file that lay there and was not added: who gets the commit does not have what passed
+        r.put("c.py", "def c(): return 1\n");
+        assert!(of("pytest && git commit -qam b").unwrap().holds(&r.0, "main").is_none());
+    }
+
+    #[test]
+    fn a_reflog_that_was_shortened_and_grew_again_says_nothing() {
+        let r = Repo::new("passed-shortened");
+        for i in 0..6 {
+            r.git(&["commit", "-q", "--allow-empty", "-m", &format!("before {i}")]);
+        }
+        r.git(&["checkout", "-qb", "b"]);
+        let p = r.check();
+        r.put("b.py", "def b(\n");
+        r.git(&["add", "."]);
+        r.git(&["commit", "-qm", "broken"]);
+        // git drops what is old, and main comes in until the reflog is longer than it was
+        r.git(&["reflog", "expire", "--expire=all", "HEAD"]);
+        while moves::length(&r.0).unwrap() <= p.at + 200 {
+            let on = git(&r.0, &["-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", "-p", "main", "-m", "on", "main^{tree}"]).unwrap();
+            r.git(&["update-ref", "refs/heads/main", on.trim()]);
+            r.git(&["merge", "-q", "--no-edit", "main"]);
+        }
+        assert!(p.holds(&r.0, "main").is_none());
     }
 }
