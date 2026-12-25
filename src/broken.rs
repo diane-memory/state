@@ -53,12 +53,22 @@ pub fn check(command: &Command) -> Option<String> {
     (!inline && !fetches && words.iter().any(says)).then(|| crate::secrets::redact(&words.join(" ")))
 }
 
-/// A command as a line of shell. None: what is in it is not all there is (a variable, a pattern that the
-/// shell filled in, a secret).
+/// Whether a command does more than to check, by its words (`npm publish --tag test`, `make test-and-deploy`,
+/// `pytest --snapshot-update`): whoever ran it wanted that once. (The name of a test file says nothing.)
+fn does_more(words: &[String]) -> bool {
+    const DOES: &[&str] = &["publish", "deploy", "push", "upload", "apply", "destroy", "delete", "drop", "flush", "reset", "migrate", "seed", "rollout", "ship", "send", "sync", "fix", "update"];
+    let file = |i: usize, w: &str| i > 0 && !w.starts_with('-') && (w.contains(['/', '.']) || w.contains("::"));
+    let tells = |w: &str| w.to_ascii_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).any(|t| DOES.contains(&t));
+    // (what stands behind `-k` is a test's name)
+    words.iter().enumerate().any(|(i, w)| !file(i, w) && tells(w) && !(i > 0 && matches!(words[i - 1].as_str(), "-k" | "-t" | "-run" | "--grep" | "-g")))
+}
+
+/// A command as a line of shell, for `state land` to run it again. None: what is in it is not all there is (a
+/// variable, a pattern that the shell filled in, a secret), or it does more than to check.
 fn as_line(command: &Command) -> Option<String> {
     const BEFORE: &[&str] = &["if", "elif", "then", "else", "while", "until", "do", "!", "{"];
     let words = || command.words.iter().skip_while(|w| BEFORE.contains(&w.as_str()));
-    if words().any(|w| w.contains(['$', '`', '*', '?'])) {
+    if words().any(|w| w.contains(['$', '`', '*', '?'])) || does_more(&command.words) {
         return None;
     }
     // (`A="b c"` is an assignment only with its name outside the quotes)
@@ -270,12 +280,14 @@ pub fn speaks_for(passed: &str, asked: &str) -> bool {
 }
 
 /// Which of two checks says more: the one that has the other in it; tests before others; one of everything
-/// before one that names a file.
+/// before one that names a file or picks some (`-k cart`, `npm run test:unit`).
 pub fn wider<'a>(a: &'a str, b: &'a str) -> &'a str {
     if covers(a, b) {
         return a;
     }
-    let part = |c: &str| c.split(' ').any(|w| w.contains("::") || w.rsplit('/').next().is_some_and(|f| !w.starts_with('-') && f.contains('.') && f.len() > 2));
+    const PICKS: &[&str] = &["-k", "-t", "-p", "-g", "-run", "--package", "--lib", "--bin", "--bins", "--doc", "--test", "--grep", "--filter", "--lf", "--last-failed"];
+    let script = |w: &str| w.split_once(':').is_some_and(|(of, which)| of == "test" && !matches!(which, "all" | "ci" | "full"));
+    let part = |c: &str| c.split(' ').any(|w| PICKS.contains(&w.split('=').next().unwrap_or(w)) || script(w) || w.contains("::") || w.rsplit('/').next().is_some_and(|f| !w.starts_with('-') && f.contains('.') && f.len() > 2));
     let rank = |c: &str| (c.contains("test"), !part(c));
     if covers(b, a) || rank(b) >= rank(a) { b } else { a }
 }

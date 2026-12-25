@@ -178,6 +178,40 @@ fn land_knows_what_state_saw_pass() {
     assert!(why.starts_with("The check fails on your branch merged with main. Nothing was moved.") || why.contains("pytest"), "{why}");
 }
 
+/// The check that `state land` takes without being told is run again by itself: it is the widest that was
+/// seen, and none that does more than check.
+#[test]
+fn what_state_takes_for_the_check() {
+    let t = Team::new("which", &["ana"]);
+    let seat = crate::light::seat(&t.engine, &t.tmp.join("ana").to_string_lossy());
+    for (ran, takes) in [
+        (&["npm test", "npm run test:unit"][..], Some("npm test")),
+        (&["npm run test:unit", "npm test"], Some("npm test")),
+        (&["pytest tests", "pytest -k cart"], Some("pytest tests")),
+        (&["cargo test", "cargo test -p cart --lib"], Some("cargo test")),
+        (&["pytest tests/test_push.py"], Some("pytest tests/test_push.py")),
+        (&["cargo test --release"], Some("cargo test --release")),
+        (&["pytest", "make test-and-deploy"], Some("pytest")),
+        (&["npm publish --tag test"], None),
+        (&["npm run build -- --publish"], None),
+        (&["python manage.py flush --test"], None),
+        (&["cargo publish --package check"], None),
+        (&["pytest --snapshot-update"], None),
+    ] {
+        *seat.lock().unwrap() = Default::default();
+        // (only told of, not run)
+        for c in ran {
+            t.hook("ana", "PostToolUse", json!({"tool_name": "Bash", "tool_use_id": *c, "tool_input": {"command": c}, "tool_response": {"stdout": "3 passed in 1 s", "stderr": "", "interrupted": false}}));
+        }
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while seat.lock().unwrap().passed.len() < ran.len() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let is = seat.lock().unwrap().check.as_ref().map(|c| c.run.clone());
+        assert_eq!(is.as_deref(), takes, "{ran:?}");
+    }
+}
+
 /// Conflicts that somebody solved by hand.
 #[test]
 fn a_conflict_solved_by_hand_meets() {
