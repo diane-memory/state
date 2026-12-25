@@ -143,7 +143,7 @@ fn is_land(words: &[String]) -> bool {
 
 /// Whether a command line runs `state land`.
 pub fn lands(text: &str) -> bool {
-    commands_in(text, "/").iter().any(|(_, c)| is_land(&c.words))
+    text.contains("land") && commands_in(text, "/").iter().any(|(_, c)| is_land(&c.words))
 }
 
 /// The folder, the verb and the arguments of a git command.

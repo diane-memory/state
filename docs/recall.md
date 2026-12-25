@@ -85,7 +85,7 @@ Yours only you close. At most 10 recalls of one session and 100 in all are open 
 - **Functions and methods only**, in TypeScript and JavaScript, Python, Rust and Go. No types, values, SQL or prose.
 - **Decisions and notes cannot be recalled.** Who was shown one is not in the log: what a session read in
   its briefing or with `state_recall` is remembered for half an hour, in memory. A decision that you revoke is
-  told to those whose work it governs, as before.
+  told to those whose work it governs, and to whoever made the same one and so confirmed it.
 - **A method is found by its name** in files that take its class: `store.get()` counts, also where `store` is
   something else that has a `get`. A call through a variable whose class the file does not name is missed.
 - **Two functions that are written alike** on purpose (handlers, tests) can be "changed copies" of each

@@ -501,8 +501,9 @@ impl Broken {
 
 /// What an agent whose folder is `at` has not heard yet of the broken commits its HEAD has: one
 /// line for a break, and one when it passed again if the agent met it itself. `ran`: the test or
-/// build that this step was.
-pub fn news(engine: &Engine, agent: &str, at: &GitInfo, ran: Option<&Outcome>) -> Option<String> {
+/// build that this step was. `noted`: the agent hears a note on what failed in it, and needs no second line
+/// on that.
+pub fn news(engine: &Engine, agent: &str, at: &GitInfo, ran: Option<&Outcome>, noted: bool) -> Option<String> {
     let failures: BTreeSet<String> = engine.read(|s| known(s, &at.repo).filter(|(_, r)| !r.ok).map(|(_, r)| r.commit.clone()).collect());
     let have = |commits: BTreeSet<&str>| if commits.is_empty() { BTreeSet::new() } else { reached(engine, &at.root, "HEAD", commits) };
     let broken = have(failures.iter().map(String::as_str).collect());
@@ -536,6 +537,10 @@ pub fn news(engine: &Engine, agent: &str, at: &GitInfo, ran: Option<&Outcome>) -
         if !b.mine && crate::known::elsewhere(engine, at, f) {
             open.push(f);
             continue;
+        }
+        let alike = |o: &&Outcome| program(&o.command) == program(&f.command) && (o.error.is_empty() || f.error.is_empty() || crate::failed::masked(&o.error) == crate::failed::masked(&f.error));
+        if noted && failed.as_ref().is_some_and(alike) {
+            heard.now("told", f);
         }
         if !b.mine && !heard.was("told", f) {
             if b.maybe.iter().any(|c| !reached(engine, &at.root, c, [f.commit.as_str()].into()).is_empty()) {

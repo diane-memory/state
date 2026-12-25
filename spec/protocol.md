@@ -749,7 +749,8 @@ may work in one. `PreToolUse` and `PostToolUse` say when a session's command ran
   program's, nor when the command ran on other code than the commit's: in another folder, or before
   the same command line put files back or moved HEAD. What an edge appends of such a run MUST NOT hold the command's arguments or its error,
   only fingerprints of them. It SHOULD NOT tell of a commit when others met the same failure where
-  that commit is not in the history (HOOK-22): then the commit is not what is broken.
+  that commit is not in the history (HOOK-22): then the commit is not what is broken; nor when the agent hears a note
+  on that failure with the same step.
 - **[HOOK-21]** A server that sees the folder MAY tell an agent whose step brought in others' commits (a
   merge, a pull, a rebase) what of them concerns its own branch: what one side altered and the other
   uses, and a change of dependencies, of the build, of the configuration of tests, of a schema or a migration.

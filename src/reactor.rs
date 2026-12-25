@@ -693,15 +693,19 @@ fn no_longer_holds(s: &State, idx: &Index, now: Ms, actor: &str, id: &String, st
     let new = by.and_then(|b| s.decisions.get(b));
     // (a decision made to replace this one says so itself to those it concerns: reactions to it, above)
     let told = new.filter(|n| n.supersedes.as_ref() == Some(id)).map(|n| audience(s, idx, n, now)).unwrap_or_default();
+    // (who made the same decision after it has none of its own: this one is what it goes by)
+    let confirmed: BTreeSet<&str> = d.confirmed_by().collect();
     let mut to = audience(s, idx, d, now);
+    to.extend(confirmed.iter().map(|a| a.to_string()));
     to.retain(|a| !told.contains(a));
     to.insert(d.by.clone());
     for a in to.iter().filter(|a| live(s, a) && !is_operator(a) && !unheard.contains(a) && actor != a.as_str() && by != Some(a)) {
-        let mine = *a == d.by;
-        let title = quote(&d.title);
+        let also = confirmed.contains(a.as_str());
+        let mine = *a == d.by || also;
+        let title = format!("{}{}", quote(&d.title), if also { ", which you confirmed," } else { "" });
         let text = match new {
             Some(n) if n.by == *a => continue,
-            Some(n) => format!("{} {id} {title} was replaced by {}: {} ({}).", if mine { "Your decision" } else { "Decision" }, s.agent_label(&n.by), quote(&n.title), n.id),
+            Some(n) => format!("{} {id} {title} was replaced by {}: {} ({}).", if mine && !also { "Your decision" } else { "Decision" }, s.agent_label(&n.by), quote(&n.title), n.id),
             None => format!("Decision {id} {title} no longer holds: {} marked it {status}.", if by.is_some_and(|b| is_operator(b)) { "your human" } else { "the author" }),
         };
         // its author, and whoever the human told, would go on following it

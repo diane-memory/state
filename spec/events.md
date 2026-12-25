@@ -155,7 +155,7 @@ The reactor ([LOG-5]) derives many events; most are informative (section "Scope"
   outside the author's family that works on an anchor of the note: it read or edited it lately,
   holds a claim on it, or declared it in an intention.
 - `decision_status` `superseded` by another agent's decision → `decision` (severity `high`) to the
-  live author of the decision replaced, and `decision` (severity `info`) to the others the replaced
+  live author of the decision replaced and to whoever confirmed it, and `decision` (severity `info`) to the others the replaced
   one concerns, except those whom the new one concerns when it was made to replace it (its own news
   says so), and those whose news of the old one was still unacknowledged: that is `withdrawn`.
 - `touched` with `recalled` → `notified` of kind `recall` to its agent, for the parts of an open recall that neither it nor a

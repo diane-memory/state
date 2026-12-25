@@ -104,3 +104,37 @@ fn decisions_that_agree_do_not_contradict_each_other() {
     let r = decide(&t, "cleo", "New documents take with_tax(); gross() stays for reprints", "with_tax() for new documents", json!({}));
     assert_eq!(r["conflicts"].as_array().unwrap().len(), 2, "{r}");
 }
+
+/// Who confirmed a decision has none of its own: when it is withdrawn, or replaced by one that does not reach it,
+/// it hears so like the author. And the news of a decision that somebody made at the same moment is not told
+/// to who was just answered with it.
+#[test]
+fn who_confirmed_a_decision_hears_when_it_is_over() {
+    for replaced in [false, true] {
+        let t = team(&format!("agree-over-{replaced}"), &["ana", "ben", "cleo"]);
+        // (nobody works on that file)
+        let scope = json!({"topic": "totals", "scope": ["a.py"]});
+        let first = decide(&t, "ana", "Old documents take parse_total()", "", scope.clone());
+        assert_eq!(decide(&t, "ben", "Old documents use parse_total()", "", scope.clone())["id"], first["id"]);
+        assert!(told(&t).is_empty());
+        let (id_of, over) = (first["id"].as_str().unwrap(), "\"Old documents take parse_total()\", which you confirmed,");
+        if replaced {
+            decide(&t, "ana", "Old documents take sum_of_lines()", "", json!({"topic": "totals", "scope": ["a.py"], "supersedes": id_of}));
+        } else {
+            crate::rpc::call(&t.engine, "decision.status", &json!({"kind": "human", "id": id_of, "status": "revoked"})).unwrap();
+        }
+        let now = told(&t);
+        let ben: Vec<&String> = now.iter().filter(|(a, _)| *a == id("ben")).map(|(_, text)| text).collect();
+        assert!(ben.len() == 1 && ben[0].contains(&format!("Decision {id_of} {over}")), "{now:?}");
+        assert!(ben[0].contains(if replaced { "was replaced by" } else { "no longer holds: your human marked it revoked" }), "{now:?}");
+        assert!(!now.iter().any(|(a, _)| *a == id("cleo")), "{now:?}");
+        // said again it is a new decision
+        assert_ne!(decide(&t, "ben", "Old documents use parse_total()", "", json!({"topic": "totals", "scope": ["a.py"], "separate": replaced}))["id"], first["id"]);
+    }
+    let t = team("agree-pending", &["ana", "ben"]);
+    let waits = || t.engine.read(|s| s.pending_for(&id("ben")).len());
+    let first = decide(&t, "ana", "New documents take parse_total()", "", json!({"topic": "totals"}));
+    assert_eq!(waits(), 1);
+    assert_eq!(decide(&t, "ben", "New documents use parse_total()", "", json!({"topic": "totals"}))["id"], first["id"]);
+    assert_eq!(waits(), 0, "the answer said it");
+}

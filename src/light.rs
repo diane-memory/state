@@ -15,7 +15,7 @@ pub mod moves;
 pub mod passed;
 pub mod tell;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use crate::broken::Outcome;
 use crate::engine::Engine;
@@ -85,7 +85,7 @@ pub fn watch(engine: &Engine, places: &[String], command: &str) {
         if seat.seen.is_none() {
             seat.seen = moves::length(&root);
         }
-        if command.contains("land") && moves::lands(command) {
+        if moves::lands(command) {
             Known { check: seat.check.clone(), passed: seat.passed.clone() }.leave(&root, Known::SEEN);
         }
     }
@@ -221,7 +221,13 @@ impl Job {
         let why = tell::concern(&self.root, &verdict, &commits, |sha| self.branch(sha, &landed.of))?;
         // (what came before this step was told then)
         let new = self.base(before, &landed.tip).filter(|new| *new != from).map(|new| tell::commits(&self.root, &new, &landed.tip)).unwrap_or(commits);
-        let run = if landed.done { "Your push went through: run the check on it now." } else { "Run the check on the merged state before you push." };
+        // (`git merge main; pytest`: that one failed on the merged state)
+        let failed = self.checked.as_ref().is_some_and(|o| !o.ok) && self.line.after.is_empty();
+        let run = match (landed.done, failed) {
+            (true, _) => "Your push went through: run the check on it now.",
+            (_, true) => "That may be why your check just failed.",
+            _ => "Run the check on the merged state before you push.",
+        };
         Some(("warn", format!("{} brought {}. {why} {run}", name(&landed.of, 60), self.count(&new, &landed.of))))
     }
 

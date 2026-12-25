@@ -336,9 +336,9 @@ fn take(engine: &Engine, to: &Listener, max: usize, room: usize) -> News {
     news
 }
 
-/// The agent was just told of the note `id` another way: the news that it was written says no more.
+/// The agent was just told of the note or decision `id` another way: the news that it was made says no more.
 pub fn said_already(engine: &Engine, agent: &str, id: &str) {
-    let ids: Vec<String> = engine.read(|s| s.pending_for(agent).into_iter().filter(|n| n.kind == "memory" && n.refs.first().is_some_and(|r| r == id)).map(|n| n.id.clone()).collect());
+    let ids: Vec<String> = engine.read(|s| s.pending_for(agent).into_iter().filter(|n| n.key == format!("memory:{id}") || n.key == format!("decision:{id}")).map(|n| n.id.clone()).collect());
     if ids.is_empty() {
         return;
     }

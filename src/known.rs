@@ -15,6 +15,7 @@ use crate::reactor::{few, few_files, is_operator};
 use crate::words::{name, quote_to};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
 
 /// A run with more failed tests than this says that much is broken, not that one test is known to fail.
 const FEW: usize = 5;
@@ -28,6 +29,9 @@ const REDS: usize = 3;
 const HOUR: Ms = 3_600_000;
 /// Of how many others git is asked whether they have the agent's commits, one step long.
 const ASKED: usize = 4;
+/// And how long after the step began: its hook is given up after 1.5 s, and all news in the answer is lost
+/// with it. What others brought in (`light::WAIT`) and which commit is broken were asked before.
+const LATE: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 20_000 } else { 900 });
 
 /// What a step says of failures, on its way to the scan that keeps it with the worktree.
 #[derive(Clone, Debug)]
@@ -87,8 +91,10 @@ fn all<'a>(s: &'a State, repo: &'a str) -> impl Iterator<Item = &'a Failure> {
 }
 
 /// An agent's shell step has ended: remember what failed or passed, and say what is known of it.
-/// `told`: the commit it is at was just said to be broken. `unheard`: the model does not see the answer.
-pub fn step(engine: &Engine, agent: &str, at: &GitInfo, answer: &Value, failed: &Failed, checked: Option<&Outcome>, told: bool, unheard: bool) -> Option<String> {
+/// `told`: whether the commit it is at is said to be broken, asked when there is no note. `unheard`: the model does not see the answer.
+/// `began`: when the hook was called.
+#[allow(clippy::too_many_arguments)]
+pub fn step(engine: &Engine, agent: &str, at: &GitInfo, answer: &Value, failed: &Failed, checked: Option<&Outcome>, told: impl FnOnce() -> bool, unheard: bool, began: Instant) -> Option<String> {
     let now = kept(engine, &at.root, failed, checked);
     // (most steps fail at nothing, and few agents have met anything)
     let open: Vec<String> = engine.read(|s| {
@@ -144,7 +150,7 @@ pub fn step(engine: &Engine, agent: &str, at: &GitInfo, answer: &Value, failed: 
         crate::delivery::said_already(engine, agent, &n.id);
         return Some(engine.read(|s| n.told(s, at, agent, failed, &now)));
     }
-    if told {
+    if told() {
         return None;
     }
     now.iter().find_map(|(f, t)| {
@@ -153,7 +159,7 @@ pub fn step(engine: &Engine, agent: &str, at: &GitInfo, answer: &Value, failed: 
         if heard.was(&heard_as("others", f, if f.test.is_empty() { &f.error } else { &f.test })) && !over() {
             return None;
         }
-        let said = others(engine, at, agent, f, near(engine, at, failed.places.iter().chain((!t.file.is_empty()).then_some(&t.file))))?;
+        let said = others(engine, at, agent, f, near(engine, at, failed.places.iter().chain((!t.file.is_empty()).then_some(&t.file))), began)?;
         // (that it was cured is news to who heard that it is open, not the other way round)
         let fresh = new(if said.cured { "cured" } else { "others" }, f);
         if said.cured {
@@ -283,7 +289,7 @@ struct Other {
 /// What others have to do with a failure of `agent`'s, if theirs cannot come of its change: they are
 /// in another folder, at a commit that has none of its commits, and did not change the same file that
 /// the test is in, takes from or names.
-fn others(engine: &Engine, at: &GitInfo, agent: &str, f: &Failure, near: BTreeSet<String>) -> Option<Said> {
+fn others(engine: &Engine, at: &GitInfo, agent: &str, f: &Failure, near: BTreeSet<String>, began: Instant) -> Option<Said> {
     let now = now_ms();
     let reds = reds(engine, &at.repo);
     let (mut met, mine, touched, red) = engine.read(|s| {
@@ -324,7 +330,7 @@ fn others(engine: &Engine, at: &GitInfo, agent: &str, f: &Failure, near: BTreeSe
         }
         asked += 1;
         let has = |commits: &[&str]| !reached(engine, &at.root, &o.met.commit, commits.iter().copied().collect()).is_empty();
-        asked <= ASKED && !o.met.commit.is_empty() && if has(&[&o.met.commit]) { !has(&shas) } else { kept_here() }
+        asked <= ASKED && began.elapsed() < LATE && !o.met.commit.is_empty() && if has(&[&o.met.commit]) { !has(&shas) } else { kept_here() }
     });
     let since = met.first()?.met.ts;
     let names: Vec<String> = met.iter().map(|o| o.label.clone()).collect();

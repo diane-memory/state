@@ -111,6 +111,19 @@ fn a_commit_brings_what_is_broken_in_it() {
     assert!(!said.contains("the file is busy") && s.pending("ben").iter().any(|t| t == "the file is busy"), "an [fyi] stays: {said}");
 }
 
+/// `state land` is the last step of many, and brings what waits as a commit does.
+#[test]
+fn landing_brings_what_is_broken_in_it() {
+    for cmd in ["state land", "cd . && timeout 300 /opt/state/bin/state land --push 2>&1 | tail -20"] {
+        let s = busy("land");
+        write(&s, "ana", "w1", "src/list.js", "export const items = [];\n");
+        tells_everyone(&s, "ana", "the port is 4000");
+        assert!(!before(&s, "ben", "w2", "git log --grep 'state land'").contains(BROKEN));
+        let said = before(&s, "ben", "w2", cmd);
+        assert!(said.contains(BROKEN) && said.contains("4000"), "{cmd}: {said}");
+    }
+}
+
 /// Grok Build shows its model nothing before a command runs: it hears with the answer.
 #[test]
 fn a_commit_that_cannot_say_it_before_says_it_after() {

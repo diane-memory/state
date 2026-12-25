@@ -9,15 +9,15 @@ use std::sync::Arc;
 
 const SHOP: &str = "def grouper(items, n):\n    return [items[i:i + n] for i in range(0, len(items), n)]\n\n\ndef total(items):\n    return sum(items)\n\n\ndef first(items):\n    return items[0]\n";
 
-struct Team {
-    engine: Arc<Engine>,
+pub(crate) struct Team {
+    pub engine: Arc<Engine>,
     scan: RefCell<TestScanner>,
-    tmp: PathBuf,
+    pub tmp: PathBuf,
 }
 
 impl Team {
     /// Each of `who` has a worktree on a branch of its name.
-    fn new(name: &str, who: &[&str]) -> Team {
+    pub fn new(name: &str, who: &[&str]) -> Team {
         Team::with(name, who, |data| Engine::open(data).unwrap())
     }
 
@@ -26,7 +26,7 @@ impl Team {
         let t = Team { engine: open(&tmp.join("data")), scan: TestScanner::new().into(), tmp };
         std::fs::create_dir_all(t.tmp.join("bin")).unwrap();
         // (what the project's tests say is not what is tested here)
-        std::fs::write(t.tmp.join("bin/pytest"), "#!/bin/sh\n[ -e fail ] && { echo '1 failed, 2 passed in 0.01s'; exit 1; }\necho '3 passed in 0.01s'\n").unwrap();
+        std::fs::write(t.tmp.join("bin/pytest"), "#!/bin/sh\n[ -e fail ] && { cat fail; echo '1 failed, 2 passed in 0.01s'; exit 1; }\necho '3 passed in 0.01s'\n").unwrap();
         std::process::Command::new("chmod").arg("+x").arg(t.tmp.join("bin/pytest")).status().unwrap();
         std::fs::create_dir_all(t.tmp.join("main")).unwrap();
         t.put("main", "shop.py", SHOP);
@@ -40,17 +40,17 @@ impl Team {
         t
     }
 
-    fn put(&self, w: &str, file: &str, text: &str) {
+    pub fn put(&self, w: &str, file: &str, text: &str) {
         let f = self.tmp.join(w).join(file);
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
         std::fs::write(f, text).unwrap();
     }
 
-    fn look(&self, w: &str) {
+    pub fn look(&self, w: &str) {
         self.scan.borrow_mut().scan(&self.engine, &self.tmp.join(w).to_string_lossy());
     }
 
-    fn sh(&self, w: &str, command: &str) -> (bool, String) {
+    pub fn sh(&self, w: &str, command: &str) -> (bool, String) {
         let path = format!("{}:{}", self.tmp.join("bin").display(), std::env::var("PATH").unwrap());
         let mut bash = std::process::Command::new("bash");
         bash.arg("-c").arg(command).current_dir(self.tmp.join(w)).env("PATH", path);
@@ -58,7 +58,7 @@ impl Team {
         (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
     }
 
-    fn hook(&self, w: &str, event: &str, mut body: serde_json::Value) -> String {
+    pub fn hook(&self, w: &str, event: &str, mut body: serde_json::Value) -> String {
         body["hook_event_name"] = json!(event);
         body["session_id"] = json!(w);
         body["cwd"] = json!(self.tmp.join(w));
@@ -67,33 +67,63 @@ impl Team {
     }
 
     /// The agent `w` runs a command: what the light says to it.
-    fn run(&self, w: &str, command: &str) -> String {
+    pub fn run(&self, w: &str, command: &str) -> String {
+        self.step(w, command).lines().filter(|l| l.contains(" brought ") || l.contains(" meanwhile, so your push")).collect::<Vec<_>>().join("\n")
+    }
+
+    /// The same, and all that State says to it after the command.
+    pub fn step(&self, w: &str, command: &str) -> String {
+        self.calls(w, command).1
+    }
+
+    /// All that State says to it, before the command and after it.
+    pub fn both(&self, w: &str, command: &str) -> String {
+        let (before, after) = self.calls(w, command);
+        [before, after].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n")
+    }
+
+    fn calls(&self, w: &str, command: &str) -> (String, String) {
         let id = format!("{w}-{}", self.engine.metrics.hooks.load(std::sync::atomic::Ordering::Relaxed));
         let call = json!({"tool_name": "Bash", "tool_use_id": id, "tool_input": {"command": command}});
-        self.hook(w, "PreToolUse", call.clone());
+        let before = self.hook(w, "PreToolUse", call.clone());
         let (ok, out) = self.sh(w, command);
         let mut call = call;
         let (event, key) = if ok { ("PostToolUse", "tool_response") } else { ("PostToolUseFailure", "error") };
         call[key] = if ok { json!({"stdout": out, "stderr": "", "interrupted": false}) } else { json!(format!("Exit code 1\n{out}")) };
         let said = self.hook(w, event, call);
         self.look(w);
-        said.lines().filter(|l| l.contains(" brought ") || l.contains(" meanwhile, so your push")).collect::<Vec<_>>().join("\n")
+        (before, said)
     }
 
     /// `w` runs `state land`: what that says, and what the light says of the step.
     fn land(&self, w: &str) -> (Result<String, String>, String) {
-        let call = json!({"tool_name": "Bash", "tool_use_id": format!("land-{w}-{}", self.engine.metrics.hooks.load(std::sync::atomic::Ordering::Relaxed)), "tool_input": {"command": "/opt/state/bin/state land"}});
-        self.hook(w, "PreToolUse", call.clone());
-        let done = crate::land::land(&self.tmp.join(w).to_string_lossy(), None, None, false, false);
-        let mut call = call;
-        call["tool_response"] = json!({"stdout": "", "stderr": "", "interrupted": false});
-        let said = self.hook(w, "PostToolUse", call);
-        self.look(w);
+        let (done, said) = self.lands_by_command(w, None);
         (done, said.lines().filter(|l| l.contains(" brought ")).collect())
     }
 
+    /// The same, and all that State says to it after the command.
+    pub fn lands_by_command(&self, w: &str, check: Option<&str>) -> (Result<String, String>, String) {
+        let call = json!({"tool_name": "Bash", "tool_use_id": format!("land-{w}-{}", self.engine.metrics.hooks.load(std::sync::atomic::Ordering::Relaxed)), "tool_input": {"command": "/opt/state/bin/state land"}});
+        self.hook(w, "PreToolUse", call.clone());
+        let done = crate::land::land(&self.tmp.join(w).to_string_lossy(), check.map(String::from), None, false, false);
+        let mut call = call;
+        let event = match &done {
+            Ok(out) => {
+                call["tool_response"] = json!({"stdout": out, "stderr": "", "interrupted": false});
+                "PostToolUse"
+            }
+            Err(why) => {
+                call["error"] = json!(format!("Exit code 1\n{why}"));
+                "PostToolUseFailure"
+            }
+        };
+        let said = self.hook(w, event, call);
+        self.look(w);
+        (done, said)
+    }
+
     /// `w` changes a file and lands it.
-    fn lands(&self, w: &str, file: &str, text: &str) {
+    pub fn lands(&self, w: &str, file: &str, text: &str) {
         self.put(w, file, text);
         self.run(w, "git add -A && git commit -qm change");
         self.run(w, "git merge -q --no-edit main; git push -q . HEAD:main");

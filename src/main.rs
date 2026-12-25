@@ -193,6 +193,8 @@ mod agree_test;
 #[cfg(test)]
 mod own_list_test;
 #[cfg(test)]
+mod together_test;
+#[cfg(test)]
 mod replay_test;
 #[cfg(test)]
 mod two_step_test;

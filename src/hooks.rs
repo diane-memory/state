@@ -92,6 +92,7 @@ struct Step<'a> {
     failure: Option<String>,
     /// this answer never reaches the model: news waits instead of being marked delivered
     hold: bool,
+    began: std::time::Instant,
 }
 
 /// From the payload of a hook to its answer: the step is recorded, and what matters to the agent now
@@ -136,7 +137,7 @@ pub fn take_step(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
     }
 
     let (tool, input) = (text(v, "tool_name"), &v["tool_input"]);
-    let step = Step { engine, payload: v, kind, session, agent, is_sub: sub.is_some(), cwd, place, hook, tool, input, command: shell_command(input), paths: tool_paths(tool, input), response, failure: tool_failed(response), hold: v["hold_news"] == true };
+    let step = Step { engine, payload: v, kind, session, agent, is_sub: sub.is_some(), cwd, place, hook, tool, input, command: shell_command(input), paths: tool_paths(tool, input), response, failure: tool_failed(response), hold: v["hold_news"] == true, began };
     step.trace(raw_len);
     let first = step.is_first(&bodies);
 
@@ -188,7 +189,7 @@ impl Step<'_> {
         crate::callers::bury(self.engine);
         crate::knowledge::forget(self.engine, &self.agent);
         let brief = briefing(self.engine, &self.agent, met.as_ref());
-        let broken = self.place.as_ref().filter(|_| !self.hold).and_then(|i| crate::broken::news(self.engine, &self.agent, i, None));
+        let broken = self.place.as_ref().filter(|_| !self.hold).and_then(|i| crate::broken::news(self.engine, &self.agent, i, None, false));
         match broken.or_else(|| self.unseen()) {
             Some(news) => format!("{brief}\n[state] {news}"),
             None => brief,
@@ -307,7 +308,7 @@ impl Step<'_> {
             }
         }
         if self.hold {
-            self.known(checked.as_ref(), false);
+            self.known(checked.as_ref(), || false);
             return String::new();
         }
         self.news_after(checked.as_ref())
@@ -488,9 +489,10 @@ impl Step<'_> {
         deliver_for(self.engine, &self.agent, 4, Some(&focus))
     }
 
-    /// Whether the command commits, or makes ready to.
+    /// Whether the command commits, or makes ready to, or lands what was committed: often the last thing an
+    /// agent does.
     fn commits(&self) -> bool {
-        self.command.as_deref().is_some_and(|c| git_verbs(c, self.cwd).iter().any(|(verb, _)| verb == "add" || verb == "commit"))
+        self.command.as_deref().is_some_and(|c| git_verbs(c, self.cwd).iter().any(|(verb, _)| verb == "add" || verb == "commit") || crate::light::moves::lands(c))
     }
 
     /// Why nothing may be changed now: a pause from a human or supervisor is enforced, not just
@@ -558,8 +560,11 @@ impl Step<'_> {
         let command = self.command.as_deref().unwrap_or("");
         // a command may have moved HEAD to a commit that is broken, or found it broken
         let at = checked.map(|o| &o.at).or(self.place.as_ref()).filter(|_| !command.is_empty());
-        let broken = at.and_then(|i| crate::broken::news(engine, &self.agent, i, checked));
-        let known = self.known(checked, broken.is_some());
+        let broken = std::cell::OnceCell::new();
+        let ask = |noted| broken.get_or_init(|| at.and_then(|i| crate::broken::news(engine, &self.agent, i, checked, noted)));
+        // (a failure is one line: the note that speaks of it, or else the commit, or else who met it)
+        let known = self.known(checked, || ask(false).is_some());
+        let broken = ask(known.is_some()).clone();
         let news = self.news();
         let note = if let Some(at) = self.failure.as_ref().and_then(|_| code_run(engine, command, self.cwd)) {
             // tests that fail in a shared folder may fail for what the others have half done
@@ -573,10 +578,10 @@ impl Step<'_> {
     }
 
     /// What others know of what this command shows to have failed.
-    fn known(&self, checked: Option<&crate::broken::Outcome>, broken: bool) -> Option<String> {
+    fn known(&self, checked: Option<&crate::broken::Outcome>, broken: impl FnOnce() -> bool) -> Option<String> {
         let (at, command) = (self.place.as_ref()?, self.command.as_deref()?);
         let failed = crate::failed::of(command, self.cwd, self.response, &at.root)?;
-        crate::known::step(self.engine, &self.agent, at, self.response, &failed, checked, broken, self.hold)
+        crate::known::step(self.engine, &self.agent, at, self.response, &failed, checked, broken, self.hold, self.began)
     }
 
     fn commit_note(&self, place: &str) -> Option<String> {

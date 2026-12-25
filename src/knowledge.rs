@@ -91,6 +91,7 @@ pub fn decide(engine: &Arc<Engine>, p: &Value) -> R {
         out
     })?;
     if let Some(id) = standing {
+        crate::delivery::said_already(engine, &agent, &id);
         let mut v = json!({"id": id, "duplicate": true});
         if let Some(o) = old {
             v["superseded"] = json!(o.id);
@@ -210,6 +211,9 @@ pub fn remember(engine: &Arc<Engine>, p: &Value) -> R {
         }]
     })?;
     let merged = known.is_some();
+    if let Some(id) = &known {
+        crate::delivery::said_already(engine, &agent, id);
+    }
     let stored = events.into_iter().find_map(|e| if let Body::MemoryStored { memory } = e.body { Some(memory.id) } else { None });
     let mut v = json!({"id": known.or(stored), "merged": merged});
     if let Some(first) = first {
