@@ -14,13 +14,13 @@ use crate::light::judge::{judge, Change, Verdict};
 use crate::light::passed::{Check, Known, Passed};
 use crate::light::{off, off_here, tell};
 use crate::model::Ms;
-use crate::replies::plural;
 use crate::usage::fail;
 use crate::words::{name, quote_to};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Duration;
 
 /// So much of what a failed check printed is shown.
 const SHOWN: u64 = 3_500;
@@ -28,9 +28,20 @@ const SHOWN: u64 = 3_500;
 /// How often others may come in between (a push does not know of the lock, a remote neither).
 const ROUNDS: usize = 1_000;
 
+/// How often the target is moved in vain while it stays where it is. (Another push may have it for a moment.)
+const IN_VAIN: u32 = 6;
+
+/// After this long whoever waits for another landing says so, and after that long it stops waiting.
+const PATIENCE: Duration = Duration::from_secs(3);
+const AT_MOST: Duration = Duration::from_secs(10 * 60);
+
 pub fn run(args: &[String]) {
     let given = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
     let has = |k: &str| args.iter().any(|a| a == k);
+    // (an alias or a hook of git's says which repository it is in, and that would go for each folder looked at)
+    for of_git in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX"] {
+        std::env::remove_var(of_git);
+    }
     match land(".", given("--check"), given("--into"), has("--push"), has("--update-folder")) {
         Ok(done) => println!("{done}"),
         Err(why) => fail(why),
@@ -39,8 +50,7 @@ pub fn run(args: &[String]) {
 
 /// A branch on its way.
 struct Landing {
-    /// the folder it was called in, and the worktree's
-    dir: String,
+    /// the worktree's folder
     root: String,
     branch: String,
     /// the branch it goes to: `main`, and the remote that is pushed to
@@ -56,6 +66,10 @@ struct Landing {
     light: bool,
     /// the check ran in this call
     ran: bool,
+    /// the commit that passed it, and the branch as it is since: that commit, or it with merges made here
+    stands: Option<(String, String)>,
+    /// how often the branch got commits while its check ran
+    moved: u32,
 }
 
 /// What keeps the target where it is.
@@ -73,9 +87,11 @@ pub fn land(dir: &str, check: Option<String>, into: Option<String>, push: bool, 
     if git_busy(&root) {
         return Err("A merge or a rebase is open here. Finish it and commit, then land.".into());
     }
-    let Some(branch) = line(&["symbolic-ref", "--quiet", "--short", "HEAD"]) else { return Err("No branch is checked out here. Make one for your work: git switch -c NAME".into()) };
+    let Some(branch) = line(&["symbolic-ref", "--quiet", "HEAD"]).and_then(|b| b.strip_prefix("refs/heads/").map(String::from)) else { return Err("No branch is checked out here. Make one for your work: git switch -c NAME".into()) };
     let base = base_branch(&root);
     let target = into.unwrap_or_else(|| base.strip_prefix("origin/").unwrap_or(&base).to_string());
+    // (`master` may be there as another name of `main`: it is that which moves, and is checked out)
+    let target = line(&["symbolic-ref", "--quiet", &format!("refs/heads/{target}")]).and_then(|t| t.strip_prefix("refs/heads/").map(String::from)).unwrap_or(target);
     if target.is_empty() {
         return Err("Which branch is the main one? Name it: --into BRANCH".into());
     }
@@ -88,13 +104,15 @@ pub fn land(dir: &str, check: Option<String>, into: Option<String>, push: bool, 
     let seen = Known::read(&root, Known::SEEN);
     let own = Known::read(&root, Known::CHECKED);
     let named = |run: String, how: &str| (Check { command: crate::broken::as_check(&run), run }, how.to_string());
-    let check = check.filter(|c| !c.trim().is_empty()).map(|c| named(c, "as you gave it"))
+    // (one that is given is meant for the folder it is given in: `npm test` is another in each)
+    let below = git(dir, &["rev-parse", "--show-prefix"]).map(|p| p.trim_end_matches(['\n', '/']).to_string()).filter(|p| !p.is_empty()).map(|p| format!("cd {} && ", crate::shell::quoted(&p))).unwrap_or_default();
+    let check = check.filter(|c| !c.trim().is_empty()).map(|c| named(format!("{below}{c}"), "as you gave it"))
         .or_else(|| line(&["config", "state.check"]).map(|c| named(c, "from git config state.check")))
         .or_else(|| seen.check.clone().map(|c| (c, "the one State saw pass here".to_string())));
     let light = !off() && !off_here(&root);
     let mut passed = [seen.passed, own.passed].concat();
     passed.sort_by_key(|p| p.ts);
-    let mut l = Landing { dir: dir.to_string(), root, branch, target, remote, common, check, passed, update_folder, light, ran: false };
+    let mut l = Landing { root, branch, target, remote, common, check, passed, update_folder, light, ran: false, stands: None, moved: 0 };
     l.go()
 }
 
@@ -121,26 +139,44 @@ impl Landing {
     fn go(&mut self) -> Result<String, String> {
         self.nothing_open()?;
         let mut merged = String::new();
+        let (mut was, mut in_vain) = (String::new(), 0);
         for _ in 0..ROUNDS {
+            self.still_there()?;
             if let Some(remote) = &self.remote {
-                self.change(&self.root, &["fetch", "-q", remote, &self.target]).map_err(|e| format!("git fetch {remote} {}: {e}", self.target))?;
+                self.fetch(remote)?;
             }
-            let lock = Lock::take(&self.common.join(format!("{}.lock", hash_hex(self.target.as_bytes()))))?;
+            let lock = Lock::take(&self.common.join(format!("{}.lock", hash_hex(self.target.as_bytes()))), &self.target)?;
             let tip = self.tip()?;
             self.free_to_move()?;
-            let head = self.sha("HEAD").ok_or("this branch has no commit yet")?;
+            let own = format!("refs/heads/{}", self.branch);
+            let head = self.sha(&own).ok_or("this branch has no commit yet")?;
             if self.contains(&tip, &head) {
                 return Err(format!("{} has all of this branch already: there is nothing to land.{merged}", self.target));
             }
-            if !self.contains(&head, &tip) {
+            let before = head;
+            if !self.contains(&before, &tip) {
                 self.merge(&tip)?;
                 merged = " (Your branch has the merge.)".into();
             }
-            let head = self.sha("HEAD").ok_or("HEAD is gone")?;
+            let head = self.sha(&own).ok_or("the branch is gone")?;
+            // (only the merge that was made just now may have come on top)
+            self.stands = self.stands.take().filter(|(_, at)| *at == before && (head == before || self.sha(&format!("{head}^1")).as_ref() == Some(at))).map(|(passed, _)| (passed, head.clone()));
+            // (whatever git was told, by its configuration or by a hook: main only ever goes forward)
+            if !self.contains(&head, &tip) {
+                return Err(format!("{} ({}) is not in your branch, although git merged it. Nothing was moved. Look at git status and git log, commit the merge, and run this again.", self.target, short_sha(&tip)));
+            }
             match self.need(&head, &tip) {
                 Need::Nothing(why) => match self.moves(&head, &tip)? {
-                    true => return Ok(format!("Landed: {} is now {}{}. {why}", self.target, short_sha(&head), self.remote.as_ref().map(|r| format!(", also at {r}")).unwrap_or_default())),
-                    false => drop(lock),
+                    None => return Ok(format!("Landed: {} is now {}{}. {why}", self.target, short_sha(&head), self.remote.as_ref().map(|r| format!(", also at {r}")).unwrap_or_default())),
+                    Some(said) => {
+                        drop(lock);
+                        in_vain = if was == tip { in_vain + 1 } else { 0 };
+                        if in_vain == IN_VAIN {
+                            return Err(format!("{} does not move, although nobody else moved it: {}\nNothing was moved.", self.target, quote_to(&said, 1_000)));
+                        }
+                        std::thread::sleep(Duration::from_millis(100 * u64::from(in_vain)));
+                        was = tip;
+                    }
                 },
                 Need::Check(why) => {
                     drop(lock);
@@ -151,10 +187,43 @@ impl Landing {
         Err(format!("Others landed on {} each time in between. Nothing was moved: try again.", self.target))
     }
 
+    /// Whether the folder is on the branch still: another agent in it, or the check, may have gone to
+    /// another one, whose work nobody asked to land.
+    fn still_there(&self) -> Result<(), String> {
+        let on = git(&self.root, &["symbolic-ref", "--quiet", "HEAD"]).unwrap_or_default();
+        if on.trim() == format!("refs/heads/{}", self.branch) { Ok(()) } else { Err(format!("This folder went to another branch meanwhile. Nothing was moved. Your work is on {}.", name(&self.branch, 100))) }
+    }
+
+    fn fetch(&self, remote: &str) -> Result<(), String> {
+        // (the branch and no tag of its name, to where it is looked up here: a clone may keep one branch only)
+        let it = format!("+refs/heads/{0}:refs/remotes/{remote}/{0}", self.target);
+        self.change(&self.root, &["fetch", "-q", "--refmap=", remote, &it]).map_err(|e| format!("git fetch {remote} {}: {e}", self.target))
+    }
+
+    /// The files that are open: changed and not committed, or (`new`) not in git at all.
+    fn open(&self, new: bool) -> Result<Vec<String>, String> {
+        let untracked = if new { "--untracked-files=all" } else { "--untracked-files=no" };
+        let open = git(&self.root, &["status", "--porcelain=v1", "-z", "--no-renames", untracked]).ok_or("git status does not answer")?;
+        Ok(open.split('\0').filter(|l| l.len() > 3 && l.starts_with("??") == new).map(|l| l[3..].to_string()).collect())
+    }
+
     fn nothing_open(&self) -> Result<(), String> {
-        let open = git(&self.root, &["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=no"]).ok_or("git status does not answer")?;
-        let files: Vec<String> = open.split('\0').filter(|l| l.len() > 3).map(|l| name(&l[3..], 200)).collect();
-        if files.is_empty() { Ok(()) } else { Err(format!("Not committed yet: {}. Commit your work first, or put it away (git stash).", crate::replies::first(&files, 5, ", "))) }
+        let files = self.open(false)?;
+        let shown = |all: &[String]| crate::replies::first(&all.iter().map(|f| name(f, 200)).collect::<Vec<_>>(), 5, ", ");
+        // (after a merge a submodule is where it was, and committing that takes the others' newer one back)
+        let module = |f: &String| git(&self.root, &["ls-files", "-s", "--", f]).is_some_and(|l| l.starts_with("160000"));
+        if !files.is_empty() && files.iter().all(module) {
+            return Err(format!("The submodule {} is not at the commit that your branch has. Bring it there: git submodule update. (Or commit it, if it was you who moved it.)", shown(&files)));
+        }
+        if files.is_empty() { Ok(()) } else { Err(format!("Not committed yet: {}. Commit your work first, or put it away (git stash).", shown(&files))) }
+    }
+
+    /// Code that lies in the folder and is not in git: the check would pass with it, and nobody else has it.
+    /// (An output or a note is none: `Passed` goes by the same rule.)
+    fn nothing_forgotten(&self) -> Result<(), String> {
+        use crate::light::kinds::{kind, Kind};
+        let files: Vec<String> = self.open(true)?.iter().filter(|f| matches!(kind(f), Kind::Code(_) | Kind::Everywhere(_))).map(|f| name(f, 200)).collect();
+        if files.is_empty() { Ok(()) } else { Err(format!("The check would run with files that are not in git, and others would not get them: {}. Nothing was moved. Commit them, remove them, or name them in .gitignore.", crate::replies::first(&files, 5, ", "))) }
     }
 
     /// Where the target is. With a remote it is where that has it, or here, if this repository is ahead.
@@ -178,29 +247,34 @@ impl Landing {
         }
     }
 
-    /// The folder where the target is checked out, if there is one.
-    fn folder(&self) -> Option<String> {
-        let all = git(&self.root, &["worktree", "list", "--porcelain"])?;
+    /// The folders where the target is checked out: one at the most, unless somebody forced git.
+    fn folders(&self) -> Vec<String> {
+        let all = git(&self.root, &["worktree", "list", "--porcelain"]).unwrap_or_default();
         let is = |w: &&str| w.lines().any(|l| l.strip_prefix("branch refs/heads/") == Some(&self.target)) && !w.lines().any(|l| l == "bare" || l.starts_with("prunable"));
-        all.split("\n\n").find(is)?.lines().next()?.strip_prefix("worktree ").map(String::from)
+        all.split("\n\n").filter(is).filter_map(|w| w.lines().next()?.strip_prefix("worktree ").map(String::from)).collect()
     }
 
     /// Moving a branch that is checked out leaves its folder with files of the commit before, which look
     /// like somebody's changes there and are committed as such.
     fn free_to_move(&self) -> Result<(), String> {
-        let Some(folder) = self.folder() else { return Ok(()) };
-        let (shown, target) = (name(&folder, 300), &self.target);
+        let folders = self.folders();
+        let Some(folder) = folders.first() else { return Ok(()) };
+        let (shown, target) = (name(folder, 300), &self.target);
+        if folders.len() > 1 {
+            return Err(format!("{target} is checked out in several folders: {}. Nothing was moved. Only one of them could be brought along: free it in the others (git checkout --detach there).", folders.iter().map(|f| name(f, 300)).collect::<Vec<_>>().join(", ")));
+        }
         if !self.update_folder {
             return Err(format!("{target} is checked out in {shown}, and moving it would change that folder's work under whoever uses it. Nothing was moved. Either free it there (git -C {shown} checkout --detach), or, if nobody works in it, run this again with --update-folder: it brings that folder along."));
         }
-        let open = git(&folder, &["status", "--porcelain", "--untracked-files=no"]).ok_or(format!("git status does not answer in {shown}"))?;
-        if open.trim().is_empty() && !git_busy(&folder) { Ok(()) } else { Err(format!("{target} is checked out in {shown}, with changes that are not committed. Nothing was moved.")) }
+        let open = git(folder, &["status", "--porcelain", "--untracked-files=no"]).ok_or(format!("git status does not answer in {shown}"))?;
+        if open.trim().is_empty() && !git_busy(folder) { Ok(()) } else { Err(format!("{target} is checked out in {shown}, with changes that are not committed. Nothing was moved.")) }
     }
 
     fn merge(&self, tip: &str) -> Result<(), String> {
         let target = &self.target;
         let message = format!("Merge branch '{target}' into {}", self.branch);
-        let Err(said) = self.change(&self.root, &["merge", "--no-edit", "-m", &message, tip]) else { return Ok(()) };
+        // (`branch.NAME.mergeOptions` may ask for a merge that is none)
+        let Err(said) = self.change(&self.root, &["merge", "--no-edit", "--commit", "--no-squash", "--no-ff", "-m", &message, tip]) else { return Ok(()) };
         let open = git(&self.root, &["diff", "--name-only", "--diff-filter=U", "-z"]).unwrap_or_default();
         let files: Vec<String> = crate::git::names(&open).map(|f| name(&f, 200)).collect();
         if files.is_empty() {
@@ -216,8 +290,9 @@ impl Landing {
     fn need(&self, head: &str, tip: &str) -> Need {
         let owed = self.owed();
         // the last pass that speaks for this branch's work, by the check that counts (or a wider one)
-        let counts = |p: &&Passed| self.check.as_ref().is_none_or(|(c, _)| crate::broken::covers(&p.command, &c.command)) && owed.is_none_or(|since| p.ts > since);
-        let pass = self.passed.iter().rev().filter(counts).find_map(|p| p.holds(&self.root));
+        let counts = |p: &&Passed| self.check.as_ref().is_none_or(|(c, _)| crate::broken::speaks_for(&p.command, &c.command)) && owed.is_none_or(|since| p.ts > since);
+        let ran = self.stands.as_ref().map(|(passed, _)| passed.clone());
+        let pass = ran.or_else(|| self.passed.iter().rev().filter(counts).find_map(|p| p.holds(&self.root, tip)));
         if owed.is_some() && pass.is_none() {
             return Need::Check("Your branch has to pass the check first: it failed here before, or a conflict was solved by hand.".into());
         }
@@ -236,7 +311,7 @@ impl Landing {
             return Need::Nothing(format!("Nothing else had landed {since}.{unseen}"));
         }
         let commits = tell::commits(&self.root, &from, tip);
-        let came = format!("{} landed on {} {since}.", plural(commits.len().max(1), "commit"), self.target);
+        let came = format!("{} landed on {} {since}.", tell::number(&commits), self.target);
         if !self.light {
             return Need::Check(came);
         }
@@ -261,31 +336,42 @@ impl Landing {
         let Some((check, how)) = self.check.clone() else {
             return Err(format!("{why}\nSo the merged state has to be checked, and State knows no check for it. Nothing was moved; your branch has the merge. Name the check: --check CMD, or once for all: git config state.check CMD"));
         };
+        self.nothing_open()?;
+        self.nothing_forgotten()?;
         println!("{why}\nChecking your branch merged with {}: {} ({how})", self.target, check.run);
         let _ = std::io::stdout().flush();
         let mut out = Output::new(&self.common)?;
-        let shell = if Path::new("/bin/bash").exists() { "/bin/bash" } else { "/bin/sh" };
+        // (`pytest | tail -5` fails when pytest does)
+        let (shell, options): (&str, &[&str]) = if Path::new("/bin/bash").exists() { ("/bin/bash", &["-o", "pipefail", "-c"]) } else { ("/bin/sh", &["-c"]) };
         let to = |f: &File| f.try_clone().map(Stdio::from).map_err(|e| e.to_string());
-        // (one that was given is run where it was given, the others know the root)
-        let dir = if how.starts_with("as you") { &self.dir } else { &self.root };
-        let done = std::process::Command::new(shell).args(["-c", &check.run]).current_dir(dir).stdin(Stdio::null()).stdout(to(&out.0)?).stderr(to(&out.0)?).status().map_err(|e| format!("{shell} does not run: {e}"))?;
+        let done = std::process::Command::new(shell).args(options).arg(&check.run).current_dir(&self.root).stdin(Stdio::null()).stdout(to(&out.0)?).stderr(to(&out.0)?).status().map_err(|e| format!("{shell} does not run: {e}"))?;
         if !done.success() {
             self.owe(true);
             return Err(format!("The check fails on your branch merged with {}. Nothing was moved. Your branch has the merge: repair it, commit, and run this again. The end of the check:\n{}", self.target, out.end()));
         }
+        self.still_there()?;
+        // (it passed on what lies here now, and that is not what would land)
+        self.nothing_open().map_err(|e| format!("The check passed, but files were changed meanwhile, so it does not count. {e}"))?;
         // (it may have been committed to meanwhile: then this speaks for what was there)
         self.owe(false);
         self.ran = true;
+        // (without a reflog nothing else tells it)
+        self.stands = Some((head.to_string(), head.to_string()));
+        self.moved += u32::from(self.sha("HEAD").as_deref() != Some(head));
+        if self.moved == 3 {
+            return Err(format!("Your branch got new commits during the check, {} times now. Nothing was moved. Run this again when nothing commits to it, the check neither.", self.moved));
+        }
         self.passed.push(Passed::now(&self.root, &check.command, head));
         Known { check: None, passed: self.passed.iter().rev().take(1).cloned().collect() }.leave(&self.root, Known::CHECKED);
-        self.nothing_open().map_err(|e| format!("The check passed and changed files of yours. {e}"))
+        Ok(())
     }
 
     /// When this branch was last left with something that has to pass the check before it lands.
     fn owed(&self) -> Option<Ms> {
         let (commit, at) = std::fs::read_to_string(self.debt()).ok()?.split_once(' ').map(|(c, at)| (c.to_string(), at.trim().parse().ok()))?;
-        // (a new branch of the same name owes nothing)
-        at.filter(|_| self.sha(&commit).is_some_and(|c| self.contains("HEAD", &c)))
+        // (a new branch of the same name owes nothing, one whose commit was amended or rebased does)
+        let was_here = || git(&self.root, &["log", "-g", "--format=%H", &format!("refs/heads/{}", self.branch), "--"]).is_some_and(|l| l.lines().any(|l| l == commit));
+        at.filter(|_| self.sha(&commit).is_some_and(|c| self.contains("HEAD", &c)) || was_here())
     }
 
     fn debt(&self) -> PathBuf {
@@ -301,32 +387,47 @@ impl Landing {
 
     // ---------------------------------------------------------------- the move
 
-    /// Moves the target to the merged state. False: somebody else moved it meanwhile.
-    fn moves(&self, head: &str, tip: &str) -> Result<bool, String> {
+    /// Moves the target to the merged state. Some: it seems that somebody else moved it meanwhile, and what
+    /// git said.
+    fn moves(&self, head: &str, tip: &str) -> Result<Option<String>, String> {
         let (target, local) = (&self.target, format!("refs/heads/{}", self.target));
         if let Some(remote) = &self.remote {
             if let Err(said) = self.change(&self.root, &["push", "-q", remote, &format!("{head}:{local}")]) {
-                if crate::light::ways::refusals(&said).iter().any(|r| r.rule) {
-                    return Err(format!("{remote} {} {target}: {}\nNothing was moved, and another push would be refused as well. Your branch has the merge: bring it in the way this project does, such as a pull request.", crate::light::ways::NO_PUSH, quote_to(&said, 1_000)));
-                }
+                let rule = crate::light::ways::refusals(&said).iter().any(|r| r.rule);
                 let moved = said.contains("[rejected]") || said.contains("fetch first") || said.contains("cannot lock ref");
-                return if moved { Ok(false) } else { Err(format!("git push {remote} {target}: {}\nNothing was moved.", quote_to(&said, 1_000))) };
+                if moved && !rule {
+                    return Ok(Some(said));
+                }
+                // (it may have gone through at one of several addresses, or broken off after it was done)
+                let there = self.fetch(remote).ok().and_then(|_| self.sha(&format!("refs/remotes/{remote}/{target}"))).is_some_and(|there| self.contains(&there, head));
+                let state = if there { format!("But {remote} has your work on {target} now. {target} here was not moved.") } else { "Nothing was moved.".into() };
+                if rule {
+                    let state = if there { state } else { "Nothing was moved, and another push would be refused as well. Your branch has the merge: bring it in the way this project does, such as a pull request.".into() };
+                    return Err(format!("{remote} {} {target}: {}\n{state}", crate::light::ways::NO_PUSH, quote_to(&said, 1_000)));
+                }
+                return Err(format!("git push {remote} {target}: {}\n{state}", quote_to(&said, 1_000)));
             }
         }
         let had = self.sha(&local);
-        let done = match (self.folder(), &had) {
+        // (a commit that somebody made on it here during the push: git knows of no lock)
+        if let (Some(remote), Some(had)) = (&self.remote, had.as_ref().filter(|had| !self.contains(head, had))) {
+            return Err(format!("{remote} has your work on {target} now, but {target} here has a commit that came meanwhile ({}). It was left as it is: bring the two together (git pull).", short_sha(had)));
+        }
+        let done = match (self.folders().first(), &had) {
+            // (somebody has just checked it out, and was not asked)
+            (Some(folder), _) if !self.update_folder => Err(format!("{} has it checked out now", name(folder, 300))),
             // (git moves the branch and the files in one go, and stops at a file somebody has just changed)
-            (Some(folder), _) => self.change(&folder, &["merge", "-q", "--ff-only", head]),
+            (Some(folder), _) => self.change(folder, &["merge", "-q", "--ff-only", head]),
             // (only from where it was: a push does not know of the lock)
             (None, Some(had)) if self.remote.is_some() || had == tip => self.change(&self.root, &["update-ref", "-m", &format!("land: {}", self.branch), &local, head, had]),
             (None, None) => Ok(()),
-            _ => return Ok(false),
+            _ => return Ok(Some(format!("{target} moved"))),
         };
         match (done, &self.remote) {
-            (Ok(()), _) => Ok(true),
+            (Ok(()), _) => Ok(None),
             (Err(said), Some(remote)) => Err(format!("{remote} has your work on {target} now, but {target} here did not follow: {}", quote_to(&said, 600))),
             (Err(said), None) if self.sha(&local).as_deref() == Some(tip) => Err(format!("{target} did not move: {}", quote_to(&said, 600))),
-            _ => Ok(false),
+            (Err(said), None) => Ok(Some(said)),
         }
     }
 }
@@ -336,26 +437,54 @@ impl Landing {
 struct Lock(#[allow(dead_code)] File);
 
 impl Lock {
-    fn take(at: &Path) -> Result<Lock, String> {
+    /// Waits its turn, says so when that takes a while (`PATIENCE`), and gives up when it takes `AT_MOST`: the
+    /// other may wait for a remote or for a question that nobody answers.
+    fn take(at: &Path, target: &str) -> Result<Lock, String> {
+        Lock::wait(at, PATIENCE, AT_MOST, || {
+            println!("Another branch is landing on {}. Waiting for it.", name(target, 60));
+            let _ = std::io::stdout().flush();
+        })
+    }
+
+    fn wait(at: &Path, patience: Duration, at_most: Duration, say: impl Fn()) -> Result<Lock, String> {
         let open = std::fs::OpenOptions::new().create(true).append(true).open(at);
         let f = open.map_err(|e| format!("cannot write to {}: {e}", at.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::fd::AsRawFd;
-            extern "C" {
-                fn flock(fd: i32, operation: i32) -> i32;
-            }
-            const EXCLUSIVE: i32 = 2;
-            // SAFETY: `flock` takes two numbers, and the file is open as long as `f` lives.
-            while unsafe { flock(f.as_raw_fd(), EXCLUSIVE) } != 0 {
-                let e = std::io::Error::last_os_error();
-                if e.kind() != std::io::ErrorKind::Interrupted {
-                    return Err(format!("cannot lock {}: {e}", at.display()));
-                }
-            }
+        let (done, turn) = std::sync::mpsc::channel();
+        // (the system gives turns to those who wait in it; whoever looks now and then may never get one)
+        std::thread::spawn(move || drop(done.send(locked(&f).map(|_| f))));
+        let turn = turn.recv_timeout(patience).or_else(|_| {
+            say();
+            turn.recv_timeout(at_most)
+        });
+        let shown = at.display();
+        match turn {
+            Ok(Ok(f)) => Ok(Lock(f)),
+            Ok(Err(e)) => Err(format!("cannot lock {shown}: {e}")),
+            Err(_) => Err(format!("Another landing has held the lock for {} minutes ({shown}). It may wait for a remote or a password. Nothing was moved. End that process (fuser {shown} names it), and run this again.", at_most.as_secs() / 60)),
         }
-        Ok(Lock(f))
     }
+}
+
+#[cfg(unix)]
+fn locked(f: &File) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    extern "C" {
+        fn flock(fd: i32, operation: i32) -> i32;
+    }
+    const EXCLUSIVE: i32 = 2;
+    // SAFETY: `flock` takes two numbers, and the file is open as long as `f` lives.
+    while unsafe { flock(f.as_raw_fd(), EXCLUSIVE) } != 0 {
+        let e = std::io::Error::last_os_error();
+        if e.kind() != std::io::ErrorKind::Interrupted {
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn locked(_: &File) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// What a check prints: kept in a file without a name, however long it is.
@@ -374,5 +503,23 @@ impl Output {
         let len = self.0.metadata().map(|m| m.len()).unwrap_or(0);
         let _ = self.0.seek(SeekFrom::Start(len.saturating_sub(SHOWN))).and_then(|_| self.0.read_to_end(&mut text));
         String::from_utf8_lossy(&text).trim().to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lock_that_is_not_given_back_is_not_waited_for_for_ever() {
+        let at = crate::scratch::dir("land-lock").join("main.lock");
+        let ms = Duration::from_millis;
+        let said = std::cell::Cell::new(0);
+        let wait = || Lock::wait(&at, ms(30), ms(100), || said.set(said.get() + 1));
+        let held = wait().unwrap();
+        assert!(wait().err().is_some_and(|e| e.contains("Another landing has held the lock")));
+        assert_eq!(said.get(), 1);
+        drop(held);
+        assert!(Lock::wait(&at, ms(20_000), ms(1), || panic!("it is free")).is_ok());
     }
 }

@@ -10,7 +10,7 @@
 //! it goes with the next step.
 
 pub mod judge;
-mod kinds;
+pub mod kinds;
 pub mod moves;
 pub mod passed;
 pub mod tell;
@@ -22,7 +22,7 @@ use crate::broken::Outcome;
 use crate::engine::Engine;
 use crate::git::{base_branch, git, git_busy};
 use crate::model::*;
-use crate::replies::{first, plural};
+use crate::replies::first;
 use crate::words::name;
 use judge::{judge, Change, Verdict};
 use moves::{Line, Move, What};
@@ -308,7 +308,7 @@ impl Job {
         }
         let landed = self.landed(came, done)?;
         // what the branch has seen: at its last check, or before this step
-        let check = passed::seen(&self.root, &seat.passed);
+        let check = passed::seen(&self.root, &seat.passed, &landed.tip);
         let before = came.iter().find(|m| matches!(m.what, What::Came { .. } | What::ByHand { .. }))?.from.as_str();
         let from = self.base(check.as_deref().unwrap_or(before), &landed.tip)?;
         if from == landed.tip {
@@ -394,7 +394,7 @@ impl Job {
             branches.extend(self.branch(sha, of).filter(|b| !branches.contains(b)));
         }
         let from = if branches.is_empty() { String::new() } else { format!(" ({})", first(&branches, 5, ", ")) };
-        format!("{}{from}", plural(commits.len().max(1), "commit"))
+        format!("{}{from}", tell::number(commits))
     }
 
     /// What the step brought in; None: nothing that is here.

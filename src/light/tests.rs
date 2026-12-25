@@ -208,6 +208,52 @@ fn land_knows_what_state_saw_pass() {
     assert!(why.starts_with("The check fails on your branch merged with main. Nothing was moved.") || why.contains("pytest"), "{why}");
 }
 
+/// The check that `state land` takes without being told is run again by itself: it is the widest that was
+/// seen, and none that does more than check.
+#[test]
+fn what_state_takes_for_the_check() {
+    let t = Team::new("which", &["ana"]);
+    let seat = crate::light::seat(&t.engine, &t.tmp.join("ana").to_string_lossy());
+    for (ran, takes) in [
+        (&["npm test", "npm run test:unit"][..], Some("npm test")),
+        (&["npm run test:unit", "npm test"], Some("npm test")),
+        (&["pytest tests", "pytest -k cart"], Some("pytest tests")),
+        (&["cargo test", "cargo test -p cart --lib"], Some("cargo test")),
+        (&["pytest tests/test_push.py"], Some("pytest tests/test_push.py")),
+        (&["cargo test --release"], Some("cargo test --release")),
+        (&["pytest", "make test-and-deploy"], Some("pytest")),
+        (&["npm publish --tag test"], None),
+        (&["npm run build -- --publish"], None),
+        (&["python manage.py flush --test"], None),
+        (&["cargo publish --package check"], None),
+        (&["pytest --snapshot-update"], None),
+    ] {
+        *seat.lock().unwrap() = Default::default();
+        // (only told of, not run)
+        for c in ran {
+            t.hook("ana", "PostToolUse", json!({"tool_name": "Bash", "tool_use_id": *c, "tool_input": {"command": c}, "tool_response": {"stdout": "3 passed in 1 s", "stderr": "", "interrupted": false}}));
+        }
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while seat.lock().unwrap().passed.len() < ran.len() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let is = seat.lock().unwrap().check.as_ref().map(|c| c.run.clone());
+        assert_eq!(is.as_deref(), takes, "{ran:?}");
+    }
+}
+
+#[test]
+fn a_check_that_failed_since_takes_back_the_one_that_passed() {
+    let t = Team::new("since", &["ben"]);
+    t.put("ben", "report.py", "def report(orders):\n    return 0\n");
+    t.run("ben", "git add -A && git commit -qm report");
+    t.run("ben", "pytest -q");
+    t.run("ben", "touch fail");
+    t.run("ben", "pytest -q");
+    let why = t.land("ben").0.unwrap_err();
+    assert!(why.starts_with("The check fails on your branch"), "{why}");
+}
+
 /// Conflicts that somebody solved by hand.
 #[test]
 fn a_conflict_solved_by_hand_meets() {
@@ -240,6 +286,60 @@ fn what_state_cannot_tell_is_not_green() {
     t.run("ben", "git add -A && git commit -qm report && pytest -q");
     t.lands("ana", "requirements.txt", "attrs==25.1\n");
     assert_eq!(t.run("ben", "git merge -q --no-edit main"), "[check] main brought 1 commit (ana). Among it is requirements.txt (dependencies), which can matter to any code. Run the check on the merged state before you push.");
+}
+
+/// Too much to be read, on either side, or a lock file of the branch's own.
+#[test]
+fn what_was_not_read_is_not_green() {
+    use super::judge::{judge, Change, Verdict};
+    let t = Team::new("unread", &["many", "large", "locks", "ben"]);
+    (0..401).for_each(|i| t.put("many", &format!("m{i}.py"), "x = 1\n"));
+    (0..15).for_each(|i| t.put("large", &format!("l{i}.py"), &format!("y{i} = 1\n").repeat(65_000)));
+    t.put("locks", "uv.lock", "a\n");
+    t.put("ben", "report.py", "def report(orders):\n    return 1\n");
+    for w in ["many", "large", "locks", "ben"] {
+        assert!(t.sh(w, "git add . && git commit -qm all").0);
+    }
+    let root = t.tmp.join("main").to_string_lossy().to_string();
+    let of = |theirs: &str, mine: &str| judge(&root, Change { from: "main", to: Some(theirs) }, Change { from: "main", to: Some(mine) });
+    for w in ["many", "large"] {
+        assert_eq!((of(w, "ben"), of("ben", w)), (Verdict::Unsure(None), Verdict::Unsure(None)), "{w}");
+    }
+    let lock = |theirs: bool| Verdict::Unsure(Some(("uv.lock".into(), "a lock file", theirs)));
+    assert_eq!((of("locks", "ben"), of("ben", "locks")), (lock(true), lock(false)));
+}
+
+/// More commits than are read one by one: their number is not made up, and none is blamed that may not be it.
+#[test]
+fn of_very_many_commits_it_says_what_it_knows() {
+    let t = Team::new("very-many", &["ana", "ben"]);
+    t.put("ben", "report.py", "from shop import total\n\n\ndef report(orders):\n    return total(orders)\n");
+    t.run("ben", "git add -A && git commit -qm report");
+    t.put("ana", "shop.py", &SHOP.replace("sum(items)", "0"));
+    t.sh("ana", "git commit -qam zero; h=$(git rev-parse HEAD); for i in $(seq 210); do h=$(git commit-tree -p $h -m $i HEAD^{tree}); done; git reset -q --hard $h");
+    t.put("ana", "shop.py", &SHOP.replace("sum(items)", "0").replace("items[0]", "items[-1]"));
+    t.sh("ana", "git commit -qam last && git push -q . HEAD:main");
+    let said = t.run("ben", "git merge -q --no-edit main");
+    assert!(said.starts_with("[check] main brought 200 commits or more. It changes total(); your report() uses it."), "{said}");
+}
+
+/// What a link leads to and which commit a submodule is at are no text that could be read for names.
+#[test]
+fn a_link_or_a_submodule_that_changed_is_not_green() {
+    use super::judge::{judge, Change, Verdict};
+    let t = Team::new("links", &["ana", "ben", "cleo"]);
+    t.sh("main", "git checkout -q --detach && ln -s shop.py now.py && git init -q sub && git -C sub commit -q --allow-empty -m 1 && git add now.py sub && git commit -qm links && git push -q . HEAD:main");
+    for w in ["ana", "ben", "cleo"] {
+        t.sh(w, "git reset -q --hard main");
+    }
+    t.sh("ana", "ln -sf more.py now.py && git commit -qam link");
+    t.sh("cleo", "git update-index --cacheinfo 160000,$(git rev-parse HEAD),sub && git commit -qm newer");
+    t.put("ben", "report.py", "def report(orders):\n    return 1\n");
+    t.sh("ben", "git add report.py && git commit -qm report");
+    let root = t.tmp.join("main").to_string_lossy().to_string();
+    for theirs in ["ana", "cleo"] {
+        assert_eq!(judge(&root, Change { from: "main", to: Some(theirs) }, Change { from: "main", to: Some("ben") }), Verdict::Unsure(None), "{theirs}");
+    }
 }
 
 /// A machine of a team: its folders go by its name there, and what others hear of a command is a

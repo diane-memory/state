@@ -56,12 +56,22 @@ pub fn check(command: &Command) -> Option<String> {
     (!inline && !fetches && words.iter().any(says)).then(|| crate::secrets::redact(&words.join(" ")))
 }
 
-/// A command as a line of shell. None: what is in it is not all there is (a variable, a pattern that the
-/// shell filled in, a secret).
+/// Whether a command does more than to check, by its words (`npm publish --tag test`, `make test-and-deploy`,
+/// `pytest --snapshot-update`): whoever ran it wanted that once. (The name of a test file says nothing.)
+fn does_more(words: &[String]) -> bool {
+    const DOES: &[&str] = &["publish", "deploy", "push", "upload", "apply", "destroy", "delete", "drop", "flush", "reset", "migrate", "seed", "rollout", "ship", "send", "sync", "fix", "update"];
+    let file = |i: usize, w: &str| i > 0 && !w.starts_with('-') && (w.contains(['/', '.']) || w.contains("::"));
+    let tells = |w: &str| w.to_ascii_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).any(|t| DOES.contains(&t));
+    // (what stands behind `-k` is a test's name)
+    words.iter().enumerate().any(|(i, w)| !file(i, w) && tells(w) && !(i > 0 && matches!(words[i - 1].as_str(), "-k" | "-t" | "-run" | "--grep" | "-g")))
+}
+
+/// A command as a line of shell, for `state land` to run it again. None: what is in it is not all there is (a
+/// variable, a pattern that the shell filled in, a secret), or it does more than to check.
 fn as_line(command: &Command) -> Option<String> {
     const BEFORE: &[&str] = &["if", "elif", "then", "else", "while", "until", "do", "!", "{"];
     let words = || command.words.iter().skip_while(|w| BEFORE.contains(&w.as_str()));
-    if words().any(|w| w.contains(['$', '`', '*', '?'])) {
+    if words().any(|w| w.contains(['$', '`', '*', '?'])) || does_more(&command.words) {
         return None;
     }
     // (`A="b c"` is an assignment only with its name outside the quotes)
@@ -76,9 +86,14 @@ fn as_line(command: &Command) -> Option<String> {
 }
 
 /// What a line of shell checks, as `Outcome::here` has it; the line itself, when it is no check that State
-/// knows, or several.
+/// knows, or several, or when more than the check decides how it ends (`pytest || true`, `SLOW=1 pytest`).
 pub fn as_check(line: &str) -> String {
     let all = crate::shell::commands(line);
+    let plain = line.replace("&&", " ").replace(">&", " ").replace("&>", " ");
+    let set = |c: &Command| c.words.first().is_some_and(|w| w.split_once('=').is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')));
+    if plain.contains([';', '&', '\n', '!']) || plain.contains("||") || all.iter().any(set) {
+        return line.trim().to_string();
+    }
     let mut checks = all.iter().filter_map(|c| Some((c, check(c)?)));
     match (checks.next(), checks.next()) {
         (Some((c, what)), None) if c.dir.as_os_str().is_empty() => what,
@@ -255,7 +270,7 @@ fn program(command: &str) -> &str {
 /// Whether `failed` passes too when `passed` does: the same command, or a wider one (`cargo test`
 /// for `cargo test cart`, not for `cargo test --workspace`). Tests of a compiled language that pass
 /// were built.
-pub fn covers(passed: &str, failed: &str) -> bool {
+pub(crate) fn covers(passed: &str, failed: &str) -> bool {
     if passed == failed || program(passed) != program(failed) {
         return passed == failed;
     }
@@ -268,13 +283,23 @@ pub fn covers(passed: &str, failed: &str) -> bool {
     !more && ours.iter().all(|w| theirs.contains(w) || QUIET.contains(&w.as_str()) || built && w == "test" || below(w))
 }
 
+/// Whether a check that passed stands for another one that was asked for, so that it need not run. That one
+/// may name a part of it, but have no option of its own: what those ask for (`clippy -- -D warnings`,
+/// `pytest --runslow`) nobody saw pass.
+pub fn speaks_for(passed: &str, asked: &str) -> bool {
+    let own = |w: &str| w.starts_with('-') && !QUIET.contains(&w) && !passed.split(' ').any(|p| p == w);
+    covers(passed, asked) && !asked.split(' ').any(own)
+}
+
 /// Which of two checks says more: the one that has the other in it; tests before others; one of everything
-/// before one that names a file.
+/// before one that names a file or picks some (`-k cart`, `npm run test:unit`).
 pub fn wider<'a>(a: &'a str, b: &'a str) -> &'a str {
     if covers(a, b) {
         return a;
     }
-    let part = |c: &str| c.split(' ').any(|w| w.contains("::") || w.rsplit('/').next().is_some_and(|f| !w.starts_with('-') && f.contains('.') && f.len() > 2));
+    const PICKS: &[&str] = &["-k", "-t", "-p", "-g", "-run", "--package", "--lib", "--bin", "--bins", "--doc", "--test", "--grep", "--filter", "--lf", "--last-failed"];
+    let script = |w: &str| w.split_once(':').is_some_and(|(of, which)| of == "test" && !matches!(which, "all" | "ci" | "full"));
+    let part = |c: &str| c.split(' ').any(|w| PICKS.contains(&w.split('=').next().unwrap_or(w)) || script(w) || w.contains("::") || w.rsplit('/').next().is_some_and(|f| !w.starts_with('-') && f.contains('.') && f.len() > 2));
     let rank = |c: &str| (c.contains("test"), !part(c));
     if covers(b, a) || rank(b) >= rank(a) { b } else { a }
 }
