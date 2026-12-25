@@ -38,9 +38,9 @@ pub fn length(root: &str) -> Option<u64> {
     Some(std::fs::metadata(log(root)?).ok()?.len())
 }
 
-/// The moves since the reflog was `at` bytes long, the first one first. (Only so many of them: a rebase
-/// of a thousand commits is not looked at.)
-pub fn since(root: &str, at: u64) -> Vec<Move> {
+/// The moves since the reflog was `at` bytes long, the first one first. None: it does not tell (it was
+/// shortened, or they are as many as in a rebase of a thousand commits).
+pub fn since(root: &str, at: u64) -> Option<Vec<Move>> {
     let read = || -> Option<String> {
         let mut f = std::fs::File::open(log(root)?).ok()?;
         // (git may have shortened it)
@@ -53,7 +53,7 @@ pub fn since(root: &str, at: u64) -> Vec<Move> {
         f.read_to_end(&mut text).ok()?;
         Some(String::from_utf8_lossy(&text).into_owned())
     };
-    read().unwrap_or_default().lines().filter_map(parse).collect()
+    Some(read()?.lines().filter_map(parse).collect())
 }
 
 fn parse(line: &str) -> Option<Move> {

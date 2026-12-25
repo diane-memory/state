@@ -182,7 +182,7 @@ impl Job {
         let length = moves::length(&self.root)?;
         // (git may have made it shorter)
         let began = seat.seen.replace(length).unwrap_or(length).min(length);
-        let came = moves::since(&self.root, began);
+        let came = moves::since(&self.root, began).unwrap_or_default();
         let head = self.sha("HEAD")?;
         if let Some(o) = &self.checked {
             self.remember(o, seat, &came, &head, began, length);

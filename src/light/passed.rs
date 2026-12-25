@@ -97,7 +97,12 @@ impl Passed {
     pub fn holds(&self, root: &str) -> Option<String> {
         let mut own = self.commit.as_str();
         let mut others = false;
-        let moves = super::moves::since(root, self.at);
+        let moves = super::moves::since(root, self.at)?;
+        // (the reflog has to lead to where HEAD is)
+        let head = git(root, &["rev-parse", "HEAD"])?;
+        if head.trim() != moves.last().map_or(self.commit.as_str(), |m| m.to.as_str()) {
+            return None;
+        }
         for m in &moves {
             match m.what {
                 // (`git stash` resets to where HEAD is)
@@ -198,6 +203,13 @@ mod tests {
         r.git(&["commit", "-qam", "more"]);
         assert!(p.holds(&r.0).is_none(), "a commit after it");
         let p = r.check();
+        // a reflog that somebody shortened says nothing
+        let log = Path::new(&r.0).join(".git/logs/HEAD");
+        let whole = std::fs::read(&log).unwrap();
+        std::fs::write(&log, "").unwrap();
+        assert!(p.holds(&r.0).is_none());
+        std::fs::write(&log, whole).unwrap();
+        assert!(p.holds(&r.0).is_some());
         r.put("b.py", "def b(): return 3\n");
         r.git(&["commit", "-qam", "more"]);
         assert!(p.holds(&r.0).is_none());
@@ -212,7 +224,7 @@ mod tests {
         r.git(&["add", "."]);
         r.git(&["commit", "-qm", "b"]);
         let is_check = |c: &crate::shell::Command| c.program() == "pytest";
-        let of = |text: &str| passed(&r.0, "pytest", 1, &moves::line(text, &r.0, is_check), &moves::since(&r.0, began), &r.head(), began, moves::length(&r.0).unwrap());
+        let of = |text: &str| passed(&r.0, "pytest", 1, &moves::line(text, &r.0, is_check), &moves::since(&r.0, began).unwrap(), &r.head(), began, moves::length(&r.0).unwrap());
         assert_eq!(of("pytest && git add . && git commit -qm b").unwrap().commit, r.head());
         assert!(of("pytest && git add . && git commit -qm b").unwrap().holds(&r.0).is_some());
         assert!(of("git merge main; pytest; git commit -qam b").is_none(), "it cannot be told what it ran on");
