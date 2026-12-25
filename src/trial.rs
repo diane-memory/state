@@ -7,9 +7,11 @@
 //! (GIT_OBJECT_DIRECTORY, with the repository's own as the alternate) and stages uncommitted work
 //! in a copy of the index, so no branch, index, file or object of the repository changes.
 
+mod breaks;
+
 use crate::replies::{arr, plural, str};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -18,6 +20,9 @@ use std::process::{Command, Stdio};
 const PAIRS_MAX: usize = 60;
 /// A branch without a worktree counts if its last commit is at most this old (`--all`: any age).
 const RECENT_DAYS: i64 = 30;
+
+/// So many breaks of a kind the text shows.
+const BREAKS_SHOWN: usize = 20;
 
 /// In the background, uncommitted work above this is left out: staging it costs too much.
 const SNAPSHOT_FILES: usize = 2_000;
@@ -267,13 +272,14 @@ pub fn check(dir: &Path, base: Option<&str>, all: bool) -> Result<Value, String>
         v
     }).collect();
     let (order, blocked) = in_order(&g, &base, &clean, &met)?;
+    let (breaks, compared) = breaks::find(&g, &base, &clean, &met, PAIRS_MAX);
     // (a branch of this repository may have a "/" in its name, too)
     let remote = g.at_root(&["rev-parse", "--verify", "--quiet", &format!("refs/remotes/{}", base.name)]).is_ok();
     let fetched = if remote { last_fetch(&g) } else { None };
     Ok(json!({
         "base": base.name, "base_commit": base.commit, "fetched": fetched,
         "order": order, "blocked": blocked, "conflicts_with_base": with_base.into_iter().map(|x| x.1).collect::<Vec<_>>(),
-        "contained": contained, "landed": landed, "skipped": skipped, "nothing_new": idle, "old_branches": old,
+        "contained": contained, "landed": landed, "skipped": skipped, "breaks": breaks, "compared": compared, "nothing_new": idle, "old_branches": old,
     }))
 }
 
@@ -363,6 +369,8 @@ struct Met {
     inside: Vec<Option<usize>>,
     /// the branches this one collides with, and on what files
     clash: Vec<Vec<(usize, Vec<String>)>>,
+    /// the tree of two that change a file in common and merge cleanly
+    trees: HashMap<(usize, usize), String>,
 }
 
 impl Met {
@@ -389,7 +397,7 @@ fn in_pairs(g: &Git, clean: &[Branch]) -> Met {
         let hs: Vec<_> = (0..threads).map(|t| s.spawn(move || pairs.iter().skip(t).step_by(threads).filter_map(try_one).collect::<Vec<_>>())).collect();
         hs.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
     });
-    let mut met = Met { inside: vec![None; clean.len()], clash: vec![Vec::new(); clean.len()] };
+    let mut met = Met { inside: vec![None; clean.len()], clash: vec![Vec::new(); clean.len()], trees: HashMap::new() };
     for (i, j, tree, files) in tried {
         if !files.is_empty() {
             met.clash[i].push((j, files.clone()));
@@ -398,6 +406,8 @@ fn in_pairs(g: &Git, clean: &[Branch]) -> Met {
             met.inside[j] = Some(i);
         } else if tree == clean[j].tree {
             met.inside[i] = Some(j);
+        } else {
+            met.trees.insert((i, j), tree);
         }
     }
     met
@@ -472,6 +482,21 @@ pub fn text(v: &Value) -> String {
             o.extend(with.iter().map(|w| format!("      with {}: {}", str(w, "branch"), some_files(&w["files"]))));
         }
     }
+    // (git merges these; what the two mean does not fit)
+    for (severity, title) in [("high", "Merges cleanly and breaks all the same"), ("check", "To look at: names do not show whether it still fits")] {
+        let of: Vec<&Value> = arr(v, "breaks").iter().filter(|b| str(b, "severity") == severity).collect();
+        if of.is_empty() {
+            continue;
+        }
+        o.push(format!("\n{title}:"));
+        for b in of.iter().take(BREAKS_SHOWN) {
+            o.push(row(b, format!("{} {}", str(b, "file"), str(b, "why"))));
+            o.push(format!("      {} changed {}: {}", str(b, "with"), str(b, "changed"), str(b, "change")));
+        }
+        if of.len() > BREAKS_SHOWN {
+            o.push(format!("      and {} more (--json has all)", of.len() - BREAKS_SHOWN));
+        }
+    }
     if !with_base.is_empty() {
         o.push(format!("\n{} with {base} itself:", verb(with_base.len(), "collides", "collide")));
         for b in with_base {
@@ -493,7 +518,7 @@ pub fn text(v: &Value) -> String {
         o.push(format!("\n{} untouched for {RECENT_DAYS} days left out (--all checks {} too).", branches(old), if old == 1 { "it" } else { "them" }));
     }
     if !order.is_empty() {
-        o.push("\nA clean merge means git can combine the text. It does not say that the tests pass.".into());
+        o.push("\nA clean merge means git can combine the text. State looks for names and arguments that no longer fit; it does not say that the tests pass.".into());
     }
     o.join("\n")
 }

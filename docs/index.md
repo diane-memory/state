@@ -38,3 +38,4 @@ agent, or the dashboard.
 - [Guarantees](guarantees.md) — the rules for locks, access and notifications, proved in Rattle on State's own code, and what stays trusted.
 - [Security and data](security.md) — roles, what is refused, what leaves your machine.
 - [Architecture](architecture.md) — the event log, the reactor, edges and the cloud.
+- [Roadmap](roadmap.md) — what is done, what comes next, and known limitations.

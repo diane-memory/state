@@ -61,7 +61,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | `git.rs`, `project.rs` | the `git` binary and what a git directory says (branches, how HEAD moved); a project's id, the same on every machine |
 | `observe.rs` | what was read and written, as events: `observe_write` with a base from persistent state, or from `HEAD` on first encounter |
 | `scan.rs`, `watch.rs`, `credit.rs` | one look at a worktree (branch, commits, dirty files, files that changed); when to look; whose a change or a commit found that way is |
-| `premerge.rs`, `trial.rs` | would the work in each worktree still merge into its base: in the background, and `state check` |
+| `premerge.rs`, `trial.rs`, `trial/breaks.rs` | would the work in each worktree still merge into its base: in the background, and `state check`; which branches merge cleanly and break each other |
 | `knowledge.rs` | recording, finding and announcing decisions and notes; what each session was already shown |
 | `agree.rs` | whether one statement says no more than another in other words: by its names, taken or refused, and the other words of each clause |
 | `memory.rs` | notes in the style of the Diane core: dedup, BM25, priorities (importance, confirmations, freshness, status) |
