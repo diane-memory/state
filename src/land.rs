@@ -28,6 +28,9 @@ const SHOWN: u64 = 3_500;
 /// How often others may come in between (a push does not know of the lock, a remote neither).
 const ROUNDS: usize = 1_000;
 
+/// How often the target is moved in vain while it stays where it is. (Another push may have it for a moment.)
+const IN_VAIN: u32 = 6;
+
 pub fn run(args: &[String]) {
     let given = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
     let has = |k: &str| args.iter().any(|a| a == k);
@@ -121,6 +124,7 @@ impl Landing {
     fn go(&mut self) -> Result<String, String> {
         self.nothing_open()?;
         let mut merged = String::new();
+        let (mut was, mut in_vain) = (String::new(), 0);
         for _ in 0..ROUNDS {
             if let Some(remote) = &self.remote {
                 self.fetch(remote)?;
@@ -143,8 +147,16 @@ impl Landing {
             }
             match self.need(&head, &tip) {
                 Need::Nothing(why) => match self.moves(&head, &tip)? {
-                    true => return Ok(format!("Landed: {} is now {}{}. {why}", self.target, short_sha(&head), self.remote.as_ref().map(|r| format!(", also at {r}")).unwrap_or_default())),
-                    false => drop(lock),
+                    None => return Ok(format!("Landed: {} is now {}{}. {why}", self.target, short_sha(&head), self.remote.as_ref().map(|r| format!(", also at {r}")).unwrap_or_default())),
+                    Some(said) => {
+                        drop(lock);
+                        in_vain = if was == tip { in_vain + 1 } else { 0 };
+                        if in_vain == IN_VAIN {
+                            return Err(format!("{} does not move, although nobody else moved it: {}\nNothing was moved.", self.target, quote_to(&said, 1_000)));
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(100 * u64::from(in_vain)));
+                        was = tip;
+                    }
                 },
                 Need::Check(why) => {
                     drop(lock);
@@ -156,7 +168,9 @@ impl Landing {
     }
 
     fn fetch(&self, remote: &str) -> Result<(), String> {
-        self.change(&self.root, &["fetch", "-q", remote, &self.target]).map_err(|e| format!("git fetch {remote} {}: {e}", self.target))
+        // (the branch and no tag of its name, to where it is looked up here: a clone may keep one branch only)
+        let it = format!("+refs/heads/{0}:refs/remotes/{remote}/{0}", self.target);
+        self.change(&self.root, &["fetch", "-q", "--refmap=", remote, &it]).map_err(|e| format!("git fetch {remote} {}: {e}", self.target))
     }
 
     fn nothing_open(&self) -> Result<(), String> {
@@ -310,14 +324,15 @@ impl Landing {
 
     // ---------------------------------------------------------------- the move
 
-    /// Moves the target to the merged state. False: somebody else moved it meanwhile.
-    fn moves(&self, head: &str, tip: &str) -> Result<bool, String> {
+    /// Moves the target to the merged state. Some: it seems that somebody else moved it meanwhile, and what
+    /// git said.
+    fn moves(&self, head: &str, tip: &str) -> Result<Option<String>, String> {
         let (target, local) = (&self.target, format!("refs/heads/{}", self.target));
         if let Some(remote) = &self.remote {
             if let Err(said) = self.change(&self.root, &["push", "-q", remote, &format!("{head}:{local}")]) {
                 let moved = said.contains("[rejected]") || said.contains("fetch first") || said.contains("cannot lock ref");
                 if moved {
-                    return Ok(false);
+                    return Ok(Some(said));
                 }
                 // (it may have gone through at one of several addresses, or broken off after it was done)
                 let there = self.fetch(remote).ok().and_then(|_| self.sha(&format!("refs/remotes/{remote}/{target}"))).is_some_and(|there| self.contains(&there, head));
@@ -336,13 +351,13 @@ impl Landing {
             // (only from where it was: a push does not know of the lock)
             (None, Some(had)) if self.remote.is_some() || had == tip => self.change(&self.root, &["update-ref", "-m", &format!("land: {}", self.branch), &local, head, had]),
             (None, None) => Ok(()),
-            _ => return Ok(false),
+            _ => return Ok(Some(format!("{target} moved"))),
         };
         match (done, &self.remote) {
-            (Ok(()), _) => Ok(true),
+            (Ok(()), _) => Ok(None),
             (Err(said), Some(remote)) => Err(format!("{remote} has your work on {target} now, but {target} here did not follow: {}", quote_to(&said, 600))),
             (Err(said), None) if self.sha(&local).as_deref() == Some(tip) => Err(format!("{target} did not move: {}", quote_to(&said, 600))),
-            _ => Ok(false),
+            (Err(said), None) => Ok(Some(said)),
         }
     }
 }

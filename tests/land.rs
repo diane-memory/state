@@ -323,3 +323,47 @@ fn a_push_that_went_through_by_half_is_not_called_nothing() {
     assert!(!ok && !text.contains("Nothing was moved") && text.contains("But origin has your work on main now"), "{text}");
     s.sh("origin.git", "git cat-file -e main:a.py");
 }
+
+/// What a command said, that has to end by itself.
+fn ends(mut c: Command) -> Output {
+    let mut p = c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let t = Instant::now();
+    while p.try_wait().unwrap().is_none() {
+        if t.elapsed() > Duration::from_secs(45) {
+            p.kill().unwrap();
+            panic!("it does not end");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    p.wait_with_output().unwrap()
+}
+
+/// A push that is refused although nothing came is refused the next time, too.
+#[test]
+fn a_push_that_cannot_go_through_is_given_up() {
+    let s = Shop::new("push-stuck", &[]);
+    s.sh("repo", "git clone -q --bare . ../origin.git && git clone -q ../origin.git ../ana");
+    s.sh("ana", "git checkout -q -b ana");
+    s.commit("ana", "a.py", "def a():\n    return 1\n");
+    std::fs::write(s.dir("origin.git").join("refs/heads/main.lock"), "").unwrap();
+    let t = Instant::now();
+    let (ok, text) = said(ends(s.land("ana", &["--push"])));
+    assert!(!ok && text.contains("cannot lock ref"), "{text}");
+    assert!(t.elapsed() < Duration::from_secs(30), "{:?}", t.elapsed());
+}
+
+/// `git fetch origin main` takes a tag of that name, and a clone of one branch keeps no other.
+#[test]
+fn the_remotes_branch_is_fetched_whatever_else_is_there() {
+    let s = Shop::new("fetched", &[]);
+    s.sh("repo", "git branch dev main && git clone -q --bare . ../origin.git && git -C ../origin.git tag main main");
+    s.sh("repo", "git clone -q ../origin.git ../ana && git clone -q --single-branch -b dev ../origin.git ../ben && git clone -q ../origin.git ../cleo");
+    s.sh("cleo", "git commit -q --allow-empty -m cleo && git push -q origin HEAD:refs/heads/main");
+    for w in ["ana", "ben"] {
+        s.sh(w, &format!("git checkout -q -b {w}"));
+        s.commit(w, &format!("{w}.py"), &format!("def {w}():\n    return 1\n"));
+        let (ok, text) = said(ends(s.land(w, &["--push", "--into", "main"])));
+        assert!(ok, "{w}: {text}");
+        s.sh("origin.git", &format!("git cat-file -e refs/heads/main:{w}.py"));
+    }
+}
