@@ -568,3 +568,18 @@ fn a_branch_that_moves_during_each_check_is_given_up() {
     assert!(!ok && text.contains("got new commits during the check"), "{text}");
     assert_eq!((s.main(), runs(&s)), (main, 3));
 }
+
+/// `git push . HEAD:main` by an agent that does not use `state land`, in the moment of the merge.
+#[test]
+fn a_commit_that_comes_onto_main_during_the_merge_is_merged_too() {
+    let s = Shop::new("between", &["ana", "ben", "cleo"]);
+    s.commit("ana", "a.py", "def a():\n    return 1\n");
+    s.commit("ben", "b.py", "def b():\n    return 1\n");
+    assert!(s.lands("ana", &[]).0);
+    s.sh("cleo", "git reset -q --hard main");
+    s.commit("cleo", "c.py", "def c():\n    return 1\n");
+    s.hook("repo/.git/hooks/pre-merge-commit", "git push -q . cleo:main");
+    let (ok, text) = s.lands("ben", &[]);
+    assert!(ok && text.contains("2 commits landed on main since your branch began."), "{text}");
+    s.sh("repo", "for w in ana ben cleo; do git merge-base --is-ancestor $w main || exit 1; done");
+}
