@@ -512,3 +512,17 @@ fn it_works_as_an_alias_of_git() {
     s.sh("ben", "git land");
     assert_eq!(s.sh("repo", "git status --porcelain && ls b.py"), "b.py");
 }
+
+#[test]
+fn a_commit_that_was_made_anew_still_owes_its_check() {
+    let s = Shop::new("amended", &["ben"]);
+    s.commit("ben", "b.py", "def b():\n    return 1\n");
+    assert!(!s.lands("ben", &["--check", "false"]).0);
+    s.sh("ben", "git commit -q --amend -m again");
+    let (ok, text) = s.lands("ben", &[]);
+    assert!(!ok && text.contains("it failed here before"), "{text}");
+    // a new branch of that name owes nothing
+    s.sh("ben", "git checkout -q --detach && git branch -D ben && git checkout -q -b ben");
+    let (ok, text) = s.lands("ben", &[]);
+    assert!(ok, "{text}");
+}

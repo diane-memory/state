@@ -359,8 +359,9 @@ impl Landing {
     /// When this branch was last left with something that has to pass the check before it lands.
     fn owed(&self) -> Option<Ms> {
         let (commit, at) = std::fs::read_to_string(self.debt()).ok()?.split_once(' ').map(|(c, at)| (c.to_string(), at.trim().parse().ok()))?;
-        // (a new branch of the same name owes nothing)
-        at.filter(|_| self.sha(&commit).is_some_and(|c| self.contains("HEAD", &c)))
+        // (a new branch of the same name owes nothing, one whose commit was amended or rebased does)
+        let was_here = || git(&self.root, &["log", "-g", "--format=%H", &format!("refs/heads/{}", self.branch), "--"]).is_some_and(|l| l.lines().any(|l| l == commit));
+        at.filter(|_| self.sha(&commit).is_some_and(|c| self.contains("HEAD", &c)) || was_here())
     }
 
     fn debt(&self) -> PathBuf {
