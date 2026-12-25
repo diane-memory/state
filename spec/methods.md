@@ -408,6 +408,47 @@ is refused.
   else `issue`. A server MUST accept both names in 0.1. It MAY refuse a kind that is not a short
   word (as for `rel` in M-EDGE-1), and a `severity` other than `info`, `warn` and `high`.
 
+## 8a. Recalls
+
+A function that others already build on is called back. How a server knows a function again, under other names
+and in other files, and what it takes for a use of it, is its own; so are the texts. New in this draft: a server MAY
+leave these four methods out (it then refuses them as unknown, [RPC-1]).
+
+The `resource` of these calls is `<file>#<function>`, or `<file>#<function>@<branch>` for the version on that branch. `<function>` is a name as the
+code has it, a method with its class (`Client.send`), or without if one only has that name. `worktree` (opt) is the one whose
+version is meant when no branch is given; an edge sends it. If there are several versions and nothing says which, the call is
+refused with the branches of each.
+
+### `recall.show` — caller
+Params: `resource` (or a recall's id), `worktree`. Result `{text, id: string|null, resource, name, line, concerned:
+[{agent, label, parts}], readers: [agent], alike, main, left, same_on: [branch], other_on: [branch], unknown: [worktree],
+others: n}`: whom a recall would be told, who read the function and has nothing of it, what only looks like it, what
+is on the base branch, what sessions left that are over, and how many agents it does not concern.
+- **[M-RECALL-1]** It tells nobody and appends no `recalled`.
+
+### `recall.open` — caller. Durable.
+Params: `resource`, `text` (why; required, at most 600 characters), `worktree`. Result as `recall.show`, with `id`, `told:
+[agent]` and `duplicate`. Appends `recalled`, and `notified` for those told. Errors: no such file or function; no reason; too many
+open recalls.
+- **[M-RECALL-2]** Each live agent whose own work uses or copied the function gets one `notified` of kind `recall` and severity
+  `high`, with the reason. Its own work is what its worktree has and the base it began from had not. An agent that only
+  read the function, or has nothing to do with it, MUST NOT get one, nor the family of the caller.
+- **[M-RECALL-3]** While the recall is open, an agent whose edit begins to use or copy the recalled version gets
+  it with that edit, also if its session began later. The same place is told once.
+- **[M-RECALL-4]** `from` is `human` only when an operator recalled it. The text of an agent's recall names that
+  agent, and its reason is quoted ([HOOK-10]).
+- **[M-RECALL-5]** Recalling the same version of a function while it is open answers the same id with `duplicate: true`.
+
+### `recall.list`
+Result `{text, recalls: [{id, resource, name, why, by, created, told, clean, left: [label], unread: [label], ended, main, over}]}`:
+the open ones, with how many were told, how many of these have it no more, and who still has it. `over`: nothing
+of it is left that the server sees. A server MUST NOT close a recall by itself for that.
+
+### `recall.close` — caller. Durable.
+Params: `id` (required), `note`. Result `{ok: true, text, already?: true}`. Appends `recall_closed`. Errors: unknown recall.
+- **[M-RECALL-6]** An operator closes any recall, an agent only one of its own family; another is refused. Afterwards
+  nobody is told of it, and news of it that was not read is withdrawn.
+
 ## 9. Interventions (operator)
 
 ### `agent.control` — operator. Durable.

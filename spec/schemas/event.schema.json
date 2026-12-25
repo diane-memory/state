@@ -792,6 +792,12 @@
        "type": "null"
       }
      ]
+    },
+    "parts": {
+     "type": "array",
+     "items": {
+      "$ref": "https://github.com/one-state/state/spec/schemas/event.schema.json#/$defs/Part"
+     }
     }
    },
    "required": [
@@ -801,6 +807,147 @@
     "severity",
     "text",
     "created"
+   ]
+  },
+  "Part": {
+   "type": "object",
+   "properties": {
+    "recall": {
+     "type": "string"
+    },
+    "worktree": {
+     "type": "string"
+    },
+    "file": {
+     "type": "string"
+    },
+    "how": {
+     "enum": [
+      "has",
+      "uses",
+      "copy",
+      "alike"
+     ]
+    },
+    "name": {
+     "type": "string"
+    },
+    "of": {
+     "type": "string"
+    },
+    "shape": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "recall",
+    "worktree",
+    "file",
+    "how"
+   ]
+  },
+  "Recall": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "resource": {
+     "type": "string"
+    },
+    "name": {
+     "type": "string"
+    },
+    "why": {
+     "type": "string"
+    },
+    "by": {
+     "type": "string"
+    },
+    "created": {
+     "type": "integer"
+    },
+    "print": {
+     "type": "object",
+     "properties": {
+      "scheme": {
+       "type": "integer"
+      },
+      "tokens": {
+       "type": "integer"
+      },
+      "exact": {
+       "type": "string"
+      },
+      "shape": {
+       "type": "string"
+      },
+      "sketch": {
+       "type": "array",
+       "items": {
+        "type": "integer"
+       }
+      }
+     },
+     "required": [
+      "scheme",
+      "tokens",
+      "exact",
+      "shape"
+     ]
+    },
+    "line": {
+     "type": "integer"
+    },
+    "closed": {
+     "anyOf": [
+      {
+       "type": "object",
+       "properties": {
+        "by": {
+         "type": "string"
+        },
+        "at": {
+         "type": "integer"
+        },
+        "note": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "by",
+        "at"
+       ]
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "told": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "array",
+      "items": {
+       "$ref": "https://github.com/one-state/state/spec/schemas/event.schema.json#/$defs/Part"
+      }
+     }
+    },
+    "heard": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "id",
+    "resource",
+    "name",
+    "why",
+    "by",
+    "created",
+    "print"
    ]
   },
   "FileVer": {
@@ -1019,6 +1166,12 @@
     },
     "via": {
      "type": "string"
+    },
+    "recalled": {
+     "type": "array",
+     "items": {
+      "$ref": "https://github.com/one-state/state/spec/schemas/event.schema.json#/$defs/Part"
+     }
     }
    },
    "required": [
@@ -1662,6 +1815,43 @@
     "reason"
    ]
   },
+  "body_recalled": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "recalled"
+    },
+    "recall": {
+     "$ref": "https://github.com/one-state/state/spec/schemas/event.schema.json#/$defs/Recall"
+    }
+   },
+   "required": [
+    "type",
+    "recall"
+   ]
+  },
+  "body_recall_closed": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "const": "recall_closed"
+    },
+    "id": {
+     "type": "string"
+    },
+    "by": {
+     "type": "string"
+    },
+    "note": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "id",
+    "by"
+   ]
+  },
   "body_notified": {
    "type": "object",
    "properties": {
@@ -1822,6 +2012,12 @@
     },
     {
      "$ref": "#/$defs/body_agent_control"
+    },
+    {
+     "$ref": "#/$defs/body_recalled"
+    },
+    {
+     "$ref": "#/$defs/body_recall_closed"
     },
     {
      "$ref": "#/$defs/body_notified"

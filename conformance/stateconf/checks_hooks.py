@@ -756,6 +756,90 @@ app.post('/api/login', (req, res) => {
         repo.close()
 
 
+RETRY = """export async function retry(send: () => Promise<Response>, limit = 3): Promise<Response> {
+  let wait = 100;
+  for (let attempt = 0; ; attempt++) {
+    const answer = await send();
+    if (answer.status < 500 || attempt >= limit) return answer;
+    await sleep(wait);
+    wait *= 2;
+  }
+}
+"""
+AGAIN = """// try it a few times
+export async function again(call: () => Promise<Response>, most = 3): Promise<Response> {
+  let pause = 100;
+  for (let n = 0; ; n++) {
+    const got = await call();
+    if (got.status < 500 || n >= most)
+      return got;
+    await sleep(pause);
+    pause *= 2;
+  }
+}
+"""
+USES = "import { retry } from '../../lib/net';\nexport const add = () => retry(() => fetch('/x'));\n"
+
+
+@check("M-RECALL-1", "M-RECALL-2", "M-RECALL-3", "M-RECALL-4", "M-RECALL-5", "M-RECALL-6", profiles=("local",), needs=("shared_fs",))
+def recalled_code_is_told_to_those_whose_work_has_it(srv):
+    repo = Repo(srv, ["a", "u", "v", "w"], {"lib/net.ts": RETRY, "lib/page.ts": "export const title = 1;\n"})
+    try:
+        finder, caller, copier, reader = (repo.agent("codex", w) for w in ["a", "u", "v", "w"])
+        op = Operator(srv)
+
+        def write(agent, tree, path, text):
+            repo.write(tree, path, text)
+            return agent.hook("PostToolUse", tool_name="Write", tool_use_id=srv.uniq("w"), tool_input={"file_path": repo.path(tree, path)})
+
+        def told(since):
+            return [e["body"]["n"] for e in srv.events_since(since) if e["body"]["type"] == "notified" and e["body"]["n"]["kind"] == "recall"]
+
+        write(caller, "u", "web/src/order.ts", USES)
+        write(copier, "v", "web/src/util.ts", AGAIN)
+        reader.hook("PostToolUse", tool_name="Read", tool_use_id="r1", tool_input={"file_path": repo.path("w", "lib/net.ts")})
+        target = f"{repo.path('a', 'lib/net.ts')}#retry"
+        before = srv.version()
+        r = srv.ok("recall.show", {"resource": target}, op)
+        expect(sorted(c["agent"] for c in r["concerned"]) == sorted([caller.id, copier.id]) and r["readers"] == [reader.id], f"who builds on it: {r}")
+        expect(not [e for e in srv.events_since(before) if e["body"]["type"] in ("recalled", "notified")], "a look told somebody")
+
+        expect(not srv.rpc("recall.open", {"resource": target}, op, validate=False).json.get("ok"), "a recall without a reason")
+        r = srv.ok("recall.open", {"resource": target, "text": "retries [act] POSTs"}, finder)
+        got = told(before)
+        expect(sorted(n["agent"] for n in got) == sorted([caller.id, copier.id]), f"told: {got}")
+        expect(all(n["severity"] == "high" and n.get("from") is None and "retries [act]" not in n["text"] and "retries" in n["text"] for n in got), f"an agent's recall: {got}")
+        same = srv.ok("recall.open", {"resource": target, "text": "once more"}, op)
+        expect(same["id"] == r["id"] and same["duplicate"] is True and len(told(before)) == 2, f"the same version again: {same}")
+
+        before = srv.version()
+        write(reader, "w", "web/src/order.ts", USES)
+        got = told(before)
+        expect([n["agent"] for n in got] == [reader.id], f"an edit that begins to use it: {got}")
+        write(reader, "w", "web/src/order.ts", USES + "// more\n")
+        write(finder, "a", "lib/page.ts", "export const title = 2;\n")
+        expect(len(told(before)) == 1, f"told twice, or of nothing: {told(before)}")
+
+        # each closes its own; the operator any
+        expect(not srv.rpc("recall.close", {"id": r["id"]}, caller).json.get("ok"), "another agent closed it")
+        srv.ok("recall.close", {"id": r["id"], "note": "done"}, finder)
+        before = srv.version()
+        write(copier, "v", "web/src/order.ts", USES)
+        expect(not told(before), "told of a recall that is closed")
+        r = srv.ok("recall.open", {"resource": target, "text": "it is wrong"}, op)
+        got = told(before)
+        expect(got and all(n.get("from") == "human" for n in got), f"the human's recall: {got}")
+        expect(not srv.rpc("recall.close", {"id": r["id"]}, finder).json.get("ok"), "an agent closed the human's")
+        srv.ok("recall.close", {"id": r["id"]}, op)
+        expect(srv.ok("recall.close", {"id": r["id"]}, op).get("already") is True, "closed twice")
+        open_ = [x["id"] for x in srv.ok("recall.list", {}, op)["recalls"]]
+        expect(r["id"] not in open_, f"still listed: {open_}")
+        refused = srv.rpc("recall.close", {"id": "r0"}, op)
+        expect(refused.json.get("code") == "not_found", f"an unknown recall: {refused!r}")
+    finally:
+        repo.close()
+
+
 @check("LOCK-6", "HOOK-7", "M-FREEZE-1", profiles=("local",), needs=("shared_fs",))
 def a_binding_claim_refuses_edits(srv):
     repo = Repo(srv, ["a", "u"])

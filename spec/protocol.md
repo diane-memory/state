@@ -57,7 +57,7 @@ Everything authoritative in a workspace is an **event** in its log. An event is 
 
 - **[LOG-1]** `seq` MUST start at 1 and increase by exactly 1 per event: the log has no gaps.
 - **[LOG-2]** Every event MUST validate against [`schemas/event.schema.json`](schemas/event.schema.json):
-  its `body.type` is one of the 33 kinds of [events.md](events.md) with the fields given there.
+  its `body.type` is one of the 35 kinds of [events.md](events.md) with the fields given there.
 - **[LOG-3]** `v` MUST be 1 for every event written under this version. A reader MUST skip (and
   SHOULD count and report) an event it cannot decode rather than stop reading the log.
 
@@ -107,6 +107,7 @@ prefix followed by the `seq` in base 36 (digits `0-9a-z`, no leading zeros).
 | `m` | memory | `memory_stored` |
 | `x` | conflict | `conflict_opened` |
 | `n` | notification | `notified` |
+| `r` | recall | `recalled` |
 
 - **[ID-1]** A server MUST assign these ids when it appends the event, as `prefix + base36(seq)`.
   A client MUST treat ids as opaque strings except for the prefix, which says what the id names
@@ -577,9 +578,9 @@ endpoint `POST /w/<ws>/mcp` (stateless JSON-RPC 2.0 over HTTP, one message per r
 | `state_overview` | `state.overview` | | `state_decide` | `decision.record` |
 | `state_report` | `state.report` (with `text`: `intent.set`) | | `state_remember` | `memory.remember` |
 | `state_digest` | `digest` (text) | | `state_recall` | `memory.recall` |
-| `state_tell` | `note.send` | | `state_deps` | `deps.of` |
+| `state_tell` | `note.send` (with `recall`: `recall.open`) | | `state_deps` | `deps.of` (`path#function`: `recall.show`) |
 | `state_intend` | `intent.set` | | `state_link` | `edge.add` |
-| `state_claim` | `claim.acquire` (`wait_s`: retries up to 600 s) | | `state_resolve` | by id prefix: `d` → `decision.status` for the operator, an explanation for an agent (MCP-6), `m` → `memory.status`, else `conflict.resolve` |
+| `state_claim` | `claim.acquire` (`wait_s`: retries up to 600 s) | | `state_resolve` | by id prefix: `d` → `decision.status` for the operator, an explanation for an agent (MCP-6), `m` → `memory.status`, `r` → `recall.close`, else `conflict.resolve` |
 | `state_release` | `claim.release` | | | |
 
 Operator tools: `state_attention` (`attention`), `state_search` (`events.search`), `state_branch`

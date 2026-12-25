@@ -49,8 +49,18 @@ error; `mends` lists the commits in the history of `commit` where such a command
 `status` is `open` or `resolved`; `key` identifies the situation, so one open conflict exists per key.
 
 **Notification** `{id, agent, kind, severity, text, refs (opt []), created, acked (opt false), key (opt ""), from (opt null)}` (`from` is `"human"` when an operator said it: their note, decision, pause or resume):
+`parts` (opt []) lists, in a notification of kind `recall`, what of the agent's work it is about.
 `severity` is `high`, `warn` or `info`; a notification with a non-empty `key` replaces the
 recipient's unacknowledged ones with the same key.
+
+**Recall** `{id, resource, name, line (opt 0), why, by, created, print: {scheme, tokens, exact, shape, sketch (opt [])}, closed (opt): {by, at, note (opt "")}, told (opt {}), heard (opt [])}`:
+a function that was called back, by the file and the name it had there. `print` is what its code is
+known by, made by the server's `scheme`; prints of two schemes cannot be compared. `told` maps an agent to the
+Parts it was told of; `heard` lists the agents that have read it.
+
+**Part** `{recall, worktree, file, name (opt ""), how, of (opt ""), shape (opt "")}`: a place in somebody's work that a
+recall is about. `how` is `has` (the recalled code itself), `uses`, `copy` or `alike` (a changed copy); `name` is the
+function there, empty for the file as a whole; `of` the name of the copy that it uses.
 
 **FileVer** `{hash, contract (opt), exports (opt [])}`: a file's content hash, the hash of its
 export surface, and the surface itself.
@@ -58,7 +68,7 @@ export surface, and the surface itself.
 **PlanItem** `{text, status, id (opt "")}`: `id` is the tool's own id of the step, where the tool
 changes its list one step at a time (Claude Code's `TaskCreate` and `TaskUpdate`).
 
-## The 33 kinds
+## The 35 kinds
 
 ### Agents
 
@@ -77,7 +87,7 @@ changes its list one step at a time (Claude Code's `TaskCreate` and `TaskUpdate`
 
 | Kind | Fields | Apply | Who appends it |
 |---|---|---|---|
-| `touched` | `agent, resource, action, worktree (opt), file (opt FileVer), via (opt "")` | In `touches[resource][agent]`: if `via` is `sync`, nothing; else if `action` is `read`, `last_read = ts`, `reads += 1`; else `last_write = ts`, `writes += 1` and the agent's `writes += 1`. Set its `worktree`. With both `worktree` and `file`: `files[resource][worktree]` becomes `file`, keeping the stored `exports` when `file.exports` is empty and the contract is unchanged. If `action` is `delete`, remove `files[resource][worktree]`. (`action` is `read`, `write`, `delete`, or `edit`: a write to a numbered migration the base branch had before this step, which takes no number.) Sign of life | Hooks (`PostToolUse`), git scanning, edges |
+| `touched` | `agent, resource, action, worktree (opt), file (opt FileVer), via (opt ""), recalled (opt [Part])` | In `touches[resource][agent]`: if `via` is `sync`, nothing; else if `action` is `read`, `last_read = ts`, `reads += 1`; else `last_write = ts`, `writes += 1` and the agent's `writes += 1`. Set its `worktree`. With both `worktree` and `file`: `files[resource][worktree]` becomes `file`, keeping the stored `exports` when `file.exports` is empty and the contract is unchanged. If `action` is `delete`, remove `files[resource][worktree]`. (`action` is `read`, `write`, `delete`, or `edit`: a write to a numbered migration the base branch had before this step, which takes no number.) `recalled`, what of recalled code the edit began to use or copy by the machine that has the file, changes nothing here. Sign of life | Hooks (`PostToolUse`), git scanning, edges |
 | `contract_changed` | `agent (opt), resource, worktree (opt), removed, added, contract (opt), exports (opt [])` | With `worktree`: `files[resource][worktree]`'s contract and exports become these. The change it belongs to ([protocol, 11.4](protocol.md#114-guarantee-3-who-hears-of-a-change)) becomes the resource's latest: `{agent, worktree, ts, seq, removed, added, contract, exports, notified, first, branch, since, undone, told, heard (opt)}`, with `removed`/`added` the difference over all its edits, `first` the `seq` of the first, `branch` the one checked out in the worktree, `since` the `seq` each line came with, `undone` the lines that one edit of the change took out or brought and a later one put back or changed again (`{from, to, back}`: the two `seq`s, and whether the line is there again), `told` the `seq` up to which each agent was told of it, `heard` the same for news it has seen (`acked`). The other changes to the resource that still stand or have something in `undone` and are not over two hours old are in `other_changes[resource]` | Hooks via the index, edges |
 | `worktree_state` | `wt` (Worktree) | Insert or replace `worktrees[wt.path]`, keeping the stored `agent` when `wt.agent` is absent. With `wt.gone`: remove `worktrees[wt.path]`, and `files[resource][wt.path]` of every resource (a resource left without versions goes too). With `wt.was`: first carry everything under that project over to `wt.repo` ([EDGE-9](protocol.md)), and note it in `renamed[wt.was]` | Git scanning, edges |
 | `commit` | `commit` (Commit) | If a commit with this `sha` is held: replace it when it has no `agent`, else nothing. Otherwise put it first; keep the latest 300 | Git scanning, edges |
@@ -112,11 +122,13 @@ changes its list one step at a time (Claude Code's `TaskCreate` and `TaskUpdate`
 | `conflict_joined` | `id, agent` | Add `agent` to its agents if absent | Reactor |
 | `conflict_checked` | `id, agent, verdict, evidence` | Its `check = "<verdict>: <evidence>"` | Edges, the machine that has the dependent file |
 | `conflict_resolved` | `id, by, note` | Status `resolved`, `resolved_by = by`, `resolution = note`, `resolved_at = ts` | `conflict.resolve`, tick, reactor |
-| `notified` | `n` (Notification) | If `n.key` is not empty: remove the recipient's unacknowledged notifications with that key. If `n.kind` is `contract_changed`: add `n.agent` to the `notified` set of the change to `n.refs[0]` it is about, and set its `told` to that change's `seq`. Unless `n.kind` is `withdrawn`: insert `notifications[n.id]` | Reactor, tick |
-| `acked` | `agent, ids` | With no `ids`: sign of life of an agent whose steps record nothing. Mark each notification `acked` (of a `contract_changed` one: set the change's `heard` for the agent to its `told`); then keep at most the 400 newest acknowledged notifications (by `created`, then id), removing older acknowledged ones. When `agent` is the human (it begins with `human`), an id `q<n>` removes `questions[n]` | `notify.ack`, `conflict.resolve` (`q<n>`), hooks (delivery), `state.sync`, edges |
+| `recalled` | `recall` (Recall) | Insert `recalls[recall.id]` | `recall.open` |
+| `recall_closed` | `id, by, note (opt "")` | `recalls[id].closed = {by, at: ts, note}` | `recall.close` |
+| `notified` | `n` (Notification) | If `n.kind` is `recall`: add those of `n.parts` that are not there yet to `recalls[n.refs[0]].told[n.agent]` (the same `worktree`, `file`, `name` and `how` is the same part). If `n.key` is not empty: remove the recipient's unacknowledged notifications with that key. If `n.kind` is `contract_changed`: add `n.agent` to the `notified` set of the change to `n.refs[0]` it is about, and set its `told` to that change's `seq`. Unless `n.kind` is `withdrawn`: insert `notifications[n.id]` | Reactor, tick |
+| `acked` | `agent, ids` | With no `ids`: sign of life of an agent whose steps record nothing. Of a notification of kind `recall`: add the agent to the recall's `heard`. Mark each notification `acked` (of a `contract_changed` one: set the change's `heard` for the agent to its `told`); then keep at most the 400 newest acknowledged notifications (by `created`, then id), removing older acknowledged ones. When `agent` is the human (it begins with `human`), an id `q<n>` removes `questions[n]` | `notify.ack`, `conflict.resolve` (`q<n>`), hooks (delivery), `state.sync`, edges |
 | `note` | `from, to (opt null), text, report (opt false)` | Put `(ts, from, to, text)` first in the notes; keep the latest 100. When the actor is an agent of the state and `to` is `human`: `questions[seq] = {agent: actor, text, ts, report}`; keep the 20 latest of each agent that are reports, and the 20 latest that are not. When the actor is the human (it begins with `human`): remove the questions of the agent `to` | `note.send` |
 | `snoozed` | `id, until, by` | Drop snoozes whose time is not after `ts`; set `snoozed[id] = until` | `attention.snooze` |
-| `forgotten` | `before` | What ended sessions left behind leaves the state; the log keeps it. A session is *over* if its `status` is `ended` and its `last_seen` is less than `before`; sessions themselves stay. Remove: conflicts not `open` whose `resolved_at` (or `created`, without one) is less than `before`; `open` conflicts created before `before` with at least one agent, all of them over; notifications to sessions that are over, created before `before`; `questions` of sessions that are over, asked before `before`; touches by sessions that are over, except on the `resources` of a conflict among whose `agents` they are and that is still `open` after this, and resources left without a touch | Tick, about once a day, with `before` 7 days back by default |
+| `forgotten` | `before` | What ended sessions left behind leaves the state; the log keeps it. A session is *over* if its `status` is `ended` and its `last_seen` is less than `before`; sessions themselves stay. Remove: conflicts not `open` whose `resolved_at` (or `created`, without one) is less than `before`; `open` conflicts created before `before` with at least one agent, all of them over; notifications to sessions that are over, created before `before`; `questions` of sessions that are over, asked before `before`; recalls closed before `before`; touches by sessions that are over, except on the `resources` of a conflict among whose `agents` they are and that is still `open` after this, and resources left without a touch | Tick, about once a day, with `before` 7 days back by default |
 
 ## Reactions the protocol requires
 
@@ -139,6 +151,10 @@ The reactor ([LOG-5]) derives many events; most are informative (section "Scope"
   live author of the decision replaced, and `decision` (severity `info`) to the others the replaced
   one concerns, except those whom the new one concerns when it was made to replace it (its own news
   says so), and those whose news of the old one was still unacknowledged: that is `withdrawn`.
+- `touched` with `recalled` → `notified` of kind `recall` to its agent, for the parts of an open recall that neither it nor a
+  live agent in that worktree was told of ([M-RECALL-3](methods.md)).
+- `recall_closed` → `withdrawn` for each notification of kind `recall` of it that is not acknowledged; `recall_over`
+  (severity `info`) to the live agents in its `heard`.
 - `agent_control` → `paused` or `resumed` (severity `high`) to the agent.
 - `agent_state` `ended` → `claim_released` (reason `session ended`) for each of the agent's claims,
   and `task_changed` for each task it held: back to `open` with no assignee, or, if it was
