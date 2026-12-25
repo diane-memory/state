@@ -55,7 +55,8 @@ that nobody knows a check.
 
 It needs git and the `state` program, no daemon and no network. What it gets from the daemon is which check there is and what
 passed it. When an agent's hooks announce the call, the daemon leaves that beside the worktree's reflog
-(`state-seen.json` in the git folder), since the shells of many agents cannot reach it. Where this is missing, the check runs
+(`state-seen.json` in the git folder), since the shells of many agents cannot reach it. `state land` keeps its lock, who owes a
+check and what it checked itself in the git folder, too (`state-land/`, `state-checked.json`). Where this is missing, the check runs
 once more than it had to.
 
 ## How agents learn of it

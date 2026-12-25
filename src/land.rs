@@ -25,8 +25,8 @@ use std::process::Stdio;
 /// So much of what a failed check printed is shown.
 const SHOWN: u64 = 3_500;
 
-/// How often others may come in between a merge and the push to a remote.
-const ROUNDS: usize = 30;
+/// How often others may come in between (a push does not know of the lock, a remote neither).
+const ROUNDS: usize = 1_000;
 
 pub fn run(args: &[String]) {
     let given = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
@@ -121,7 +121,7 @@ impl Landing {
     fn go(&mut self) -> Result<String, String> {
         self.nothing_open()?;
         let mut merged = String::new();
-        for _ in 0..ROUNDS * 100 {
+        for _ in 0..ROUNDS {
             if let Some(remote) = &self.remote {
                 self.change(&self.root, &["fetch", "-q", remote, &self.target]).map_err(|e| format!("git fetch {remote} {}: {e}", self.target))?;
             }
