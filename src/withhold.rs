@@ -51,7 +51,7 @@ impl Withhold {
             }
             Body::WorktreeState { wt } if self.commits => wt.subject.clear(),
             Body::Touched { file, recalled, .. } if self.api => {
-                recalled.iter_mut().for_each(|p| (p.name, p.of) = Default::default());
+                recalled.iter_mut().for_each(|p| (p.name, p.of, p.shape) = Default::default());
                 file.iter_mut().for_each(|f| f.exports = f.exports.iter().map(|l| crate::analyze::api_line(l)).collect());
             }
             Body::ContractChanged { removed, added, exports, .. } if self.api => {

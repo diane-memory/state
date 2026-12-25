@@ -959,6 +959,12 @@ fn a_machine_can_keep_goals_plans_commits_and_api_to_itself() {
     let mut d = Body::ConflictChecked { id: "x1".into(), agent: "a".into(), verdict: "missing".into(), evidence: "calls `pay` with 1 argument, and it takes 2".into() };
     w.body(&mut d);
     assert!(matches!(&d, Body::ConflictChecked { verdict, evidence, .. } if verdict == "missing" && !evidence.contains("pay")), "{d:?}");
+    // of recalled code it says in which file, not which function, nor by what its text could be known
+    let part = crate::recall::Part { recall: "r1".into(), worktree: "/w".into(), file: "file:r/a.ts".into(), name: "pay".into(), how: "alike".into(), of: "charge".into(), shape: "0c".into() };
+    let mut e = Body::Touched { agent: "a".into(), resource: "file:r/a.ts".into(), action: "write".into(), worktree: Some("/w".into()), file: None, via: String::new(), recalled: vec![part.clone()] };
+    w.body(&mut e);
+    let Body::Touched { recalled, .. } = &e else { unreachable!() };
+    assert_eq!(recalled[0], crate::recall::Part { name: String::new(), of: String::new(), shape: String::new(), ..part });
     let all = crate::withhold::Withhold::parse("all");
     assert!(all.goals && all.plans && all.commits && all.api);
     assert!(!crate::withhold::Withhold::parse("").any());
