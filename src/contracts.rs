@@ -1038,6 +1038,12 @@ pub fn can_check(asks: &[Ask]) -> bool {
     asks.iter().any(|a| a.what != What::Fit && !(nameless(a) && matches!(a.what, What::Call(..))))
 }
 
+/// Whether the field or method of a type has another type now, and who uses it is asked to fit that. No
+/// text shows that it was done, but the copy that comes to have both shows that the two have met.
+pub fn retyped(asks: &[Ask]) -> bool {
+    asks.iter().any(|a| a.what == What::Fit && !a.exports && a.of.as_ref().is_some_and(|t| a.users.iter().any(|u| u != t && u.chars().all(word))))
+}
+
 /// The numbers of arguments `f` is called with in a text; None when that does not show.
 fn calls(text: &str, f: &str) -> Option<Vec<usize>> {
     // (`socket.send(…)` may be another's: it counts only where nothing else is called so)

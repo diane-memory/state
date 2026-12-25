@@ -228,8 +228,8 @@ fn contract_notice(s: &State, idx: &Index, res: &str, cc: &ContractChange, to: &
     out.push(notify(to.agent, "contract_changed", severity, text, vec![res.to_string(), to.dep.to_string()], key));
     // a problem is opened where State will see it solved: in the text of the dependent file, or, for
     // the file itself, when the change comes to the other copy
-    // (a file that never imported the type shows no end)
-    let ends = if itself { !same_copy } else { !far && crate::contracts::can_check(&asks) };
+    // (a file that never imported the type shows no end; the new type of a field ends where the two meet)
+    let ends = if itself { !same_copy } else { !far && (crate::contracts::can_check(&asks) || !same_copy && crate::contracts::retyped(&asks)) };
     let key = format!("dep:{res}:{}", to.agent);
     if ready || !ends || !matches!(to.how, "edits" | "claims" | "plans to change") || s.open_conflict_by_key(&key).is_some() {
         return;
