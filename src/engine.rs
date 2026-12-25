@@ -176,6 +176,8 @@ pub struct Live {
     pub checks: HashMap<String, Vec<crate::broken::Outcome>>,
     /// worktree -> what the green light remembers of it (light.rs)
     pub lights: HashMap<String, Arc<std::sync::Mutex<crate::light::Seat>>>,
+    /// how work reaches the main branches here (light/ways.rs)
+    pub ways: crate::light::ways::Ways,
     /// worktree -> what failed and passed for its agents since its last scan (see known.rs)
     pub fails: HashMap<String, Vec<crate::known::Step>>,
     /// project -> the sessions in whose runs many tests failed, and when last (see known.rs)
@@ -404,7 +406,7 @@ impl Engine {
         let (traces_tx, traces_rx) = mpsc::sync_channel::<TraceRow>(20_000);
         let (snapshot_tx, snapshot_rx) = mpsc::sync_channel::<()>(1);
         let engine = Arc::new(Engine {
-            live: Mutex::new(Live { processes: if remote { HashMap::new() } else { crate::callers::load(dir) }, alone: if remote { HashSet::new() } else { crate::company::load(dir, &start.state) }, ..Default::default() }),
+            live: Mutex::new(Live { processes: if remote { HashMap::new() } else { crate::callers::load(dir) }, alone: if remote { HashSet::new() } else { crate::company::load(dir, &start.state) }, ways: if remote { HashMap::new() } else { crate::light::ways::load(dir) }, ..Default::default() }),
             inner: Mutex::new(Inner::new(start)),
             noted: Default::default(),
             copy: Mutex::new((None, 0)),

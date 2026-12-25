@@ -757,8 +757,10 @@ may work in one. `PreToolUse` and `PostToolUse` say when a session's command ran
   It holds against the branch what came since a check of it last passed, or else what this step
   brought. When nothing meets it SHOULD say nothing: that a check may be left out is no advice for an agent, and it
   MUST NOT give it for a change that it did not compare whole. When a push to the branch that all land on is
-  refused because that had moved, it MAY name the command that lands in one step; before that, once in a session and as an `[fyi]`, at the
-  session's first commit on a branch of its own, where others land too. An agent that works alone SHOULD NOT hear of it. It refuses nothing and
+  refused because that had moved, it MAY name the command that lands in one step; before that, once in a session and as an `[fyi]`, at a
+  commit on a branch of its own, where others land too. It MUST NOT name that command where it did not see agents move that
+  very branch by themselves lately (a merge by a human or on a server is no sign), other than at the agent's own refused push, nor after the server that has the
+  branch refused a push to it by a rule. It refuses nothing and
   appends no event for this, and an edge sends nothing of it.
 - **[HOOK-22]** What failed for an agent is read from the output of its shell step, whatever the exit
   status: the names of the failed tests and the first error. A server SHOULD keep it (`fails` of the

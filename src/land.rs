@@ -306,6 +306,9 @@ impl Landing {
         let (target, local) = (&self.target, format!("refs/heads/{}", self.target));
         if let Some(remote) = &self.remote {
             if let Err(said) = self.change(&self.root, &["push", "-q", remote, &format!("{head}:{local}")]) {
+                if crate::light::ways::refusals(&said).iter().any(|r| r.rule) {
+                    return Err(format!("{remote} {} {target}: {}\nNothing was moved, and another push would be refused as well. Your branch has the merge: bring it in the way this project does, such as a pull request.", crate::light::ways::NO_PUSH, quote_to(&said, 1_000)));
+                }
                 let moved = said.contains("[rejected]") || said.contains("fetch first") || said.contains("cannot lock ref");
                 return if moved { Ok(false) } else { Err(format!("git push {remote} {target}: {}\nNothing was moved.", quote_to(&said, 1_000))) };
             }

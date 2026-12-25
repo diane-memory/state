@@ -43,7 +43,7 @@ move (about 0.3 s in a Python library with files of 5,000 lines), never while a 
 |---|---|
 | `--check CMD` | The check. Without it: `git config state.check`, else the widest one that State saw pass in this folder. It says which it takes. |
 | `--into BRANCH` | Another branch to land on than the main one. |
-| `--push` | Push to the remote, too. If that refuses because it has moved, it fetches and goes round again. The lock is held during the push. |
+| `--push` | Push to the remote, too. If that refuses because it has moved, it fetches and goes round again. If the server has a rule against it, it says what the server said and stops. The lock is held during the push. |
 | `--update-folder` | If main is checked out in some folder, bring that folder along, provided nothing is uncommitted there. |
 
 **Main is checked out in some folder.** Moving it would leave that folder with the files of before, which look like
@@ -61,13 +61,19 @@ once more than it had to.
 
 ## How agents learn of it
 
-At its first commit on a branch of its own an agent hears one line, if another agent landed on main within the last 15
-minutes, or agents are at work on two other branches or more:
+`state land` is for projects where agents bring work onto the main branch themselves. State names it only where it saw agents
+of the repository move that very branch within the last day, by a push or `state land` of their own, or when an agent's own push to it
+was just refused because it had moved; where a server refused a push to it by a rule (a protected branch, changes by pull
+request only), it never names it again.
+
+There an agent hears one line, with a commit on a branch of its own, if another agent landed within the last 15 minutes or
+agents are at work on two other branches or more:
 
 > [fyi] When this is ready for main: `state land` merges, checks again only if what landed concerns your branch, and moves
 > main in one step.
 
-It comes once in a session, and not to an agent that works alone or has used the command. In trial runs without it agents
+With `--push`, if it was the remote's branch that agents moved. It comes once in a session, and not to an agent that works alone or has
+used the command. In trial runs without it agents
 took the command up only after they had merged, checked and been refused once.
 
 When a push to main is refused because main has moved, the agent hears:
