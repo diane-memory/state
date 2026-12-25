@@ -1437,7 +1437,8 @@ fn an_agent_without_a_machine_is_somebody_where_it_works() {
     let team = c.engine("team").unwrap();
     until("the session and its files", || e.read(|s| s.agents.contains_key(&ana)) && !team.index.read().unwrap().files.is_empty());
     remote_tool(&url, &bot, "state_intend", json!({"text": "round the prices", "resources": ["price.ts"]}));
-    until("ana's machine to know of it", || e.read(|s| s.agents.len() == 2));
+    // (first that there is one, and with the next event where it works)
+    until("ana's machine to know of it", || e.read(|s| s.agents.len() == 2 && s.agents.values().all(|a| a.repo.is_some())));
     let mut wrong = vec![];
     let said = crate::rpc::call(&e, "state.sync", &json!({"agent": ana})).unwrap()["text"].as_str().unwrap().to_string();
     if said.contains("no other agent works here") {
