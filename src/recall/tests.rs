@@ -1,8 +1,10 @@
 //! The whole way of a recall, on a real repository with a worktree for each session: whom it finds, whom it
 //! tells and when, and who hears nothing.
 
+use super::Part;
 use crate::e2e_test::{hook, sh};
 use crate::engine::Engine;
+use crate::model::{Body, Notification};
 use crate::rpc::call;
 use crate::sessions::agent_id;
 use serde_json::{json, Value};
@@ -418,6 +420,36 @@ fn an_agent_does_it_with_the_tools_it_has() {
     assert!(t.steps("caller").contains("codex · finder recalled retryWithBackoff"));
     let id = t.engine.read(|s| s.recalls.keys().next().unwrap().clone());
     assert!(tool("state_resolve", json!({"id": id})).contains("is closed"));
+}
+
+/// An edit is held against every open recall, and one of a popular function was told to many: that costs the edit nothing.
+#[test]
+fn whom_a_recall_was_told_does_not_slow_an_edit() {
+    let t = Team::new("told", &["other"]);
+    let r = super::Recall { why: WHY.into(), by: "human".into(), ..super::calls::target(&t.engine, &json!({"kind": "human", "cwd": t.dir("shop"), "resource": "src/net.ts#retryWithBackoff"})).unwrap() };
+    for k in 0..20 {
+        t.engine.commit("human", None, vec![Body::Recalled { recall: super::Recall { id: format!("r{k}"), ..r.clone() } }]).unwrap();
+    }
+    // the fastest of many: what else runs on this machine is not asked
+    let begins = || {
+        let (dir, res) = (t.dir("other").to_string_lossy().to_string(), r.resource.replace("net.ts", "page.ts"));
+        let file = crate::observe::analyze_text(&t.dir("other"), "src/page.ts", "export const title = () => 2;\n");
+        (0..200).map(|_| {
+            let began = std::time::Instant::now();
+            assert!(super::begins(&t.engine, &id("other"), &dir, &res, None, &file).is_empty());
+            began.elapsed()
+        }).min().unwrap()
+    };
+    let before = begins();
+    for k in 0..20 {
+        for a in 0..50 {
+            let part = |i| Part { recall: format!("r{k}"), worktree: format!("/work/{a}"), file: format!("file:shop/src/{i}.ts"), name: format!("f{i}"), how: "uses".into(), ..Default::default() };
+            let Body::Notified { n } = super::notify(&format!("codex-{a}"), super::KIND, "high", "x".into(), vec![format!("r{k}")], format!("{k}:{a}")) else { unreachable!() };
+            t.engine.commit("human", None, vec![Body::Notified { n: Notification { parts: (0..30).map(part).collect(), ..n } }]).unwrap();
+        }
+    }
+    let after = begins();
+    assert!(after < before * 10, "{before:?}, and {after:?} once they were told");
 }
 
 /// Python, Rust and Go: a caller, a copy under other names, and one who has nothing to do with it.

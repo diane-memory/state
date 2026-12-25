@@ -51,7 +51,7 @@ pub fn named_here(engine: &Engine, p: &Value) -> Value {
 }
 
 /// The function that is meant, as a recall of it that nobody made yet.
-fn target(engine: &Engine, p: &Value) -> Result<Recall, String> {
+pub(super) fn target(engine: &Engine, p: &Value) -> Result<Recall, String> {
     let q = named_here(engine, p);
     let said = req(&q, "resource")?;
     let (res, func, branch) = read_target(said);

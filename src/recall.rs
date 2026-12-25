@@ -79,6 +79,13 @@ impl Recall {
         Recall { resource: resource.into(), name: f.name.clone(), line: f.line, print, ..Default::default() }
     }
 
+    /// The same without whom it was told, which may be long: this is copied with every edit.
+    fn untold(&self) -> Recall {
+        let Recall { id, resource, name, line, why, by, created, print, closed, told: _, heard: _ } = self;
+        let (id, resource, name, why, by) = (id.clone(), resource.clone(), name.clone(), why.clone(), by.clone());
+        Recall { id, resource, name, line: *line, why, by, created: *created, print: print.clone(), closed: closed.clone(), ..Default::default() }
+    }
+
     fn label(&self) -> String {
         format!("{} in {}", name(&self.name, 100), short(&self.resource))
     }
@@ -214,7 +221,7 @@ pub fn begins(engine: &Engine, agent: &str, wt: &str, res: &str, old: Option<&Fi
     if new.functions().is_none() {
         return vec![];
     }
-    let open: Vec<Recall> = engine.read(|s| s.open_recalls(res).map(|r| Recall { told: BTreeMap::new(), heard: BTreeSet::new(), ..r.clone() }).collect());
+    let open: Vec<Recall> = engine.read(|s| s.open_recalls(res).map(Recall::untold).collect());
     let mut out = Vec::new();
     for r in &open {
         let idx = engine.index.read().unwrap();
