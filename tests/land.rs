@@ -608,3 +608,49 @@ fn a_main_that_went_apart_from_the_remotes_is_nobodys_to_push() {
     assert!(!ok && text.contains("main here and at origin have gone apart"), "{text}");
     assert_eq!(s.sh("origin.git", "git log -1 --format=%s main"), "theirs");
 }
+
+/// What somebody committed on main here and did not push stays here: `--push` publishes the branch and nothing else.
+#[test]
+fn what_was_not_pushed_from_main_here_is_not_published() {
+    for began_from_it in [false, true] {
+        let s = Shop::new("unpushed", &[]);
+        s.sh("repo", "git clone -q --bare . ../origin.git && git clone -q ../origin.git ../clone");
+        let mine = "echo 1 > mine.txt && git add mine.txt && git commit -qm 'not to be seen yet'";
+        let (first, then) = if began_from_it { (mine, "true") } else { ("true", mine) };
+        s.sh("clone", &format!("{first} && git worktree add -q ../ana -b ana main && {then} && git checkout -q --detach"));
+        s.commit("ana", "a.py", "def a():\n    return 1\n");
+        let (main, there) = (s.sh("clone", "git rev-parse main"), s.sh("origin.git", "git rev-parse main"));
+        let head = s.sh("ana", "git rev-parse HEAD");
+        let (ok, text) = s.lands("ana", &["--check", RUNS, "--push"]);
+        assert!(!ok && text.starts_with("main here has 1 commit that origin has not and that your branch did not make: ") && text.contains("(\"not to be seen yet\")") && text.contains("git push origin main"), "{text}");
+        let now = [s.sh("clone", "git rev-parse main"), s.sh("origin.git", "git rev-parse main"), s.sh("ana", "git rev-parse HEAD")];
+        assert_eq!(now, [main, there, head], "nothing was moved, nor merged");
+        assert_eq!(runs(&s), 0);
+        // once its author pushed it, it lands
+        s.sh("clone", "git push -q origin main");
+        let (ok, text) = s.lands("ana", &["--check", RUNS, "--push"]);
+        assert!(ok, "{text}");
+        assert_eq!(s.sh("clone", "git rev-parse main"), s.sh("origin.git", "git rev-parse main"));
+    }
+}
+
+/// What the branch itself brought onto main here, without `--push`, is its own.
+#[test]
+fn what_landed_here_first_is_pushed_later() {
+    let s = Shop::new("push-later", &[]);
+    s.sh("repo", "git clone -q --bare . ../origin.git && git clone -q ../origin.git ../clone");
+    s.sh("clone", "git worktree add -q ../ana -b ana main && git worktree add -q ../ben -b ben main && git checkout -q --detach");
+    for n in ["one", "two"] {
+        s.commit("ana", &format!("{n}.py"), &format!("def {n}():\n    return 1\n"));
+        assert!(s.lands("ana", &["--check", RUNS]).0);
+    }
+    let (ok, text) = s.lands("ana", &["--check", RUNS, "--push"]);
+    assert!(ok && text.contains(", also at origin. "), "{text}");
+    assert_eq!(s.sh("ana", "git rev-parse main"), s.sh("origin.git", "git rev-parse main"));
+    // but what another branch brought there is that one's
+    s.commit("ben", "b.py", "def b():\n    return 1\n");
+    assert!(s.lands("ben", &["--check", RUNS]).0);
+    s.commit("ana", "three.py", "def three():\n    return 1\n");
+    let (ok, text) = s.lands("ana", &["--check", RUNS, "--push"]);
+    assert!(!ok && text.contains("that your branch did not make: ") && text.contains("ben: b.py"), "{text}");
+}

@@ -47,7 +47,7 @@ after 10 minutes.
 |---|---|
 | `--check CMD` | The check, run in the folder you are in. Without it: `git config state.check`, run in the root, else the widest one that State saw pass here. It says which it takes. |
 | `--into BRANCH` | Another branch to land on than the main one. |
-| `--push` | Push to the remote, too. If that refuses because it has moved, it fetches and goes round again. If the server has a rule against it, it says what the server said and stops. The lock is held during the push. |
+| `--push` | Push to the remote, too. If that refuses because it has moved, it fetches and goes round again. If the server has a rule against it, it says what the server said and stops. It publishes your branch and nothing else: when main here has commits that the remote has not and that were not made on your branch, it names them, moves nothing and says what can be done. The lock is held during the push. |
 | `--update-folder` | If main is checked out in some folder, bring that folder along, provided nothing is uncommitted there. |
 
 **Main is checked out in some folder.** Moving it would leave that folder with the files of before, which look like

@@ -56,6 +56,14 @@ pub fn since(root: &str, at: u64) -> Option<Vec<Move>> {
     Some(read()?.lines().filter_map(parse).collect())
 }
 
+/// The commits that were made on a branch, as its own reflog has them: no others that it began with, or that
+/// came in by a merge.
+pub fn made_on(root: &str, branch: &str) -> std::collections::HashSet<String> {
+    let log = crate::git::git(root, &["log", "-g", "--format=%H%x09%gs", &format!("refs/heads/{branch}"), "--"]).unwrap_or_default();
+    let made = |l: &str| l.split_once('\t').filter(|(_, said)| matches!(what(said), What::Commit | What::ByHand { .. } | What::Again | What::Came { merge: true, .. })).map(|(sha, _)| sha.to_string());
+    log.lines().filter_map(made).collect()
+}
+
 fn parse(line: &str) -> Option<Move> {
     let (head, said) = line.split_once('\t').unwrap_or((line, ""));
     let mut ids = head.split(' ');

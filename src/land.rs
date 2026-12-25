@@ -14,6 +14,7 @@ use crate::light::judge::{judge, Change, Verdict};
 use crate::light::passed::{Check, Known, Passed};
 use crate::light::{off, off_here, tell};
 use crate::model::Ms;
+use crate::replies::plural;
 use crate::usage::fail;
 use crate::words::{name, quote_to};
 use std::fs::File;
@@ -226,7 +227,8 @@ impl Landing {
         if files.is_empty() { Ok(()) } else { Err(format!("The check would run with files that are not in git, and others would not get them: {}. Nothing was moved. Commit them, remove them, or name them in .gitignore.", crate::replies::first(&files, 5, ", "))) }
     }
 
-    /// Where the target is. With a remote it is where that has it, or here, if this repository is ahead.
+    /// Where the target is. With a remote it is where that has it; what is on the one here and was never pushed
+    /// nobody asked to publish.
     fn tip(&self) -> Result<String, String> {
         let (target, here) = (&self.target, self.sha(&format!("refs/heads/{}", self.target)));
         let there = |remote: &str| self.sha(&format!("refs/remotes/{remote}/{target}"));
@@ -241,10 +243,30 @@ impl Landing {
         };
         match (here, there(remote)) {
             (_, None) => Err(format!("{remote} has no branch {target}.")),
-            (Some(here), Some(there)) if self.contains(&here, &there) => Ok(here),
+            (Some(here), Some(there)) if self.contains(&here, &there) => {
+                self.nothing_unpushed(remote, &here, &there)?;
+                Ok(there)
+            }
             (Some(here), Some(there)) if !self.contains(&there, &here) => Err(format!("{target} here and at {remote} have gone apart ({} and {}). Bring them together first.", short_sha(&here), short_sha(&there))),
             (_, Some(there)) => Ok(there),
         }
+    }
+
+    /// Whether all that the target has here and not at the remote was made on this branch (and landed without
+    /// `--push`). A push would publish the rest with it, also where the branch began from it.
+    fn nothing_unpushed(&self, remote: &str, here: &str, there: &str) -> Result<(), String> {
+        let own = crate::light::moves::made_on(&self.root, &self.branch);
+        let of = format!("refs/heads/{}", self.branch);
+        let list = |more: &[&str]| git(&self.root, &[&["rev-list", here, &format!("^{there}")], more].concat()).ok_or(format!("git does not say what {} here has and {remote} has not", self.target));
+        let left_out = list(&[&format!("^{of}")])?;
+        let theirs: Vec<String> = list(&[])?.lines().filter(|c| !own.contains(*c) || left_out.lines().any(|l| l == *c)).map(String::from).collect();
+        if theirs.is_empty() {
+            return Ok(());
+        }
+        let subject = |sha: &String| git(&self.root, &["log", "-1", "--format=%s", sha]).map(|s| format!("{} ({})", short_sha(sha), quote_to(s.trim(), 60))).unwrap_or_else(|| short_sha(sha).to_string());
+        let (target, shown) = (&self.target, crate::replies::first(&theirs.iter().take(6).map(subject).collect::<Vec<_>>(), 5, ", "));
+        let them = if theirs.len() == 1 { "it" } else { "them" };
+        Err(format!("{target} here has {} that {remote} has not and that your branch did not make: {shown}. --push would publish {them}, too. Nothing was moved. That is for whoever made {them} to decide: push {them} (git push {remote} {target}), or move {them} to a branch of their own. Then run this again.", plural(theirs.len(), "commit")))
     }
 
     /// The folders where the target is checked out: one at the most, unless somebody forced git.
