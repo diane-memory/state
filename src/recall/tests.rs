@@ -430,6 +430,31 @@ fn sessions_in_one_folder_hear_of_their_own() {
     assert_eq!(v["main"][0]["says"], "load in src/user.ts uses it", "{}", v["text"]);
     let said = step("s-two", "src/order.ts", &format!("{USE}export const two = 2;\n"));
     assert!(!said.contains("recalled"), "the use is the other's, who knows: {said}");
+    // the other takes it out, and it writes it in again itself
+    assert!(step("s-one", "src/order.ts", "export const two = 2;\n").contains("recalled"), "what it was told on the way");
+    let said = step("s-two", "src/order.ts", USE);
+    assert!(said.contains("In your work add in src/order.ts uses it."), "{said}");
+}
+
+/// A scan reads the file between the edit and its hook, and cannot say whose the edit is (several in one folder).
+#[test]
+fn an_edit_that_a_scan_saw_first_is_told_all_the_same() {
+    let t = Team::new("first", &["again", "new", "passerby"]);
+    t.recall();
+    t.writes("again", "src/order.ts", "export const add = 1;\n");
+    let user = std::fs::read_to_string(t.dir("shop").join("src/user.ts")).unwrap() + "export const LIMIT = 5;\n";
+    let scanned_first = |who: &str, rel: &str, text: &str| {
+        std::fs::write(t.dir(who).join(rel), text).unwrap();
+        let info = t.engine.git_info(&t.dir(who).to_string_lossy()).unwrap();
+        let seen = crate::observe::observe_write(&t.engine, None, &info, rel, "git");
+        t.engine.commit("git", None, seen).unwrap();
+        t.writes(who, rel, text)
+    };
+    for who in ["again", "new"] {
+        let said = scanned_first(who, "src/order.ts", USE);
+        assert!(said.contains("In your work add in src/order.ts uses it."), "{who}: {said}");
+    }
+    assert!(!scanned_first("passerby", "src/user.ts", &user).contains("recalled"));
 }
 
 #[test]

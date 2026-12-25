@@ -106,15 +106,16 @@ pub fn met(s: &State, agent: &str, recalled: &[Part], out: &mut Vec<Body>) {
     for r in ids.into_iter().filter_map(|id| s.recalls.get(id)).filter(|r| r.is_open()) {
         // (a machine says it of its own agents: as much as one edit can hold)
         let parts = recalled.iter().filter(|p| p.recall == r.id).take(50).cloned().collect();
-        out.extend(notice(s, r, agent, parts));
+        // (it wrote this itself, whoever beside it was told of what was there before)
+        out.extend(notice(s, r, agent, parts, |a| a == agent));
     }
 }
 
-/// What `agent` is told of its `parts`, but for those that it, or somebody at work beside it in the same
-/// copy, was told of. None: nothing is left of them, or the recall is its own.
-fn notice(s: &State, r: &Recall, agent: &str, mut parts: Vec<Part>) -> Option<Body> {
+/// What `agent` is told of its `parts`, but for those that somebody was told of who `counts`. None: nothing
+/// is left of them, or the recall is its own.
+fn notice(s: &State, r: &Recall, agent: &str, mut parts: Vec<Part>, counts: impl Fn(&str) -> bool) -> Option<Body> {
     // (a copy that was changed since it was told is seen to, not found anew)
-    let knows = |p: &Part| r.told.iter().any(|(a, told)| (a == agent || live(s, a)) && told.iter().any(|t| t.is(p) || p.was(t)));
+    let knows = |p: &Part| r.told.iter().any(|(a, told)| counts(a) && told.iter().any(|t| t.is(p) || p.was(t)));
     parts.retain(|p| !knows(p));
     if parts.is_empty() || !live(s, agent) || is_operator(agent) || s.same_family(agent, &r.by) {
         return None;
@@ -239,17 +240,27 @@ fn nearest(f: &Func, much: f32, others: &[Func]) -> bool {
 
 /// What of recalled code the edit of `agent` that made `new` out of `old` began to use or copy. Asked with
 /// every edit, so it costs a look at the open recalls while there are none for this repository.
+///
+/// (The scan may have read the file before the hook came to say whose edit it was: then `old` is what
+/// the file says now, and what it said before is asked of git.)
 pub fn begins(engine: &Engine, agent: &str, wt: &str, res: &str, old: Option<&FileInfo>, new: &FileInfo) -> Vec<Part> {
     if new.functions().is_none() {
         return vec![];
     }
     let open: Vec<Recall> = engine.read(|s| s.open_recalls(res).map(Recall::untold).collect());
     let mut out = Vec::new();
+    let mut committed: Option<Option<FileInfo>> = None;
     for r in &open {
-        let idx = engine.index.read().unwrap();
+        let mut idx = engine.index.read().unwrap();
         let mut now = parts_in(&idx, r, res, new, wt);
         if now.is_empty() {
             continue;
+        }
+        let mut old = old;
+        if old.is_some_and(|o| o.hash == new.hash) {
+            drop(idx);
+            old = committed.get_or_insert_with(|| at_head(&engine.real(wt), path_of(res))).as_ref();
+            idx = engine.index.read().unwrap();
         }
         // (a copy that gets another text is being repaired: it does not begin to be one)
         match old {
@@ -271,6 +282,11 @@ pub fn begins(engine: &Engine, agent: &str, wt: &str, res: &str, old: Option<&Fi
         out.extend(now.into_iter().map(|(p, _)| p));
     }
     out
+}
+
+/// What a file says in the last commit there.
+fn at_head(root: &str, rel: &str) -> Option<FileInfo> {
+    Some(crate::observe::analyze_text(Path::new(root), rel, &crate::git::git(root, &["show", &format!("HEAD:{rel}")])?))
 }
 
 /// What of it was in the file that a new one, `res`, took the place of in the worktree `wt`: one that has some of the
@@ -661,7 +677,7 @@ fn tell(engine: &Engine, actor: &str, id: &str, found: &Survey) -> Result<Vec<St
     let mut told = Vec::new();
     engine.commit_if(actor, |s| {
         let Some(r) = s.recalls.get(id).filter(|r| r.is_open()) else { return vec![] };
-        let news: Vec<(String, Body)> = found.concerned.iter().filter_map(|(a, parts)| Some((a.clone(), notice(s, r, a, parts.clone())?))).collect();
+        let news: Vec<(String, Body)> = found.concerned.iter().filter_map(|(a, parts)| Some((a.clone(), notice(s, r, a, parts.clone(), |o| o == a || live(s, o))?))).collect();
         news.into_iter().map(|(a, b)| {
             told.push(a);
             b
