@@ -117,7 +117,7 @@ fn notice(s: &State, r: &Recall, agent: &str, mut parts: Vec<Part>, counts: impl
     // (a copy that was changed since it was told is seen to, not found anew)
     // (nor does who never read it, and it was taken back, know anything)
     let has_it = |a: &String| r.heard.contains(a) || s.pending_for(a).iter().any(|n| n.kind == KIND && n.refs.first() == Some(&r.id));
-    let knows = |p: &Part| r.told.iter().any(|(a, told)| counts(a) && has_it(a) && told.iter().any(|t| t.is(p) || p.was(t)));
+    let knows = |p: &Part| r.told.iter().any(|(a, told)| counts(a) && told.iter().any(|t| t.is(p) || p.was(t)) && has_it(a));
     parts.retain(|p| !knows(p));
     if parts.is_empty() || !live(s, agent) || is_operator(agent) || s.same_family(agent, &r.by) {
         return None;
@@ -715,9 +715,11 @@ pub fn look_again(engine: &Arc<Engine>) {
     if now - engine.recalls_looked.load(Relaxed) < LOOK_AGAIN || engine.follower.lock().unwrap().is_some() {
         return;
     }
-    engine.recalls_looked.store(now, Relaxed);
+    // (one look at a time: with many recalls and a slow git it may take longer than until the next is due)
+    engine.recalls_looked.store(now + 3_600_000, Relaxed);
     let open: Vec<Recall> = engine.read(|s| s.recalls.values().filter(|r| r.is_open()).cloned().collect());
     if open.is_empty() {
+        engine.recalls_looked.store(now, Relaxed);
         return;
     }
     let e = engine.clone();
@@ -725,5 +727,6 @@ pub fn look_again(engine: &Arc<Engine>) {
         for r in open {
             let _ = tell(&e, "system", &r.id, &survey(&e, &r, true, ASK_LONG));
         }
+        e.recalls_looked.store(now_ms(), Relaxed);
     });
 }
