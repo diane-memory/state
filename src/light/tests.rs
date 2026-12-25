@@ -212,6 +212,18 @@ fn what_state_takes_for_the_check() {
     }
 }
 
+#[test]
+fn a_check_that_failed_since_takes_back_the_one_that_passed() {
+    let t = Team::new("since", &["ben"]);
+    t.put("ben", "report.py", "def report(orders):\n    return 0\n");
+    t.run("ben", "git add -A && git commit -qm report");
+    t.run("ben", "pytest -q");
+    t.run("ben", "touch fail");
+    t.run("ben", "pytest -q");
+    let why = t.land("ben").0.unwrap_err();
+    assert!(why.starts_with("The check fails on your branch"), "{why}");
+}
+
 /// Conflicts that somebody solved by hand.
 #[test]
 fn a_conflict_solved_by_hand_meets() {
