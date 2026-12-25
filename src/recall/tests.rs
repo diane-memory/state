@@ -96,6 +96,22 @@ impl Team {
         self.hook(who, "PostToolUse", json!({"tool_name": "Write", "tool_input": {"file_path": p}}))
     }
 
+    /// A command in its shell, as its hooks and the scan after it see it, and what it heard until the next step.
+    fn runs(&self, who: &str, command: &str) -> String {
+        let step = json!({"tool_name": "Bash", "tool_use_id": command, "tool_input": {"command": command}});
+        let said = self.hook(who, "PreToolUse", step.clone());
+        assert!(std::process::Command::new("sh").args(["-c", command]).current_dir(self.dir(who)).status().unwrap().success());
+        let said = said + &self.hook(who, "PostToolUse", step);
+        self.scan(who);
+        said + &self.steps(who)
+    }
+
+    /// Whom the look that State takes by itself tells.
+    fn looks_again(&self) -> Vec<String> {
+        let r = self.engine.read(|s| s.recalls.values().next().unwrap().clone());
+        super::tell(&self.engine, "system", &r.id, &super::survey(&self.engine, &r, true, super::ASK_LONG)).unwrap()
+    }
+
     /// The next step, on nothing in particular.
     fn steps(&self, who: &str) -> String {
         self.hook(who, "PostToolUse", json!({"tool_name": "Bash", "tool_input": {"command": "ls"}}))
@@ -336,6 +352,42 @@ fn news_that_was_not_read_is_taken_back_when_it_is_closed() {
     t.human("recall.close", json!({"id": v["id"]})).unwrap();
     assert!(!t.steps("caller").contains("recall"));
     assert_eq!(t.human("recall.list", json!({})).unwrap()["text"], "No recall is open.");
+}
+
+/// Who gives a file another name writes nothing in it: neither a caller's nor the function's own.
+#[test]
+fn a_file_that_got_another_name_is_nobodys_new_work() {
+    const CALLER: &str = "git mv src/user.ts src/account.ts";
+    const ITSELF: &str = "git mv src/net.ts src/http.ts && sed -i 's/net/http/' src/user.ts";
+    let t = Team::new("moved", &["before", "itself", "after", "anew", "writes"]);
+    t.runs("before", CALLER);
+    t.runs("itself", ITSELF);
+    let v = t.recall();
+    assert!(names(&v).is_empty(), "{}", v["text"]);
+    assert!(!t.runs("after", CALLER).contains("recalled"));
+    let said = t.runs("anew", ITSELF);
+    assert!(!said.contains("recalled"), "{said}");
+    // by hand, and with something of its own in it, which it does hear of
+    let user = std::fs::read_to_string(t.dir("shop").join("src/user.ts")).unwrap();
+    std::fs::remove_file(t.dir("writes").join("src/user.ts")).unwrap();
+    let said = t.writes("writes", "src/account.ts", &format!("{user}export const save = () => retryWithBackoff(() => fetch('/save'));\n"));
+    assert!(said.contains("In your work save in src/account.ts uses it."), "{said}");
+    assert!(t.looks_again().is_empty());
+}
+
+/// Changed and renamed where it is: that is how one repairs it.
+#[test]
+fn a_function_that_was_changed_under_another_name_is_clean() {
+    let t = Team::new("renamed", &["fixer", "copier"]);
+    t.reads("fixer", "src/net.ts");
+    t.reads("copier", "src/net.ts");
+    t.recall();
+    let fixed = NET.replace("retryWithBackoff", "retryReads").replace("const answer = await send();", "const answer = await send();\n    if (options.method !== 'GET') return answer;");
+    assert!(!t.writes("fixer", "src/net.ts", &fixed).contains("recalled"));
+    assert!(t.looks_again().is_empty() && names(&t.show()).is_empty(), "{}", t.show()["text"]);
+    // beside the function itself it is a changed copy as anywhere
+    let copy = &fixed[..fixed.find("export function sleep").unwrap()];
+    assert!(t.writes("copier", "src/net.ts", &format!("{NET}{copy}")).contains("retryReads in src/net.ts is a changed copy of it"));
 }
 
 /// A popular function in many copies: git says of each what was there before, and has only so much time.

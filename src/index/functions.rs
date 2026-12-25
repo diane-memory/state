@@ -34,6 +34,12 @@ impl Index {
         self.files.keys().filter(|r| r.starts_with(&prefix)).cloned().collect()
     }
 
+    /// The files of a repository that the worktree `wt` has.
+    pub fn held_by<'a>(&'a self, repo: &str, wt: &'a str) -> impl Iterator<Item = (&'a String, &'a FileInfo)> + 'a {
+        let prefix = file_res(repo, "");
+        self.files.iter().filter(move |(r, _)| r.starts_with(&prefix)).filter_map(move |(r, by)| Some((r, &**by.get(wt)?)))
+    }
+
     /// The versions of a file that the worktrees hold, each once, with their functions if anybody knows
     /// them (`known`).
     pub fn versions(&self, res: &str) -> Vec<Version> {

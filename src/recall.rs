@@ -51,6 +51,12 @@ impl Part {
         self.how == "alike" && o.how != "uses" && (&self.worktree, &self.file, &self.name) == (&o.worktree, &o.file, &o.name)
     }
 
+    /// The same as `o` was in a file that this one took the place of.
+    fn moved_from(&self, o: &Part) -> bool {
+        let same = self.how == o.how || self.how == "copy" && o.how == "has";
+        same && (&self.name, &self.of) == (&o.name, &o.of)
+    }
+
     /// The same place in any worktree.
     fn place(&self) -> (&str, &str, &str, &str) {
         (&self.file, &self.name, &self.how, &self.of)
@@ -162,7 +168,11 @@ fn own<'a>(r: &Recall, res: &str, file: &'a FileInfo) -> Vec<(&'static str, f32,
     if r.print.scheme != SCHEME {
         return vec![];
     }
-    file.functions().unwrap_or_default().iter().filter_map(|f| is_it(r, shape, res, f).map(|(how, part)| (how, part, f))).collect()
+    // (where the function itself is gone from its file, one that is like it is what became of it: it was
+    // changed, and has another name)
+    let renamed = res == r.resource && file.function(&r.name).is_none();
+    let all = file.functions().unwrap_or_default().iter().filter_map(|f| is_it(r, shape, res, f).map(|(how, part)| (how, part, f)));
+    all.filter(|(how, ..)| !(renamed && *how == "alike")).collect()
 }
 
 fn part(r: &Recall, wt: &str, res: &str, how: &str, name: &str) -> Part {
@@ -180,6 +190,16 @@ fn uses(r: &Recall, wt: &str, res: &str, file: &FileInfo, at: &str, there: &File
 /// What of recalled code this version of the file `res` has or uses in the worktree `wt`, and how much of
 /// it each part is.
 fn parts_in(idx: &Index, r: &Recall, res: &str, file: &FileInfo, wt: &str) -> Vec<(Part, f32)> {
+    parts_of_version(idx, r, res, file, wt, false)
+}
+
+/// The same of what the file said before. The file that it took recalled code from may be gone there by
+/// now, moved to another place: then it is as other worktrees have it.
+fn parts_before(idx: &Index, r: &Recall, res: &str, file: &FileInfo, wt: &str) -> Vec<Part> {
+    parts_of_version(idx, r, res, file, wt, true).into_iter().map(|(p, _)| p).collect()
+}
+
+fn parts_of_version(idx: &Index, r: &Recall, res: &str, file: &FileInfo, wt: &str, before: bool) -> Vec<(Part, f32)> {
     let mut out: Vec<(Part, f32)> = Vec::new();
     for (how, much, f) in own(r, res, file) {
         let shape = if how == "alike" { hex(f.shape) } else { String::new() };
@@ -189,7 +209,8 @@ fn parts_in(idx: &Index, r: &Recall, res: &str, file: &FileInfo, wt: &str) -> Ve
         }
     }
     for (at, taken) in idx.takes_from(res, file, wt).into_iter().filter(|(at, _)| at != res) {
-        let Some(there) = idx.get(&at, wt).map(|f| idx.known(&at, f)) else { continue };
+        let elsewhere = || idx.each_version(&at).find(|f| before && own(r, &at, f).iter().any(|(how, ..)| *how != "alike"));
+        let Some(there) = idx.get(&at, wt).map(|f| idx.known(&at, f)).or_else(elsewhere) else { continue };
         // (the files of one Go package call each other by the bare name)
         let together = crate::imports::package_of(path_of(res)).is_some_and(|p| Some(p) == crate::imports::package_of(path_of(&at)));
         for (_, _, f) in own(r, &at, there).into_iter().filter(|(how, ..)| *how != "alike") {
@@ -230,9 +251,17 @@ pub fn begins(engine: &Engine, agent: &str, wt: &str, res: &str, old: Option<&Fi
         if now.is_empty() {
             continue;
         }
-        let before = old.map(|o| parts_in(&idx, r, res, o, wt)).unwrap_or_default();
         // (a copy that gets another text is being repaired: it does not begin to be one)
-        now.retain(|(p, _)| !before.iter().any(|(b, _)| b.place() == p.place() || p.was(b)));
+        match old {
+            Some(o) => {
+                let before = parts_before(&idx, r, res, o, wt);
+                now.retain(|(p, _)| !before.iter().any(|b| b.place() == p.place() || p.was(b)));
+            }
+            None => {
+                let before = under_another_name(engine, &idx, r, res, new, wt);
+                now.retain(|(p, _)| !before.iter().any(|b| p.moved_from(b)));
+            }
+        }
         if now.iter().any(|(p, _)| p.how == "alike") {
             let others = other_forms(&idx, r);
             drop(idx);
@@ -242,6 +271,17 @@ pub fn begins(engine: &Engine, agent: &str, wt: &str, res: &str, old: Option<&Fi
         out.extend(now.into_iter().map(|(p, _)| p));
     }
     out
+}
+
+/// What of it was in the file that a new one, `res`, took the place of in the worktree `wt`: one that has some of the
+/// same functions and is gone from the disk. (`git mv`: what the agent did not write is not its work.)
+fn under_another_name(engine: &Engine, idx: &Index, r: &Recall, res: &str, new: &FileInfo, wt: &str) -> Vec<Part> {
+    let has: HashSet<(&str, u64)> = new.functions().unwrap_or_default().iter().map(|f| (f.name.as_str(), f.exact)).collect();
+    let alike = |f: &FileInfo| f.hash == new.hash || f.functions().unwrap_or_default().iter().any(|f| has.contains(&(f.name.as_str(), f.exact)));
+    let root = engine.real(wt);
+    let gone = |o: &str| !Path::new(&root).join(path_of(o)).exists();
+    let before = idx.held_by(parts_of(res).map(|x| x.0).unwrap_or(""), wt).filter(|(o, f)| *o != res && alike(f) && gone(o));
+    before.flat_map(|(o, f)| parts_before(idx, r, o, f, wt)).collect()
 }
 
 // ---------------------------------------------------------------- the whole repository
@@ -403,11 +443,15 @@ struct Before<'a> {
     commits: HashMap<String, Option<String>>,
     /// a file in a commit -> what it says, or that it is not there
     texts: HashMap<(String, String), Option<FileInfo>>,
+    /// worktree -> the files of that commit that it has no more
+    gone: HashMap<String, Vec<String>>,
     until: std::time::Instant,
 }
 
 /// Longer than this git is not asked: the call that waits has to be answered.
 const ASK_GIT: Duration = Duration::from_secs(4);
+/// So many files that are gone from a worktree are held against one that is new there.
+const MOVED: usize = 50;
 /// Nobody waits for the look that State takes by itself.
 const ASK_LONG: Duration = Duration::from_secs(60);
 
@@ -430,13 +474,31 @@ impl Before<'_> {
         });
         let Some(commit) = commit.clone() else { return Some(false) };
         let rel = path_of(&p.file);
-        let said = self.texts.entry((commit.clone(), rel.to_string())).or_insert_with(|| {
-            let text = crate::git::git(&root, &["show", &format!("{commit}:{rel}")])?;
-            Some(crate::observe::analyze_text(Path::new(&root), rel, &text))
+        let (engine, r) = (self.engine, self.r);
+        if let Some(said) = self.said(&root, &commit, rel) {
+            let idx = engine.index.read().unwrap();
+            return Some(parts_before(&idx, r, &p.file, said, &p.worktree).iter().any(|b| b.place() == p.place()));
+        }
+        // the file is new there: it may have taken the place of one that is gone
+        let gone = self.gone.entry(w.path.clone()).or_insert_with(|| {
+            let gone = crate::git::git(&root, &["diff", "--no-renames", "--name-only", "--diff-filter=D", "-z", &commit]).unwrap_or_default();
+            gone.split('\0').filter(|rel| crate::analyze::is_code(rel)).take(MOVED).map(String::from).collect()
         });
-        let Some(said) = said else { return Some(false) };
-        let idx = self.engine.index.read().unwrap();
-        Some(parts_in(&idx, self.r, &p.file, said, &p.worktree).iter().any(|(b, _)| b.place() == p.place()))
+        for rel in gone.clone() {
+            let Some(said) = self.said(&root, &commit, &rel) else { continue };
+            let idx = engine.index.read().unwrap();
+            let res = crate::index::file_res(&w.repo, &rel);
+            if parts_before(&idx, r, &res, said, &p.worktree).iter().any(|b| p.moved_from(b)) {
+                return Some(true);
+            }
+        }
+        Some(false)
+    }
+
+    /// What a file said in a commit; None: it was not there.
+    fn said(&mut self, root: &str, commit: &str, rel: &str) -> Option<&FileInfo> {
+        let read = || Some(crate::observe::analyze_text(Path::new(root), rel, &crate::git::git(root, &["show", &format!("{commit}:{rel}")])?));
+        self.texts.entry((commit.to_string(), rel.to_string())).or_insert_with(read).as_ref()
     }
 }
 
@@ -496,7 +558,7 @@ fn survey(engine: &Engine, r: &Recall, sure: bool, patience: Duration) -> Survey
     };
     let bases: BTreeSet<&String> = trees.values().filter(|w| on_base(w)).map(|w| &w.path).filter(|w| engine.index.read().unwrap().scanned.contains(*w)).collect();
     let on_a_base: HashSet<(&str, &str, &str, &str)> = all.iter().filter(|(p, _)| bases.contains(&p.worktree)).map(|(p, _)| p.place()).collect();
-    let mut before = Before { engine, r, commits: HashMap::new(), texts: HashMap::new(), until: std::time::Instant::now() + patience };
+    let mut before = Before { engine, r, commits: HashMap::new(), texts: HashMap::new(), gone: HashMap::new(), until: std::time::Instant::now() + patience };
     // what is an agent's own, and what was there when it began
     let (mut mine, mut there): (Vec<(&Part, f32)>, Vec<&Part>) = Default::default();
     // (whom it may be told first: git may take longer over all the others than anybody waits)

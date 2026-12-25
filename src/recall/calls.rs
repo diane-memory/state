@@ -388,7 +388,7 @@ fn answer(engine: &Engine, r: &Recall, found: &Survey, told: Option<&[String]>) 
             t.push(format!("Nobody is there to be told of this, so it is for the human:\n  {}", here.join("\n  ")));
         }
         if !found.behind.is_empty() {
-            t.push(format!("Still used on branches that are behind the main one, which has it no more: {}", some(&found.behind.iter().map(|w| found.branch(w)).collect::<Vec<_>>(), 6)));
+            t.push(format!("Still there from before on branches where the main one has it no more, or has it in another file: {}", some(&found.behind.iter().map(|w| found.branch(w)).collect::<Vec<_>>(), 6)));
         }
         if !found.unknown.is_empty() {
             t.push(format!("Not all is known of {}: a State older than recalls runs there, or its API is kept on its machine ({})", plural(found.unknown.len(), "folder"), some(&found.unknown.iter().map(|w| found.branch(w)).collect::<Vec<_>>(), 4)));
