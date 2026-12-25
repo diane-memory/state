@@ -7,10 +7,15 @@ use serde_json::{json, Value};
 const MEMORY: &str = "E   AssertionError: 1989 not less than 1024\ntests/test_gen.py:38: AssertionError\nSUBFAILED(dialect='') tests/test_gen.py::TestGen::test_gen_memory\n1 failed, 10 passed in 1.50s";
 const CHECK: &str = "python -m pytest -q tests/test_gen.py 2>&1 | tail -5";
 
+/// (A busy machine takes its seconds.)
+fn still(said: &str) -> String {
+    (1..=9).fold(said.to_string(), |l, n| l.replace(&format!(" {n} s ago"), " 0 s ago"))
+}
+
 /// A shell step, and the scan after it; what State said of a known failure.
 fn ran(t: &Team, w: &str, cmd: &str, out: &str) -> String {
     let said = answer(t, w, cmd, out);
-    said.lines().filter(|l| l.contains("There is a note on") || l.contains(" too (first ")).collect::<Vec<_>>().join("\n")
+    said.lines().filter(|l| l.contains("There is a note on") || l.contains(" too (first ")).map(still).collect::<Vec<_>>().join("\n")
 }
 
 fn answer(t: &Team, w: &str, cmd: &str, out: &str) -> String {
@@ -47,7 +52,7 @@ fn a_note_comes_with_the_failure_it_speaks_of() {
     assert_eq!(ran(&t, "ana", CHECK, MEMORY), "");
     let m = remember(&t, "ana", "test_gen_memory fails when tests/test_gen.py runs alone (pre-existing)", "It is so at the base commit too, and passes in the full suite.", json!({}))["id"].as_str().unwrap().to_string();
     let said = answer(&t, "ben", CHECK, MEMORY);
-    assert!(said.contains(&format!("[state] There is a note on this failure of test_gen_memory, {m} by {}, 0 s ago: \"test_gen_memory fails when tests/test_gen.py runs alone (pre-existing): It is so at the base commit too, and passes in the full suite.\"", t.engine.read(|s| s.agent_label(&id("ana"))))), "{said}");
+    assert!(still(&said).contains(&format!("[state] There is a note on this failure of test_gen_memory, {m} by {}, 0 s ago: \"test_gen_memory fails when tests/test_gen.py runs alone (pre-existing): It is so at the base commit too, and passes in the full suite.\"", t.engine.read(|s| s.agent_label(&id("ana"))))), "{said}");
     assert!(!said.contains("noted about"), "it is said once: {said}");
     assert_eq!(answer(&t, "ben", CHECK, MEMORY), "", "once");
     assert_eq!(answer(&t, "ben", CHECK, "tests/test_gen.py:38: AssertionError\nE   AssertionError: 1262 not less than 1024\n1 failed"), "", "the same, seen by its error");
