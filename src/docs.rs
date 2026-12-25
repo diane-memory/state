@@ -26,6 +26,7 @@ const PAGES: &[(&str, &str, &str)] = &[
     ("guarantees", "Run and trust", include_str!("../docs/guarantees.md")),
     ("security", "Run and trust", include_str!("../docs/security.md")),
     ("architecture", "Run and trust", include_str!("../docs/architecture.md")),
+    ("roadmap", "Run and trust", include_str!("../docs/roadmap.md")),
 ];
 
 /// Pictures the pages show (docs/img/), served at /docs/img/<name>.
@@ -169,3 +170,19 @@ pub fn page(slug: &str) -> Response {
 
 /// The page around the text, in the landing page's style.
 pub(crate) const TEMPLATE: &str = include_str!("../web/docs.html");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The site's pages name no page of the documentation that is not served.
+    #[test]
+    fn every_link_of_the_site_into_the_docs_has_a_page() {
+        for (name, html) in [("landing", include_str!("../web/landing.html")), ("app", include_str!("../web/app.html")), ("index", include_str!("../web/index.html")), ("terms", include_str!("../web/terms.html"))] {
+            for link in html.split("href=\"/docs/").skip(1) {
+                let page = link.split(['"', '#', '?']).next().unwrap_or("").trim_end_matches(".md");
+                assert!(PAGES.iter().any(|(slug, ..)| *slug == page), "{name} links to /docs/{page}");
+            }
+        }
+    }
+}

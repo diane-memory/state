@@ -161,7 +161,9 @@ included, and you get:
 
 - the branches that merge cleanly all together, and in what order;
 - those that collide, with which branch or with the base itself, and on what files;
-- those that bring nothing new, because another branch or the base already has it all.
+- those that bring nothing new, because another branch or the base already has it all;
+- those that merge cleanly and break each other: one removed a function, gave it one more argument or
+  changed the field of a type, and another has code that was written for the old one.
 
 The repository is only read: the trial's objects go to a temporary folder that is removed at the
 end. It does not fetch, so it says how old the last fetch is. Branches without a worktree count for
@@ -169,7 +171,38 @@ end. It does not fetch, so it says how old the last fetch is. Branches without a
 text, not that the tests pass. It works with git 2.31 or newer (before 2.38 each trial
 merge takes a little longer), and needs no running daemon.
 
-The daemon makes the same check by itself for every worktree against its base, whenever either of
+#### Branches that break each other
+
+Nothing has to have watched the branches being made: hooks and a daemon are not needed, and no agent and
+no token is spent. Each branch is held against each other one that merges cleanly with it, and against what
+the base got since the branch was begun. So before a wave is merged it shows which of its branches do not go
+together, and after it is merged (`--base` names where) which of the waiting ones have to follow. With
+`--json` they are in `breaks`:
+
+```json
+{ "severity": "high", "branch": "orders", "file": "app/src/orders.rs", "with": "users",
+  "changed": "core/src/user.rs", "why": "still uses `find`",
+  "change": "removed `pub fn find(id: u32) -> Option<User>`", "gone": false,
+  "removed": ["pub fn find(id: u32) -> Option<User>"], "added": [] }
+```
+
+- `with`: the branch that changed something, or the base. `file` is the one of `branch` that needs it as it was.
+- `high`: names prove it. An export that is nowhere any more, a number of arguments that does not fit, and
+  in Rust the field of a type that was removed or that is missing.
+- `check`: something the file uses changed, and names do not show whether it still fits, such as the new
+  type of a field. Often it does fit.
+
+It reads TypeScript, JavaScript, Python, Rust and Go, by names: no type is worked out and nothing runs. It does not
+see a change of behaviour, what goes through data, or what a branch breaks in code that no other branch
+touched, which its own tests show. Pairs that collide in git are not compared, nor branches beyond the 60
+last touched; `compared` says how many pairs there were with a change of an API in them.
+
+How far to trust it (2026-12-25): of 622 such breaks planted in seven repositories it found 618, 425 of
+them as `high`. Held against ten commits' work at a time, 282 times, 80,000 files that had gone on unchanged gave
+22 different `high` ones: 20 were scripts that a move had really broken, 2 were wrong. `check` came up 270
+times there. Among 987 past moments of agents' branches under way in five repositories it named nothing.
+
+The daemon makes the same check of the text by itself for every worktree against its base, whenever either of
 them moves. The agent on a branch that starts to collide is told the files, and the
 [Branches](dashboard.md#branches) page shows it. "The base" is what this machine last fetched: set
 `STATE_GIT_FETCH` to keep it fresh.
