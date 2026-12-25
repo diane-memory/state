@@ -171,8 +171,7 @@ pub fn outcome(engine: &Engine, agent: &str, cmd: &str, cwd: &str, input: &Value
     }
     let text = |k: &str| resp[k].as_str().unwrap_or("");
     let out = output(resp);
-    let said = ["exit_code", "exitCode"].iter().find_map(|k| resp[*k].as_i64().or(resp["metadata"][*k].as_i64()));
-    let exit = said.or_else(|| text("error").strip_prefix("Exit code ")?.lines().next()?.trim().parse().ok());
+    let exit = exit_code(resp).or_else(|| text("error").strip_prefix("Exit code ")?.lines().next()?.trim().parse().ok());
     // (Claude Code tells of a command that failed in a hook of its own)
     let exit = exit.or((resp["stdout"].is_string() && resp["error"].is_null()).then_some(0));
     let last = i + 1 == ran.len();
@@ -240,6 +239,11 @@ fn sealed(command: &str, error: &str) -> (String, String) {
     let known = |w: &str| CHECKS.contains(&w) || QUIET.contains(&w) || WIDER.contains(&w) || w == "run";
     let words: Vec<String> = command.split(' ').enumerate().map(|(i, w)| if i == 0 { base(w).to_string() } else if known(w) { w.to_string() } else { print(w) }).collect();
     (words.join(" "), if error.is_empty() || sums_up(error) { String::new() } else { print(error) })
+}
+
+/// The exit status that a tool's answer names.
+pub(crate) fn exit_code(resp: &Value) -> Option<i64> {
+    ["exit_code", "exitCode"].iter().find_map(|k| resp[*k].as_i64().or(resp["metadata"][*k].as_i64()))
 }
 
 /// All that a command printed, as a tool's answer has it.

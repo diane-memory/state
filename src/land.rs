@@ -119,11 +119,11 @@ pub fn land(dir: &str, check: Option<String>, into: Option<String>, push: bool, 
 
 impl Landing {
     fn sha(&self, of: &str) -> Option<String> {
-        git(&self.root, &["rev-parse", "--verify", "--quiet", &format!("{of}^{{commit}}")]).map(|s| s.trim().to_string())
+        crate::git::commit_of(&self.root, of)
     }
 
     fn base(&self, a: &str, b: &str) -> Option<String> {
-        git(&self.root, &["merge-base", a, b]).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+        crate::git::common(&self.root, a, b)
     }
 
     fn contains(&self, a: &str, b: &str) -> bool {

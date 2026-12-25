@@ -737,27 +737,9 @@ fn git_work(engine: &Engine, cmd: &str, cwd: &str) -> Option<(String, String)> {
 
 /// All such commands of the line, each with the folder it is called in.
 fn git_verbs(cmd: &str, cwd: &str) -> Vec<(String, std::path::PathBuf)> {
-    let mut out = vec![];
-    for (dir, c) in commands_in(cmd, cwd) {
-        let mut words = shell::run(&c.words).iter().map(|w| w.as_str());
-        if words.next() != Some("git") {
-            continue;
-        }
-        let mut at = dir;
-        while let Some(w) = words.next() {
-            match w {
-                "-C" => at.extend(words.next()),
-                "-c" => drop(words.next()),
-                "add" | "commit" | "status" | "stash" | "checkout" | "switch" | "restore" | "reset" | "clean" => {
-                    out.push((w.into(), at));
-                    break;
-                }
-                w if w.starts_with('-') => {}
-                _ => break,
-            }
-        }
-    }
-    out
+    const VERBS: &[&str] = &["add", "commit", "status", "stash", "checkout", "switch", "restore", "reset", "clean"];
+    let calls = |(dir, c): (std::path::PathBuf, shell::Command)| shell::git_call(&dir, &c.words).filter(|(_, verb, _)| VERBS.contains(verb)).map(|(at, verb, _)| (verb.to_string(), at));
+    commands_in(cmd, cwd).into_iter().filter_map(calls).collect()
 }
 
 /// The folder where a command runs the project's code or checks it, so that it can fail for what

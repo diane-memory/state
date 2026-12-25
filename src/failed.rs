@@ -2,7 +2,7 @@
 //! words and the files it names. The exit code tells little: agents pipe their tests into `tail`, or
 //! run them in a script of their own that goes on.
 
-use crate::broken::{output, sums_up};
+use crate::broken::{exit_code, output, sums_up};
 use crate::shell::{commands_in, reads, run, Command};
 use serde_json::Value;
 
@@ -59,9 +59,8 @@ pub fn of(cmd: &str, cwd: &str, resp: &Value, root: &str) -> Option<Failed> {
         return None;
     }
     let out = output(resp);
-    let exit = ["exit_code", "exitCode"].iter().find_map(|k| resp[*k].as_i64().or(resp["metadata"][*k].as_i64()));
     let mut f = read(&out, root);
-    f.sure |= resp["error"].is_string() || exit.is_some_and(|n| n != 0) || resp["is_error"] == true;
+    f.sure |= resp["error"].is_string() || exit_code(resp).is_some_and(|n| n != 0) || resp["is_error"] == true;
     Some(f)
 }
 

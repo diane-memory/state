@@ -193,11 +193,11 @@ struct Landed {
 
 impl Job {
     fn sha(&self, of: &str) -> Option<String> {
-        git(&self.root, &["rev-parse", "--verify", "--quiet", &format!("{of}^{{commit}}")]).map(|s| s.trim().to_string())
+        crate::git::commit_of(&self.root, of)
     }
 
     fn base(&self, a: &str, b: &str) -> Option<String> {
-        git(&self.root, &["merge-base", a, b]).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+        crate::git::common(&self.root, a, b)
     }
 
     /// What there is to say, each with its severity.

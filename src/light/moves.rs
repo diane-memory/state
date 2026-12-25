@@ -2,9 +2,9 @@
 //! for, and what a command line says of a push, which leaves no word there when it is refused.
 
 use crate::git::git_dir;
-use crate::shell::{base, commands_in, run};
+use crate::shell::{base, commands_in, git_call, run};
 use std::io::{Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// One line of a worktree's reflog.
 #[derive(Clone, Debug, PartialEq)]
@@ -134,7 +134,7 @@ pub fn line(text: &str, cwd: &str, is_check: impl Fn(&crate::shell::Command) -> 
             out.lands = true;
             continue;
         }
-        let Some((dir, verb, args)) = verb(&dir, run(&c.words)) else { continue };
+        let Some((dir, verb, args)) = git_call(&dir, &c.words) else { continue };
         if verb == "push" {
             out.pushes.extend(push(dir, &args));
         } else if MOVES.contains(&verb) {
@@ -152,24 +152,6 @@ fn is_land(words: &[String]) -> bool {
 /// Whether a command line runs `state land`.
 pub fn lands(text: &str) -> bool {
     text.contains("land") && commands_in(text, "/").iter().any(|(_, c)| is_land(&c.words))
-}
-
-/// The folder, the verb and the arguments of a git command.
-fn verb<'a>(dir: &Path, words: &'a [String]) -> Option<(PathBuf, &'a str, Vec<&'a str>)> {
-    let mut words = words.iter().map(String::as_str);
-    if base(words.next()?) != "git" {
-        return None;
-    }
-    let mut dir = dir.to_path_buf();
-    while let Some(w) = words.next() {
-        match w {
-            "-C" => dir.push(words.next()?),
-            "-c" | "--git-dir" | "--work-tree" => drop(words.next()),
-            w if w.starts_with('-') => {}
-            w => return Some((dir, w, words.collect())),
-        }
-    }
-    None
 }
 
 fn push(dir: PathBuf, args: &[&str]) -> Option<Push> {
