@@ -16,6 +16,7 @@ const PAGES: &[(&str, &str, &str)] = &[
     ("agents", "Use", include_str!("../docs/agents.md")),
     ("operator", "Use", include_str!("../docs/operator.md")),
     ("dashboard", "Use", include_str!("../docs/dashboard.md")),
+    ("case-twelve-agents", "Field tests", include_str!("../docs/case-twelve-agents.md")),
     ("use-case-four-agents", "Field tests", include_str!("../docs/use-case-four-agents.md")),
     ("case-fifty-agents", "Field tests", include_str!("../docs/case-fifty-agents.md")),
     ("scale", "Field tests", include_str!("../docs/scale.md")),

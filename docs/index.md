@@ -20,9 +20,10 @@ agent, or the dashboard.
 
 ## Field tests
 
+- [Twelve agents, one set of rules](case-twelve-agents.md) — the same team with State and without: 64 of 64 hidden checks against 55, for less money.
 - [Four agents, one game](use-case-four-agents.md) — Claude Code, Codex, Grok Build and Antigravity build a game together through State, with a handoff in 48 seconds.
 - [Fifty agents, one shop](case-fifty-agents.md) — fifty Claude Code agents build one service on one branch: 74 tasks in four minutes for 88 cents, every test passing; every transcript and commit is in one repository.
-- [100 agents at once](scale.md) — one State on one machine answers every agent's step in under 10 ms, and stays about a tenth of what they read.
+- [100 agents at once](scale.md) — one State on one machine answers every agent's step in under 10 ms, and takes about 3,300 tokens of an agent's context.
 
 ## Reference
 

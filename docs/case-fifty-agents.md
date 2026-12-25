@@ -47,8 +47,8 @@ From run 2:
   > src/client/api.js is free now (claude · r8 no longer holds it). Claim it before editing.
 
   These runs used the old lock policy. A lock on a code file no longer keeps anyone out, because
-  git merges code; locks now bind only on what git cannot merge. A harder case showed the old
-  policy costing the team work: see [State against no State](scale.md#state-against-no-state).
+  git merges code; locks now bind only on what git cannot merge
+  ([How locks are enforced](agents.md#how-pause-freeze-and-locks-are-enforced)).
 - When one agent changed what a shared file exports, the agents whose files import it heard
   about it, with the change itself:
   > claude · r1 changed the public API of src/shipments/store.js on branch main (not merged into
@@ -70,12 +70,12 @@ From run 2:
 | A task done by two agents | 0 | 1 | 0 |
 | Tasks left with an agent that was gone | 1, blocking 42 others | 0 (11 handed back) | 0 (3 handed back) |
 | "Edited a file someone locked" | 12, nearly all false | 12, some real | 0 |
-| State's share of fresh context, median (max) | 11.5% (24%) | 9% (20%) | 10% (19.5%) |
+| State's text, in percent of what the agent's tools returned, median (max) | 11.5% (24%) | 9% (20%) | 10% (19.5%) |
 | Last task done | after 26 min | after 26 min | after 4 min |
 
-A task done cost about a cent and a half. The same agents without State, at run 2's cap, did 89
-tasks for $1.51: on a job this simple, State did not make the team faster. Where it did make a
-difference is in [State against no State](scale.md#state-against-no-state).
+A task done cost less than a cent and a half. These runs show that fifty agents can work on one branch at
+once. What State adds to a team, measured against the same team without it, is in
+[Twelve agents, one set of rules](case-twelve-agents.md).
 
 No run emptied the backlog. The agents stopped on their own, most after spending one to three
 cents, and in their last messages they name the budget ("I'm also near my $0.05 budget") or the
