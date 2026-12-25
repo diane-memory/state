@@ -69,6 +69,8 @@ struct Landing {
     ran: bool,
     /// the commit that passed it, and the branch as it is since: that commit, or it with merges made here
     stands: Option<(String, String)>,
+    /// how often the branch got commits while its check ran
+    moved: u32,
 }
 
 /// What keeps the target where it is.
@@ -111,7 +113,7 @@ pub fn land(dir: &str, check: Option<String>, into: Option<String>, push: bool, 
     let light = !off() && !off_here(&root);
     let mut passed = [seen.passed, own.passed].concat();
     passed.sort_by_key(|p| p.ts);
-    let mut l = Landing { root, branch, target, remote, common, check, passed, update_folder, light, ran: false, stands: None };
+    let mut l = Landing { root, branch, target, remote, common, check, passed, update_folder, light, ran: false, stands: None, moved: 0 };
     l.go()
 }
 
@@ -356,6 +358,10 @@ impl Landing {
         self.ran = true;
         // (without a reflog nothing else tells it)
         self.stands = Some((head.to_string(), head.to_string()));
+        self.moved += u32::from(self.sha("HEAD").as_deref() != Some(head));
+        if self.moved == 3 {
+            return Err(format!("Your branch got new commits during the check, {} times now. Nothing was moved. Run this again when nothing commits to it, the check neither.", self.moved));
+        }
         self.passed.push(Passed::now(&self.root, &check.command, head));
         Known { check: None, passed: self.passed.iter().rev().take(1).cloned().collect() }.leave(&self.root, Known::CHECKED);
         Ok(())

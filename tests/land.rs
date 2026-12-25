@@ -557,3 +557,14 @@ fn a_submodule_that_moved_concerns_everybody_and_is_not_to_be_committed_back() {
     let (ok, text) = s.lands("ben", &["--check", "test $(cat lib/l) = 2"]);
     assert!(ok && text.contains("The check passed on the merged state."), "{text}");
 }
+
+/// A check that makes commits, or somebody who goes on working in the folder.
+#[test]
+fn a_branch_that_moves_during_each_check_is_given_up() {
+    let s = Shop::new("restless", &["ben"]);
+    s.commit("ben", "b.py", "def b():\n    return 1\n");
+    let main = s.main();
+    let (ok, text) = said(ends(s.land("ben", &["--check", &format!("{RUNS}; [ $(wc -l < ../runs) -lt 9 ] || exit 1; git commit -q --allow-empty -m more")])));
+    assert!(!ok && text.contains("got new commits during the check"), "{text}");
+    assert_eq!((s.main(), runs(&s)), (main, 3));
+}
