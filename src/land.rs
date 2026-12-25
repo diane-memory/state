@@ -14,7 +14,6 @@ use crate::light::judge::{judge, Change, Verdict};
 use crate::light::passed::{Check, Known, Passed};
 use crate::light::{off, off_here, tell};
 use crate::model::Ms;
-use crate::replies::plural;
 use crate::usage::fail;
 use crate::words::{name, quote_to};
 use std::fs::File;
@@ -312,7 +311,7 @@ impl Landing {
             return Need::Nothing(format!("Nothing else had landed {since}.{unseen}"));
         }
         let commits = tell::commits(&self.root, &from, tip);
-        let came = format!("{} landed on {} {since}.", plural(commits.len().max(1), "commit"), self.target);
+        let came = format!("{} landed on {} {since}.", tell::number(&commits), self.target);
         if !self.light {
             return Need::Check(came);
         }

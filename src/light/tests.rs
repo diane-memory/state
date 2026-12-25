@@ -279,6 +279,20 @@ fn what_was_not_read_is_not_green() {
     assert_eq!((of("locks", "ben"), of("ben", "locks")), (lock(true), lock(false)));
 }
 
+/// More commits than are read one by one: their number is not made up, and none is blamed that may not be it.
+#[test]
+fn of_very_many_commits_it_says_what_it_knows() {
+    let t = Team::new("very-many", &["ana", "ben"]);
+    t.put("ben", "report.py", "from shop import total\n\n\ndef report(orders):\n    return total(orders)\n");
+    t.run("ben", "git add -A && git commit -qm report");
+    t.put("ana", "shop.py", &SHOP.replace("sum(items)", "0"));
+    t.sh("ana", "git commit -qam zero; h=$(git rev-parse HEAD); for i in $(seq 210); do h=$(git commit-tree -p $h -m $i HEAD^{tree}); done; git reset -q --hard $h");
+    t.put("ana", "shop.py", &SHOP.replace("sum(items)", "0").replace("items[0]", "items[-1]"));
+    t.sh("ana", "git commit -qam last && git push -q . HEAD:main");
+    let said = t.run("ben", "git merge -q --no-edit main");
+    assert!(said.starts_with("[check] main brought 200 commits or more. It changes total(); your report() uses it."), "{said}");
+}
+
 /// What a link leads to and which commit a submodule is at are no text that could be read for names.
 #[test]
 fn a_link_or_a_submodule_that_changed_is_not_green() {

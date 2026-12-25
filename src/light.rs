@@ -21,7 +21,7 @@ use crate::broken::Outcome;
 use crate::engine::Engine;
 use crate::git::{base_branch, git, git_busy};
 use crate::model::*;
-use crate::replies::{first, plural};
+use crate::replies::first;
 use crate::words::name;
 use judge::{judge, Change, Verdict};
 use moves::{Line, Move, What};
@@ -281,7 +281,7 @@ impl Job {
             branches.extend(self.branch(sha, of).filter(|b| !branches.contains(b)));
         }
         let from = if branches.is_empty() { String::new() } else { format!(" ({})", first(&branches, 5, ", ")) };
-        format!("{}{from}", plural(commits.len().max(1), "commit"))
+        format!("{}{from}", tell::number(commits))
     }
 
     /// What the step brought in; None: nothing that is here.

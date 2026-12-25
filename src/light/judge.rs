@@ -644,10 +644,11 @@ fn compare(theirs: &Side, mine: &Side) -> Vec<Meeting> {
     out
 }
 
-/// Which of these commits, the last one first, altered what a meeting is about.
-pub fn altered_by<'a>(root: &str, commits: impl Iterator<Item = &'a str>, m: &Meeting) -> Option<&'a str> {
+/// Which of these commits, the last one first, altered what a meeting is about. `all`: there are no others, so
+/// a single one is it.
+pub fn altered_by<'a>(root: &str, commits: impl Iterator<Item = &'a str>, m: &Meeting, all: bool) -> Option<&'a str> {
     let commits: Vec<&str> = commits.take(12).collect();
-    if commits.len() < 2 {
+    if commits.is_empty() || all && commits.len() == 1 {
         return commits.first().copied();
     }
     let spec = |c: &str, before: bool| format!("{c}{}:{}", if before { "^" } else { "" }, m.file);

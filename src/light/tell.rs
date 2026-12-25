@@ -3,15 +3,24 @@
 
 use super::judge::{altered_by, How, Meeting, Verdict};
 use crate::git::{git, short_sha};
+use crate::replies::plural;
 use crate::words::name;
 use std::collections::BTreeSet;
 
 /// A commit and the files it changed.
 pub type Commit = (String, BTreeSet<String>);
 
+/// So many commits are looked at one by one, the last ones.
+const MOST: usize = 200;
+
+/// "3 commits"
+pub fn number(commits: &[Commit]) -> String {
+    format!("{}{}", plural(commits.len().max(1), "commit"), if commits.len() < MOST { "" } else { " or more" })
+}
+
 /// The commits between the two, the last one first.
 pub fn commits(root: &str, from: &str, to: &str) -> Vec<Commit> {
-    let out = git(root, &["log", "--no-merges", "--no-renames", "--format=%x1e%H", "--name-only", "-z", "-n", "200", &format!("{from}..{to}")]).unwrap_or_default();
+    let out = git(root, &["log", "--no-merges", "--no-renames", "--format=%x1e%H", "--name-only", "-z", "-n", &MOST.to_string(), &format!("{from}..{to}")]).unwrap_or_default();
     out.split('\u{1e}').filter_map(|rec| {
         let (sha, files) = rec.split_once('\0').unwrap_or((rec, ""));
         let sha = sha.trim();
@@ -39,7 +48,7 @@ pub fn concern(root: &str, verdict: &Verdict, commits: &[Commit], who: impl Fn(&
 fn meets(root: &str, m: &Meeting, commits: &[Commit], who: impl Fn(&str) -> Option<String>) -> String {
     let theirs = if m.how == How::IAltered { &m.user_file } else { &m.file };
     let touched = commits.iter().filter(|(_, files)| files.contains(theirs)).map(|(sha, _)| sha.as_str());
-    let who = altered_by(root, touched, m).map(|sha| who(sha).unwrap_or_else(|| short_sha(sha).to_string()));
+    let who = altered_by(root, touched, m, commits.len() < MOST).map(|sha| who(sha).unwrap_or_else(|| short_sha(sha).to_string()));
     let (what, user) = (name(&m.what, 100), if m.user.is_empty() { name(&m.user_file, 200) } else { name(&m.user, 100) });
     let by = |verb: &str| who.as_ref().map(|w| format!("{w} {verb}"));
     match m.how {
