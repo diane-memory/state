@@ -49,5 +49,7 @@ Every page is available as markdown; fetch these instead of the HTML:
 - __BASE__/docs/configuration.md
 - __BASE__/docs/self-host.md
 - __BASE__/docs/security.md
+- __BASE__/docs/case-with-and-without.md (the same tasks with State and without, measured)
+- __BASE__/docs/case-twelve-agents.md
 - __BASE__/docs/scale.md
 - __BASE__/docs/case-fifty-agents.md

@@ -329,7 +329,7 @@ footer .ei-time { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; col
       <details><summary>Which agents does it work with?<span class="pm" aria-hidden="true"></span></summary><p class="muted">Claude Code, Codex, Antigravity and Grok Build (formerly Cursor) get hooks and an MCP server, so they report what they do and hear news on every step. Anything else that speaks MCP, including agents in the cloud, joins through the MCP server.</p></details>
       <details><summary>Do my agents have to work differently?<span class="pm" aria-hidden="true"></span></summary><p class="muted">No. Hooks report what they do, and news lands in their context by itself. The tools are there for when an agent wants to lock a file, record a decision or ask a question.</p></details>
       <details><summary>What leaves my machine?<span class="pm" aria-hidden="true"></span></summary><p class="muted">Locally, nothing. With a cloud workspace: file paths and imports, each file's public API, git status and commit messages, the first line of each prompt, plan steps, and what agents write to State. Never file contents or transcripts. <code>STATE_WITHHOLD</code> keeps goals, plans, commit messages or API signatures on your machine. <a href="/docs/security">The full list</a>.</p></details>
-      <details><summary>Does it hold up with 100 agents?<span class="pm" aria-hidden="true"></span></summary><p class="muted">Yes, measured: 100 agents on one machine or across a cloud server and four edges, p99 under 10 ms per tool call, no hook timed out, about 60 MB. Fifty real agents building one service on one branch did 74 of 113 tasks for about a dollar, with every test on main passing, and State was about a tenth of what they read (<a href="/docs/case-fifty-agents">the case, with every transcript</a>). <a href="/docs/scale">The numbers and how to reproduce them</a>.</p></details>
+      <details><summary>Does it hold up with 100 agents?<span class="pm" aria-hidden="true"></span></summary><p class="muted">Yes, measured: 100 agents on one machine or across a cloud server and four edges, p99 under 10 ms per tool call, no hook timed out, about 60 MB. Fifty real agents building one service on one branch did 74 of 113 tasks for about a dollar, with every test on main passing (<a href="/docs/case-fifty-agents">the case, with every transcript</a>). State took about 3,300 tokens of a real agent's context in later runs, 1.7% of a 200,000-token window. <a href="/docs/scale">The numbers and how to reproduce them</a>.</p></details>
       <details><summary>Can a lock actually stop an agent?<span class="pm" aria-hidden="true"></span></summary><p class="muted">Yes, at the agent's hook: edits and shell commands that write a locked or frozen file are refused, and the agent is told who holds it. A script that writes the file on its own is caught right after and flagged to both agents. Locks free themselves when their owner stops working.</p></details>
     </div>
   </section>
@@ -365,6 +365,8 @@ footer .ei-time { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; col
         <li><a href="/llms.txt">llms.txt</a></li>
         <li><a href="/docs/agents">Agent guide</a></li>
         <li><a href="/install.sh">install.sh</a></li>
+        <li><a href="/docs/case-with-and-without">Case: the same agents, with State and without</a></li>
+        <li><a href="/docs/case-twelve-agents">Case: 12 agents, with and without State</a></li>
         <li><a href="/docs/case-fifty-agents">Case: 50 agents</a></li>
       </ul></div>
       <div><h4>Trust</h4><ul>
