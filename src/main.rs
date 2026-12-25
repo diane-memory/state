@@ -78,6 +78,7 @@ mod history;
 mod hooks;
 mod housekeeping;
 mod hub;
+mod light;
 mod linescan;
 mod localauth;
 mod look;
@@ -342,6 +343,9 @@ fn value(days: f64) {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|c| c == light::BY_HAND) {
+        return light::by_hand(&args[1..]);
+    }
     usage::check(&args);
     let Some((command, args)) = args.split_first() else { return };
     let arg = |i: usize| args.get(i).map(String::as_str);

@@ -807,7 +807,7 @@ pub struct Conflict {
     pub check: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Notification {
     pub id: String,
     pub agent: String,

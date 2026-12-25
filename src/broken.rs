@@ -39,7 +39,7 @@ const QUIET: &[&str] = &["-q", "--quiet", "-v", "--verbose", "--no-fail-fast"];
 const WIDER: &[&str] = &["--workspace", "--all", "--all-targets", "--all-features", "--features", "--release", "-race", "./..."];
 
 /// The command, if it tests or builds the code, without what does not change its result.
-fn check(command: &Command) -> Option<String> {
+pub fn check(command: &Command) -> Option<String> {
     let words: Vec<&str> = runs_code(&command.words)?.iter().map(String::as_str).collect();
     let says = |w: &&str| w.to_ascii_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).any(|t| CHECKS.contains(&t));
     // (code given on the command line is not the project's, nor is a package that is fetched)
@@ -205,7 +205,7 @@ fn program(command: &str) -> &str {
 /// Whether `failed` passes too when `passed` does: the same command, or a wider one (`cargo test`
 /// for `cargo test cart`, not for `cargo test --workspace`). Tests of a compiled language that pass
 /// were built.
-fn covers(passed: &str, failed: &str) -> bool {
+pub fn covers(passed: &str, failed: &str) -> bool {
     if passed == failed || program(passed) != program(failed) {
         return passed == failed;
     }

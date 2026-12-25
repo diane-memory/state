@@ -235,6 +235,9 @@ impl Step<'_> {
         }
         if self.command.is_some() || self.paths.iter().any(|(_, write)| *write) {
             let places = self.places(&writes);
+            if self.command.is_some() {
+                crate::light::watch(self.engine, &places);
+            }
             self.engine.live.lock().unwrap().ran.begin(&self.agent, self.call_id(), places, self.command.clone(), resources, now_ms());
         }
         let warn = if warn.is_empty() { String::new() } else { format!("[state] {}", warn.join(" ")) };
@@ -273,7 +276,12 @@ impl Step<'_> {
         }
         // a command may write anything, a patch more than it names: the scan compares the folder
         if self.command.is_some() || self.tool == "apply_patch" {
-            self.places(&self.would_write()).iter().for_each(|at| engine.request_scan(at));
+            let places = self.places(&self.would_write());
+            places.iter().for_each(|at| engine.request_scan(at));
+            if let Some(command) = &self.command {
+                let step = crate::light::Step { agent: &self.agent, cwd: self.cwd, command, response: self.response, checked: checked.as_ref(), places: &places, hold: self.hold };
+                crate::light::after(engine, &step);
+            }
         }
         if self.failure.is_some() {
             // (a plan that was refused is no plan)

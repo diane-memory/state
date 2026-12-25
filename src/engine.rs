@@ -174,6 +174,8 @@ pub struct Live {
     pub ran: crate::steps::Steps,
     /// worktree -> tests and builds that ran there since its last scan (see broken.rs)
     pub checks: HashMap<String, Vec<crate::broken::Outcome>>,
+    /// worktree -> what the green light remembers of it (light.rs)
+    pub lights: HashMap<String, Arc<std::sync::Mutex<crate::light::Seat>>>,
     /// folder and HEAD (or a commit) -> which commits its history has, and when HEAD had moved last
     pub reach: HashMap<String, (Ms, HashMap<String, bool>)>,
     /// agent -> notices this machine gives it itself, connected to a cloud (which takes none from it)
@@ -1013,6 +1015,7 @@ impl Engine {
     pub fn forget_worktree(&self, wt: &str) {
         self.index.write().unwrap().forget(wt);
         self.trials.lock().unwrap().remove(wt);
+        self.live.lock().unwrap().lights.remove(wt);
         self.git_cache.lock().unwrap().remove(&self.real(wt));
         self.remote_git.lock().unwrap().retain(|_, i| i.toplevel != wt);
         if let Some(f) = self.follower.lock().unwrap().as_ref() {
