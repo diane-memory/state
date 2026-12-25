@@ -130,7 +130,7 @@ impl Team {
     }
 }
 
-const LAND: &str = "in one step: it merges, checks again only if what landed concerns your branch, and moves main at once. (State has not seen your check pass here: add --check 'its command'.)";
+const LAND: &str = "in one step: it merges, checks again only if what landed concerns your branch, and moves main at once. Add --check 'the command that checks your work': State has seen none pass here yet.";
 
 #[test]
 fn what_came_meets_the_branch() {
@@ -368,152 +368,115 @@ fn a_project_may_switch_it_off() {
     assert_eq!(t.run("ben", "git merge -q --no-edit main"), "");
 }
 
-const WAY: &str = " land` merges, checks again only if what landed concerns your branch, and moves main in one step.";
-
 impl Team {
-    /// `w` commits something: what it hears of the way onto main.
-    fn commits(&self, w: &str) -> String {
-        let n = self.engine.metrics.hooks.load(std::sync::atomic::Ordering::Relaxed);
-        self.put(w, &format!("{w}{n}.py"), "x = 1\n");
-        self.step(w, "git add -A && git commit -qm work").lines().filter(|l| l.contains("When this is ready")).collect()
-    }
-
-    /// The moves of main that State saw agents make: whether each was the remote's.
-    fn ways(&self) -> Vec<bool> {
-        let kept = super::ways::load(&self.engine.dir);
-        kept.values().flat_map(|w| &w.moved).map(|m| m.remote).collect()
-    }
-
     /// A remote `origin`, whose main is where main is here.
     fn remote(&self) {
         let (ok, said) = self.sh("main", "git init -q --bare -b main ../origin.git && git remote add origin ../origin.git && git push -q origin main && git fetch -q && git remote set-head origin main");
         assert!(ok, "{said}");
     }
-}
 
-/// Agents that all land on `main` here: from the second landing agent on each hears of `state land` before it has
-/// merged and checked for nothing.
-#[test]
-fn a_commit_where_agents_land_says_how() {
-    let t = Team::new("way", &["ana", "ben", "cleo", "dora"]);
-    assert_eq!(t.commits("ben"), "", "three others are at work, and nobody knows how work gets onto main here");
-    t.commits("ana");
-    t.step("ana", "git merge -q --no-edit main; git push . HEAD:main 2>&1 | tail -1");
-    assert_eq!(t.ways(), [false], "a daemon that starts anew has it, too");
-    let said = t.commits("ben");
-    assert!(said.starts_with("[fyi] When this is ready for main: `") && said.ends_with(WAY), "{said}");
-    assert_eq!(t.commits("ben"), "", "once");
-    // who has used it knows; and it is a landing, too
-    let (done, _) = t.lands_by_command("ben", Some("true"));
-    assert!(done.is_ok(), "{done:?}");
-    assert_eq!(t.ways(), [false, false]);
-    t.hook("cleo", "PostToolUse", json!({"tool_name": "Bash", "tool_input": {"command": "state land --help"}, "tool_response": {"stdout": ""}}));
-    assert_eq!(t.commits("cleo"), "");
-    // a commit on main itself is none on a branch of its own, and uses nothing up
-    t.sh("dora", "git checkout -q --ignore-other-worktrees main");
-    assert_eq!(t.commits("dora"), "");
-    t.sh("dora", "git checkout -q dora");
-    assert!(t.commits("dora").ends_with(WAY));
-
-    // two: when the other has just landed. Alone, or a day later, not
-    let ago = |t: &Team, minutes: i64| t.engine.live.lock().unwrap().ways.values_mut().flat_map(|w| &mut w.moved).for_each(|m| m.ts -= minutes * 60_000);
-    for (minutes, told) in [(0, true), (20, false)] {
-        let two = Team::new("way-two", &["ana", "ben"]);
-        two.lands("ana", "a.py", "x = 1\n");
-        ago(&two, minutes);
-        assert_eq!(two.commits("ben").is_empty(), !told, "{minutes}");
-        assert_eq!(two.commits("ana"), "", "it was the only one");
+    /// The server's hook for pushes from here on.
+    fn on_push(&self, script: &str) {
+        let hook = self.tmp.join("origin.git/hooks/pre-receive");
+        std::fs::write(&hook, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::process::Command::new("chmod").arg("+x").arg(&hook).status().unwrap();
     }
-    let old = Team::new("way-old", &["ana", "ben", "cleo", "dora"]);
-    old.lands("ana", "a.py", "x = 1\n");
-    ago(&old, 25 * 60);
-    assert_eq!(old.commits("ben"), "");
-    let off = Team::new("way-off", &["ana", "ben", "cleo"]);
-    off.lands("ana", "a.py", "x = 1\n");
-    off.sh("main", "git config state.light off");
-    assert_eq!(off.commits("ben"), "");
+
+    fn work(&self, w: &str) {
+        let n = self.engine.metrics.hooks.load(std::sync::atomic::Ordering::Relaxed);
+        self.put(w, &format!("{w}{n}.py"), "x = 1\n");
+        self.step(w, "git add -A && git commit -qm work");
+    }
 }
 
-/// A project that goes by pull requests: agents push their branches, the server or a human merges.
+/// A project that goes by pull requests: agents push their branches, the server merges. Nobody tries to push to
+/// main, so nobody hears of a way there, however often a push of a branch is refused.
 #[test]
 fn where_work_goes_by_pull_requests_nothing_is_named() {
-    let t = Team::new("way-pull", &["ana", "ben", "cleo", "dora"]);
+    let t = Team::new("pulls", &["ana", "ben", "cleo"]);
     t.remote();
+    let mut said = String::new();
     for w in ["ana", "ben", "cleo"] {
-        assert_eq!(t.commits(w), "");
-        t.step(w, &format!("git push -q -u origin {w} 2>&1; git push origin HEAD:refs/heads/{w}-again 2>&1"));
-        // the server merges it, and the next fetch has that; or the human does it in the main folder, and pushes
-        let (ok, said) = match w {
-            "ana" => t.sh("main", "git clone -q ../origin.git ../server && cd ../server && git merge -q --no-edit origin/ana && git push -q"),
-            "ben" => t.sh("main", "git checkout -q main && git pull -q --no-edit origin main && git merge -q --no-edit ben && git push -q origin main && git checkout -q --detach"),
-            _ => (true, String::new()),
-        };
-        assert!(ok, "{said}");
-        // (nothing to push any more: also with main's name in it)
-        t.step(w, "git fetch -q; git push origin HEAD:main 2>&1 | tail -1".replace("HEAD:main", if w == "ana" { "origin/main:main" } else { w }).as_str());
-        assert_eq!(t.commits("dora"), "");
+        t.work(w);
+        said += &t.step(w, &format!("git push -q -u origin {w} 2>&1"));
+        t.sh("main", &format!("rm -rf ../server && git clone -q ../origin.git ../server && cd ../server && git merge -q --no-edit origin/{w} && git push -q && git checkout -q {w} && git commit -q --allow-empty -m review && git push -q"));
+        t.work(w);
+        let refused = t.step(w, &format!("git push origin {w} 2>&1"));
+        said += &refused;
+        said += &t.step(w, "git fetch -q; git pull -q --no-rebase --no-edit; git push -q 2>&1");
     }
-    assert!(t.ways().is_empty());
+    assert!(!said.contains(" land"), "{said}");
 }
 
 /// The server keeps pushes off main: once it said so, `state land` is named here no more, and it does not try twice.
 #[test]
 fn a_protected_branch_is_none_to_land_on() {
-    let t = Team::new("way-rule", &["ana", "ben", "cleo", "dora", "emil"]);
+    let rule = "echo x >> tries\nwhile read old new ref; do [ $ref = refs/heads/main ] && { echo 'Changes must be made through a pull request.' >&2; exit 1; }; done\nexit 0";
+    let behind = |t: &Team, w: &str| t.sh("main", &format!("rm -rf ../server && git clone -q ../origin.git ../server && cd ../server && git commit -q --allow-empty -m {w} && git -c receive.x=1 push -q"));
+    // it is `state land` that meets the rule
+    let t = Team::new("rule", &["ana", "ben", "cleo"]);
     t.remote();
-    t.commits("ana");
-    t.step("ana", "git push origin HEAD:main 2>&1");
-    assert_eq!(t.ways(), [true]);
-    let said = t.commits("ben");
-    assert!(said.ends_with(&WAY.replace("land`", "land --push`")), "it was the remote's: {said}");
-    // from here on it takes none
-    let hook = t.tmp.join("origin.git/hooks/pre-receive");
-    std::fs::write(&hook, "#!/bin/sh\necho x >> tries\nwhile read old new ref; do [ $ref = refs/heads/main ] && { echo 'Changes must be made through a pull request.' >&2; exit 1; }; done\nexit 0\n").unwrap();
-    std::process::Command::new("chmod").arg("+x").arg(&hook).status().unwrap();
+    behind(&t, "one");
+    t.work("ana");
+    assert!(t.run("ana", "git push origin HEAD:main 2>&1").contains(" land --push` does it in one step"), "its own push, and nobody knows of a rule");
+    t.on_push(rule);
     let call = json!({"tool_name": "Bash", "tool_use_id": "l", "tool_input": {"command": "state land --push"}});
-    t.hook("ben", "PreToolUse", call.clone());
-    let why = crate::land::land(&t.tmp.join("ben").to_string_lossy(), Some("true".into()), None, true, false).unwrap_err();
+    t.hook("ana", "PreToolUse", call.clone());
+    let why = crate::land::land(&t.tmp.join("ana").to_string_lossy(), Some("true".into()), None, true, false).unwrap_err();
     assert!(why.starts_with("origin has a rule against pushes to main: ") && why.contains("Changes must be made through a pull request.") && why.contains("Nothing was moved"), "{why}");
     assert_eq!(std::fs::read_to_string(t.tmp.join("origin.git/tries")).unwrap(), "x\n", "once");
     let mut call = call;
     call["error"] = json!(format!("Exit code 1\n{why}"));
-    assert_eq!(t.hook("ben", "PostToolUseFailure", call), "");
-    assert_eq!(t.commits("cleo"), "", "never again");
-    t.sh("ana", "rm ../origin.git/hooks/pre-receive; git commit -q --allow-empty -m on; git push -q origin HEAD:main");
-    assert_eq!(t.run("cleo", "git push origin HEAD:main 2>&1"), "", "nor at a push that is behind");
+    assert_eq!(t.hook("ana", "PostToolUseFailure", call), "");
+    t.work("ben");
+    assert_eq!(t.run("ben", "git push origin HEAD:main 2>&1"), "", "behind, and never named again");
+    assert!(super::repo::load(&t.engine.dir).values().any(|r| format!("{r:?}").contains("main")), "a daemon that starts anew knows it, too");
 
-    // the same where an agent's own push says it
-    let own = Team::new("way-rule-push", &["ana", "ben", "cleo", "dora"]);
-    own.remote();
-    own.commits("ana");
-    own.step("ana", "git push -q origin HEAD:main 2>&1");
-    std::fs::write(own.tmp.join("origin.git/hooks/pre-receive"), "#!/bin/sh\nexit 1\n").unwrap();
-    std::process::Command::new("chmod").arg("+x").arg(own.tmp.join("origin.git/hooks/pre-receive")).status().unwrap();
-    own.sh("ben", "git merge -q origin/main && git commit -q --allow-empty -m b");
-    assert_eq!(own.run("ben", "git push origin HEAD:main 2>&1"), "");
-    assert_eq!(own.commits("cleo"), "");
+    // or an agent's own push
+    let t = Team::new("rule-push", &["ana", "ben"]);
+    t.remote();
+    t.on_push(rule);
+    t.work("ana");
+    assert_eq!(t.run("ana", "git push origin HEAD:main 2>&1"), "");
+    t.on_push("exit 0");
+    behind(&t, "one");
+    t.work("ben");
+    assert_eq!(t.run("ben", "git push origin HEAD:main 2>&1"), "");
 }
 
-/// Subagents with a worktree of their own each bring a branch; those in one folder are one party.
+/// A script that pushes to main here, in a project that also has a remote: the way is not to publish it.
 #[test]
-fn subagents_that_land_hear_of_it_too() {
-    let t = Team::new("way-subs", &["one", "two"]);
-    let step = |w: &str, sub: &str, command: &str| {
-        let mut v = json!({"hook_event_name": "PreToolUse", "session_id": "lead", "cwd": t.tmp.join(w), "agent_id": sub, "agent_type": "worker", "tool_name": "Bash", "tool_use_id": command, "tool_input": {"command": command}});
-        crate::hooks::handle(&t.engine, "claude", v.to_string().as_bytes());
-        let (_, out) = t.sh(w, command);
-        (v["hook_event_name"], v["tool_response"]) = (json!("PostToolUse"), json!({"stdout": out, "stderr": ""}));
-        let said = crate::hooks::handle(&t.engine, "claude", v.to_string().as_bytes());
-        t.look(w);
-        said
-    };
-    for w in ["one", "two"] {
-        t.hook(w, "SessionEnd", json!({}));
-    }
-    let commit = "git commit -q --allow-empty -m work";
-    step("one", "a", commit);
-    step("one", "a", "git push -q . HEAD:main");
-    assert_eq!(t.ways(), [false]);
-    assert!(!step("one", "b", commit).contains(WAY), "beside the one that landed");
-    assert!(step("two", "c", commit).contains(WAY));
+fn a_push_that_only_its_output_shows_goes_where_it_went() {
+    let t = Team::new("script", &["ana", "ben"]);
+    t.remote();
+    t.put("ben", "push.sh", "git push . HEAD:main 2>&1\nexit 0\n");
+    t.work("ben");
+    t.sh("main", "git branch -f main $(git commit-tree -p main -m on 'main^{tree}') && git push -q origin main");
+    let said = t.run("ben", "sh push.sh");
+    assert!(said.contains(" land` does it in one step"), "{said}");
+}
+
+/// Whoever lands without a check of its own takes the one that others passed in this repository, and says whose.
+#[test]
+fn the_check_of_one_is_known_to_all() {
+    let t = Team::new("check", &["ana", "ben", "cleo"]);
+    t.work("ana");
+    t.step("ana", "pytest -q tests/one.py");
+    t.step("ana", "pytest -q");
+    t.step("cleo", "pytest -q ../somewhere/else.py");
+    t.step("cleo", "pytest -q tests/two.py");
+    t.work("ben");
+    t.sh("ben", "touch fail; echo fail >> \"$(git rev-parse --git-common-dir)/info/exclude\"");
+    t.lands("ana", "more.py", "import os\n\n\ndef other():\n    return 2\n");
+    let said = t.run("ben", "git push . HEAD:main 2>&1");
+    assert!(said.contains("checks again (`pytest -q`) only if") && said.ends_with("moves main at once."), "{said}");
+    t.hook("ben", "PreToolUse", json!({"tool_name": "Bash", "tool_use_id": "l", "tool_input": {"command": "state land"}}));
+    let seen = std::fs::read_to_string(t.tmp.join("main/.git/worktrees/ben/state-seen.json")).unwrap();
+    assert!(seen.contains("\"others\":true") && seen.contains("pytest -q\"") && !seen.contains("one.py"), "{seen}");
+    // its own is what counts in its folder
+    t.sh("ben", "rm fail");
+    t.step("ben", "pytest -q tests/ben.py");
+    t.hook("ben", "PreToolUse", json!({"tool_name": "Bash", "tool_use_id": "m", "tool_input": {"command": "state land"}}));
+    let seen = std::fs::read_to_string(t.tmp.join("main/.git/worktrees/ben/state-seen.json")).unwrap();
+    assert!(seen.contains("\"others\":false") && seen.contains("tests/ben.py"), "{seen}");
 }

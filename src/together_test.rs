@@ -108,7 +108,7 @@ fn a_landing_and_a_recall() {
     t.step("ana", "git merge -q --no-edit main; git push -q . HEAD:main");
     t.put("ben", "other.py", "def other():\n    return 1\n");
     t.step("ben", "git add -A && git commit -qm other");
-    let (done, said) = t.lands_by_command("ben", None);
+    let (done, said) = t.lands_by_command("ben", Some("true"));
     assert!(done.unwrap().starts_with("Landed: ") && t.tmp.join("ben/report.py").exists());
     let said = said + &t.step("ben", "ls");
     assert!(!said.contains("recalled"), "{said}");

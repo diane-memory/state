@@ -45,7 +45,7 @@ after 10 minutes.
 
 | Option | |
 |---|---|
-| `--check CMD` | The check, run in the folder you are in. Without it: `git config state.check`, run in the root, else the widest one that State saw pass here. It says which it takes. |
+| `--check CMD` | The check, run in the folder you are in. Without it: `git config state.check`, run in the root, else the widest one that State saw pass here, or anywhere in the repository. It says which it takes. |
 | `--into BRANCH` | Another branch to land on than the main one. |
 | `--push` | Push to the remote, too. If that refuses because it has moved, it fetches and goes round again. If the server has a rule against it, it says what the server said and stops. It publishes your branch and nothing else: when main here has commits that the remote has not and that were not made on your branch, it names them, moves nothing and says what can be done. The lock is held during the push. |
 | `--update-folder` | If main is checked out in some folder, bring that folder along, provided nothing is uncommitted there. |
@@ -58,8 +58,9 @@ somebody's changes there. So it stops and says what to do: free main there (`git
 by its words: `npm publish --tag test`, `make test-and-deploy` and `pytest --snapshot-update` are not run again. It cannot know
 what a script does inside. `git config state.check` settles it.
 
-**No check is known.** If one is needed, it stops and says so. If nothing concerns the branch, it lands and says
-that nobody knows a check.
+**No check is known.** It takes the one that agents passed in this folder, or else the widest that any passed in this
+repository. If there is none, it lands only when nothing else has landed since the branch began. Otherwise it stops and asks for the
+command: `--check "…"`, or once for everybody `git config state.check "…"`.
 
 It needs git and the `state` program, no daemon and no network. What it gets from the daemon is which check there is and what
 passed it. When an agent's hooks announce the call, the daemon leaves that beside the worktree's reflog
@@ -69,25 +70,16 @@ once more than it had to.
 
 ## How agents learn of it
 
-`state land` is for projects where agents bring work onto the main branch themselves. State names it only where it saw agents
-of the repository move that very branch within the last day, by a push or `state land` of their own, or when an agent's own push to it
-was just refused because it had moved; where a server refused a push to it by a rule (a protected branch, changes by pull
-request only), it never names it again.
-
-There an agent hears one line, with a commit on a branch of its own, if another agent landed within the last 15 minutes or
-agents are at work on two other branches or more:
-
-> [fyi] When this is ready for main: `state land` merges, checks again only if what landed concerns your branch, and moves
-> main in one step.
-
-With `--push`, if it was the remote's branch that agents moved. It comes once in a session, and not to an agent that works alone or has
-used the command. In trial runs without it agents
-took the command up only after they had merged, checked and been refused once.
-
-When a push to main is refused because main has moved, the agent hears:
+`state land` is for projects where agents bring work onto the main branch themselves. So State names it only to an agent whose own
+push to that branch was just refused because it had moved, and never again where a server has refused a push to it by a rule (a
+protected branch, changes by pull request only):
 
 > [act] main moved by 2 commits (cart, pay) meanwhile, so your push was refused. `state land` does it in one step: it
 > merges, checks again (`python -m pytest -q tests`) only if what landed concerns your branch, and moves main at once.
+
+By then it has merged and checked once for nothing. If agents are to land this way from the start, say so in `CLAUDE.md` or
+`AGENTS.md`: "When your work is committed and checked, run `state land`; do not push to main in another way." In trial runs that
+halved the time until the last of twenty branches had landed. A line from State before the first push, which we tried, did not.
 
 An agent that merges by itself hears only of what concerns its branch:
 

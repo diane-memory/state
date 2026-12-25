@@ -109,7 +109,7 @@ pub fn land(dir: &str, check: Option<String>, into: Option<String>, push: bool, 
     let below = git(dir, &["rev-parse", "--show-prefix"]).map(|p| p.trim_end_matches(['\n', '/']).to_string()).filter(|p| !p.is_empty()).map(|p| format!("cd {} && ", crate::shell::quoted(&p))).unwrap_or_default();
     let check = check.filter(|c| !c.trim().is_empty()).map(|c| named(format!("{below}{c}"), "as you gave it"))
         .or_else(|| line(&["config", "state.check"]).map(|c| named(c, "from git config state.check")))
-        .or_else(|| seen.check.clone().map(|c| (c, "the one State saw pass here".to_string())));
+        .or_else(|| seen.check.clone().map(|c| (c, if seen.others { "the one State saw pass for others here" } else { "the one State saw pass here" }.to_string())));
     let light = !off() && !off_here(&root);
     let mut passed = [seen.passed, own.passed].concat();
     passed.sort_by_key(|p| p.ts);
@@ -325,16 +325,16 @@ impl Landing {
         let had = pass.clone().or_else(|| self.began(tip));
         let Some(from) = had.and_then(|had| self.base(&had, tip)) else { return Need::Check(format!("What {} and your branch have in common cannot be told.", self.target)) };
         let since = if pass.is_some() { "since your check" } else { "since your branch began" };
-        let unseen = if pass.is_some() { "" } else { " State knows of no check here (--check, or git config state.check)." };
         if from == tip && self.ran {
             return Need::Nothing("The check passed on the merged state.".into());
         }
         if from == tip {
-            return Need::Nothing(format!("Nothing else had landed {since}.{unseen}"));
+            return Need::Nothing(format!("Nothing else had landed {since}."));
         }
         let commits = tell::commits(&self.root, &from, tip);
         let came = format!("{} landed on {} {since}.", tell::number(&commits), self.target);
-        if !self.light {
+        // (without a check nobody ever saw this work pass one: the names alone are not enough)
+        if !self.light || pass.is_none() {
             return Need::Check(came);
         }
         let verdict = judge(&self.root, Change { from: &from, to: Some(tip) }, Change { from: tip, to: Some(head) });
@@ -343,7 +343,7 @@ impl Landing {
             Some(why) => Need::Check(format!("{came} {why}")),
             None => {
                 debug_assert!(verdict == Verdict::Clear);
-                Need::Nothing(format!("{came} None of it alters what your branch changed or uses, so it was not checked again.{unseen}"))
+                Need::Nothing(format!("{came} None of it alters what your branch changed or uses, so it was not checked again."))
             }
         }
     }
@@ -356,7 +356,7 @@ impl Landing {
 
     fn checks(&mut self, head: &str, why: &str) -> Result<(), String> {
         let Some((check, how)) = self.check.clone() else {
-            return Err(format!("{why}\nSo the merged state has to be checked, and State knows no check for it. Nothing was moved; your branch has the merge. Name the check: --check CMD, or once for all: git config state.check CMD"));
+            return Err(format!("{why}\nSo the merged state has to be checked first. Which command does that here? Run this again with --check \"…\", or name it once for everybody here: git config state.check \"…\". Nothing was moved; your branch has the merge."));
         };
         self.nothing_open()?;
         self.nothing_forgotten()?;
@@ -384,7 +384,7 @@ impl Landing {
             return Err(format!("Your branch got new commits during the check, {} times now. Nothing was moved. Run this again when nothing commits to it, the check neither.", self.moved));
         }
         self.passed.push(Passed::now(&self.root, &check.command, head));
-        Known { check: None, passed: self.passed.iter().rev().take(1).cloned().collect() }.leave(&self.root, Known::CHECKED);
+        Known { passed: self.passed.iter().rev().take(1).cloned().collect(), ..Default::default() }.leave(&self.root, Known::CHECKED);
         Ok(())
     }
 
@@ -415,7 +415,7 @@ impl Landing {
         let (target, local) = (&self.target, format!("refs/heads/{}", self.target));
         if let Some(remote) = &self.remote {
             if let Err(said) = self.change(&self.root, &["push", "-q", remote, &format!("{head}:{local}")]) {
-                let rule = crate::light::ways::refusals(&said).iter().any(|r| r.rule);
+                let rule = crate::light::repo::refusals(&said).iter().any(|r| r.rule);
                 let moved = said.contains("[rejected]") || said.contains("fetch first") || said.contains("cannot lock ref");
                 if moved && !rule {
                     return Ok(Some(said));
@@ -425,7 +425,7 @@ impl Landing {
                 let state = if there { format!("But {remote} has your work on {target} now. {target} here was not moved.") } else { "Nothing was moved.".into() };
                 if rule {
                     let state = if there { state } else { "Nothing was moved, and another push would be refused as well. Your branch has the merge: bring it in the way this project does, such as a pull request.".into() };
-                    return Err(format!("{remote} {} {target}: {}\n{state}", crate::light::ways::NO_PUSH, quote_to(&said, 1_000)));
+                    return Err(format!("{remote} {} {target}: {}\n{state}", crate::light::repo::NO_PUSH, quote_to(&said, 1_000)));
                 }
                 return Err(format!("git push {remote} {target}: {}\n{state}", quote_to(&said, 1_000)));
             }

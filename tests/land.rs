@@ -140,7 +140,7 @@ fn a_conflict_is_left_open_and_owes_a_check() {
     s.commit("ben", "more.py", "def other():\n    return 5\n");
     assert_eq!((s.main(), runs(&s)), (main, 0));
     let (ok, text) = s.lands("ben", &[]);
-    assert!(!ok && text.contains("a conflict was solved by hand") && text.contains("State knows no check for it. Nothing was moved") && text.contains("git config state.check CMD"), "{text}");
+    assert!(!ok && text.contains("a conflict was solved by hand") && text.contains("Which command does that here? Run this again with --check") && text.contains("Nothing was moved"), "{text}");
     s.sh("ben", &format!("git config state.check '{RUNS}'"));
     let (ok, text) = s.lands("ben", &[]);
     assert!(ok && text.contains("(from git config state.check)"), "{text}");
@@ -163,7 +163,7 @@ fn a_check_that_fails_moves_nothing_and_is_owed() {
     assert!(ok, "{text}");
     s.commit("ben", "report.py", "def report(a):\n    return [a, a]\n");
     let (ok, text) = s.lands("ben", &[]);
-    assert!(ok && text.ends_with("Nothing else had landed since your branch began. State knows of no check here (--check, or git config state.check)."), "{text}");
+    assert!(ok && text.ends_with("Nothing else had landed since your branch began."), "{text}");
 }
 
 /// Who dies while it holds the lock, or while its check runs, is in nobody's way.
@@ -277,6 +277,7 @@ fn main_never_loses_what_landed_whatever_git_is_told_of_merges() {
         let s = Shop::new(&format!("options{option}"), &["ana", "ben"]);
         s.commit("ana", "a.py", "def a():\n    return 1\n");
         s.commit("ben", "b.py", "def b():\n    return 1\n");
+        s.passes("ben", RUNS);
         assert!(s.lands("ana", &[]).0);
         s.sh("repo", &format!("git config branch.ben.mergeOptions {option}"));
         let (ok, text) = s.lands("ben", &[]);
@@ -362,7 +363,7 @@ fn the_remotes_branch_is_fetched_whatever_else_is_there() {
     for w in ["ana", "ben"] {
         s.sh(w, &format!("git checkout -q -b {w}"));
         s.commit(w, &format!("{w}.py"), &format!("def {w}():\n    return 1\n"));
-        let (ok, text) = said(ends(s.land(w, &["--push", "--into", "main"])));
+        let (ok, text) = said(ends(s.land(w, &["--check", RUNS, "--push", "--into", "main"])));
         assert!(ok, "{w}: {text}");
         s.sh("origin.git", &format!("git cat-file -e refs/heads/main:{w}.py"));
     }
@@ -532,6 +533,8 @@ fn who_waits_for_another_landing_says_so() {
     let s = Shop::new("waits", &["ana", "ben"]);
     s.commit("ana", "a.py", "def a():\n    return 1\n");
     s.commit("ben", "b.py", "def b():\n    return 1\n");
+    s.passes("ana", RUNS);
+    s.passes("ben", RUNS);
     s.sh("repo", "git commit -q --allow-empty -m on && git push -q . HEAD:main");
     s.hook("repo/.git/hooks/pre-merge-commit", "[ -e ../held ] && exit 0\ntouch ../held\nexec sleep 6");
     let mut held = s.land("ana", &[]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
@@ -575,12 +578,13 @@ fn a_commit_that_comes_onto_main_during_the_merge_is_merged_too() {
     let s = Shop::new("between", &["ana", "ben", "cleo"]);
     s.commit("ana", "a.py", "def a():\n    return 1\n");
     s.commit("ben", "b.py", "def b():\n    return 1\n");
+    s.passes("ben", RUNS);
     assert!(s.lands("ana", &[]).0);
     s.sh("cleo", "git reset -q --hard main");
     s.commit("cleo", "c.py", "def c():\n    return 1\n");
     s.hook("repo/.git/hooks/pre-merge-commit", "git push -q . cleo:main");
     let (ok, text) = s.lands("ben", &[]);
-    assert!(ok && text.contains("2 commits landed on main since your branch began."), "{text}");
+    assert!(ok && text.contains("2 commits landed on main since your check."), "{text}");
     s.sh("repo", "for w in ana ben cleo; do git merge-base --is-ancestor $w main || exit 1; done");
 }
 
@@ -653,4 +657,22 @@ fn what_landed_here_first_is_pushed_later() {
     s.commit("ana", "three.py", "def three():\n    return 1\n");
     let (ok, text) = s.lands("ana", &["--check", RUNS, "--push"]);
     assert!(!ok && text.contains("that your branch did not make: ") && text.contains("ben: b.py"), "{text}");
+}
+
+/// No check is known: what nobody has moved under is landed as it is, and else the check is asked for.
+#[test]
+fn without_a_check_only_what_nothing_landed_under_lands() {
+    let s = Shop::new("no-check", &["ana", "ben"]);
+    for w in ["ana", "ben"] {
+        s.commit(w, &format!("{w}.py"), &format!("def {w}():\n    return 1\n"));
+    }
+    let (ok, text) = s.lands("ana", &[]);
+    assert!(ok && text.ends_with("Nothing else had landed since your branch began."), "{text}");
+    let main = s.main();
+    let (ok, text) = s.lands("ben", &[]);
+    assert!(!ok && text.starts_with("1 commit landed on main since your branch began.\nSo the merged state has to be checked first. Which command does that here? Run this again with --check \"…\", or name it once for everybody here: git config state.check \"…\"."), "{text}");
+    assert_eq!(s.main(), main);
+    s.sh("ana", &format!("git config state.check '{RUNS}'"));
+    let (ok, text) = s.lands("ben", &[]);
+    assert!(ok && text.contains("(from git config state.check)"), "{text}");
 }

@@ -24,6 +24,9 @@ pub struct Check {
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Known {
     pub check: Option<Check>,
+    /// it passed in other folders of the repository, not in this one
+    #[serde(default)]
+    pub others: bool,
     pub passed: Vec<Passed>,
 }
 

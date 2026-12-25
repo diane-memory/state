@@ -1,85 +1,67 @@
-//! How work reaches the main branch of a repository, as far as this machine saw it: `state land` is named only where
-//! agents themselves were seen to move that very branch. Where work goes there by pull requests, or a server
-//! keeps pushes off it, an agent that took up the advice would go around the review.
+//! What holds for a repository as a whole, whichever folder an agent works in: the command that checks it, and
+//! whether a server keeps pushes off its main branch. It outlives the daemon, on this machine.
 
+use super::passed::Check;
 use crate::engine::Engine;
-use crate::model::{now_ms, Ms};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
 
-/// How long that an agent moved the branch says how it is done there.
-const HOLDS: Ms = 24 * 3_600_000;
-/// So many moves are kept.
-const KEPT: usize = 20;
-
-const FILE: &str = "ways.json";
+const FILE: &str = "landing.json";
 
 /// What `state land` says of a push that a rule of the server keeps out, in front of the branch.
 pub const NO_PUSH: &str = "has a rule against pushes to";
 
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct Moved {
-    pub by: String,
-    pub ts: Ms,
-    /// it was the remote's branch, not the one here
-    pub remote: bool,
-}
-
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
-pub struct Way {
-    /// agents that moved the branch by a push or `state land` of their own, the last one last
-    pub(super) moved: Vec<Moved>,
-    /// a server refused a push to it by a rule
+pub struct Repo {
+    /// the widest check that State saw pass in any of its folders
     #[serde(default)]
-    ruled: bool,
+    check: Option<Check>,
+    /// the branches that a server takes no pushes to
+    #[serde(default)]
+    ruled: BTreeSet<String>,
 }
 
-/// By repository and branch.
-pub type Ways = HashMap<String, Way>;
+pub type Repos = HashMap<String, Repo>;
 
-pub fn load(dir: &std::path::Path) -> Ways {
+pub fn load(dir: &Path) -> Repos {
     crate::callers::kept(&dir.join(FILE))
 }
 
-fn key(repo: &str, of: &str) -> String {
-    format!("{repo}:{of}")
-}
-
-fn change(engine: &Engine, repo: &str, of: &str, what: impl FnOnce(&mut Way)) {
+fn change(engine: &Engine, repo: &str, what: impl FnOnce(&mut Repo)) {
     let mut live = engine.live.lock().unwrap();
-    what(live.ways.entry(key(repo, of)).or_default());
-    crate::callers::keep(&engine.dir.join(FILE), &live.ways);
+    what(live.repos.entry(repo.to_string()).or_default());
+    crate::callers::keep(&engine.dir.join(FILE), &live.repos);
 }
 
-/// `by` moved the branch.
-pub fn moved(engine: &Engine, repo: &str, of: &str, by: &str, remote: bool) {
-    change(engine, repo, of, |w| {
-        w.moved.push(Moved { by: by.into(), ts: now_ms(), remote });
-        let more = w.moved.len().saturating_sub(KEPT);
-        w.moved.drain(..more);
-    });
+fn read<T>(engine: &Engine, repo: &str, what: impl FnOnce(&Repo) -> T) -> Option<T> {
+    engine.live.lock().unwrap().repos.get(repo).map(what)
 }
 
-/// The server takes no pushes to the branch.
+/// The server takes no pushes to the branch `of`: whoever is told of a way there would be led around the review.
 pub fn ruled(engine: &Engine, repo: &str, of: &str) {
     if !is_ruled(engine, repo, of) {
-        change(engine, repo, of, |w| w.ruled = true);
+        change(engine, repo, |r| r.ruled.extend([of.to_string()]));
     }
 }
 
 pub fn is_ruled(engine: &Engine, repo: &str, of: &str) -> bool {
-    engine.live.lock().unwrap().ways.get(&key(repo, of)).is_some_and(|w| w.ruled)
+    read(engine, repo, |r| r.ruled.contains(of)).unwrap_or(false)
 }
 
-/// Whether anything is known of the repository.
-pub fn any(engine: &Engine, repo: &str) -> bool {
-    engine.live.lock().unwrap().ways.keys().any(|k| k.strip_prefix(repo).is_some_and(|k| k.starts_with(':')))
+/// A check passed somewhere in the repository. (One that names what lies outside of it is somebody's own.)
+pub fn passed(engine: &Engine, repo: &str, check: &Check) {
+    let outside = |w: &String| w.starts_with(['/', '~']) || w.split('/').any(|p| p == "..");
+    let wider = |r: &Repo| r.check.as_ref().is_none_or(|c| c.command != check.command && crate::broken::wider(&c.command, &check.command) == check.command);
+    if read(engine, repo, wider).unwrap_or(true) && !crate::shell::commands(&check.run).iter().any(|c| c.words.iter().any(outside) || outside(&c.dir.to_string_lossy().to_string())) {
+        change(engine, repo, |r| r.check = Some(check.clone()));
+    }
 }
 
-/// The agents that moved the branch themselves in the last day; none where a server keeps pushes off it.
-pub fn by_agents(engine: &Engine, repo: &str, of: &str) -> Vec<Moved> {
-    let since = now_ms() - HOLDS;
-    let live = engine.live.lock().unwrap();
-    live.ways.get(&key(repo, of)).filter(|w| !w.ruled).map(|w| w.moved.iter().filter(|m| m.ts > since).cloned().collect()).unwrap_or_default()
+/// The check that others passed, if its program is in the worktree `root`, too (`.venv/bin/pytest` may not be).
+pub fn check(engine: &Engine, repo: &str, root: &str) -> Option<Check> {
+    let check = read(engine, repo, |r| r.check.clone())??;
+    let there = |c: &crate::shell::Command| crate::shell::run(&c.words).first().is_none_or(|p| !p.contains('/') || Path::new(root).join(&c.dir).join(p).exists());
+    crate::shell::commands(&check.run).iter().all(there).then_some(check)
 }
 
 /// A push that did not go through, as git prints it.

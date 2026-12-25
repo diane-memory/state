@@ -207,8 +207,7 @@ whoever begins to later ([Calling code back](recall.md)). `state_deps` with `pat
 
 ## Landing on a branch that moves
 
-Where agents were seen to bring work onto main themselves, an agent hears of `state land` once, with a commit on a branch of its own, and again when
-a push to main is refused because main has moved: it merges, checks again only if what
+When a push to main is refused because main has moved, the agent hears of `state land`: it merges, checks again only if what
 landed concerns the branch, and moves main in the same step. After a merge, a pull or a rebase of its own the agent hears what
 came that concerns its branch, and nothing if nothing does ([Landing on a main that moves](land.md)).
 
