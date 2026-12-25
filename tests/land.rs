@@ -483,3 +483,32 @@ fn a_branch_that_did_not_land_and_was_merged_has_to_be_checked() {
     assert!(ok && text.contains("The check passed on the merged state."), "{text}");
     assert_eq!(runs(&s), 2);
 }
+
+#[test]
+fn main_in_two_folders_or_by_another_name_is_not_moved_under_them() {
+    let s = Shop::new("two-folders", &["ben"]);
+    s.commit("ben", "b.py", "def b():\n    return 1\n");
+    s.sh("repo", "git checkout -q main && git symbolic-ref refs/heads/master refs/heads/main");
+    let (ok, text) = s.lands("ben", &["--into", "master"]);
+    assert!(!ok && text.contains("main is checked out in"), "{text}");
+    s.sh("repo", "git worktree add -q -f ../second main");
+    let (ok, text) = s.lands("ben", &["--update-folder"]);
+    assert!(!ok && text.contains("second"), "{text}");
+    for w in ["repo", "second"] {
+        assert_eq!(s.sh(w, "git status --porcelain"), "", "{w}");
+    }
+    s.sh("second", "git checkout -q --detach");
+    assert!(s.lands("ben", &["--update-folder", "--into", "master"]).0);
+    assert_eq!(s.sh("repo", "git status --porcelain && ls b.py"), "b.py");
+}
+
+/// Git tells the commands of an alias and of a hook which repository they are in, and that would go for
+/// every folder that is looked at.
+#[test]
+fn it_works_as_an_alias_of_git() {
+    let s = Shop::new("alias", &["ben"]);
+    s.commit("ben", "b.py", "def b():\n    return 1\n");
+    s.sh("repo", &format!("git checkout -q main && git config alias.land '!{} land --update-folder'", env!("CARGO_BIN_EXE_state")));
+    s.sh("ben", "git land");
+    assert_eq!(s.sh("repo", "git status --porcelain && ls b.py"), "b.py");
+}

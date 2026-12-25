@@ -34,6 +34,10 @@ const IN_VAIN: u32 = 6;
 pub fn run(args: &[String]) {
     let given = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
     let has = |k: &str| args.iter().any(|a| a == k);
+    // (an alias or a hook of git's says which repository it is in, and that would go for each folder looked at)
+    for of_git in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX"] {
+        std::env::remove_var(of_git);
+    }
     match land(".", given("--check"), given("--into"), has("--push"), has("--update-folder")) {
         Ok(done) => println!("{done}"),
         Err(why) => fail(why),
@@ -80,6 +84,8 @@ pub fn land(dir: &str, check: Option<String>, into: Option<String>, push: bool, 
     let Some(branch) = line(&["symbolic-ref", "--quiet", "HEAD"]).and_then(|b| b.strip_prefix("refs/heads/").map(String::from)) else { return Err("No branch is checked out here. Make one for your work: git switch -c NAME".into()) };
     let base = base_branch(&root);
     let target = into.unwrap_or_else(|| base.strip_prefix("origin/").unwrap_or(&base).to_string());
+    // (`master` may be there as another name of `main`: it is that which moves, and is checked out)
+    let target = line(&["symbolic-ref", "--quiet", &format!("refs/heads/{target}")]).and_then(|t| t.strip_prefix("refs/heads/").map(String::from)).unwrap_or(target);
     if target.is_empty() {
         return Err("Which branch is the main one? Name it: --into BRANCH".into());
     }
@@ -235,23 +241,27 @@ impl Landing {
         }
     }
 
-    /// The folder where the target is checked out, if there is one.
-    fn folder(&self) -> Option<String> {
-        let all = git(&self.root, &["worktree", "list", "--porcelain"])?;
+    /// The folders where the target is checked out: one at the most, unless somebody forced git.
+    fn folders(&self) -> Vec<String> {
+        let all = git(&self.root, &["worktree", "list", "--porcelain"]).unwrap_or_default();
         let is = |w: &&str| w.lines().any(|l| l.strip_prefix("branch refs/heads/") == Some(&self.target)) && !w.lines().any(|l| l == "bare" || l.starts_with("prunable"));
-        all.split("\n\n").find(is)?.lines().next()?.strip_prefix("worktree ").map(String::from)
+        all.split("\n\n").filter(is).filter_map(|w| w.lines().next()?.strip_prefix("worktree ").map(String::from)).collect()
     }
 
     /// Moving a branch that is checked out leaves its folder with files of the commit before, which look
     /// like somebody's changes there and are committed as such.
     fn free_to_move(&self) -> Result<(), String> {
-        let Some(folder) = self.folder() else { return Ok(()) };
-        let (shown, target) = (name(&folder, 300), &self.target);
+        let folders = self.folders();
+        let Some(folder) = folders.first() else { return Ok(()) };
+        let (shown, target) = (name(folder, 300), &self.target);
+        if folders.len() > 1 {
+            return Err(format!("{target} is checked out in several folders: {}. Nothing was moved. Only one of them could be brought along: free it in the others (git checkout --detach there).", folders.iter().map(|f| name(f, 300)).collect::<Vec<_>>().join(", ")));
+        }
         if !self.update_folder {
             return Err(format!("{target} is checked out in {shown}, and moving it would change that folder's work under whoever uses it. Nothing was moved. Either free it there (git -C {shown} checkout --detach), or, if nobody works in it, run this again with --update-folder: it brings that folder along."));
         }
-        let open = git(&folder, &["status", "--porcelain", "--untracked-files=no"]).ok_or(format!("git status does not answer in {shown}"))?;
-        if open.trim().is_empty() && !git_busy(&folder) { Ok(()) } else { Err(format!("{target} is checked out in {shown}, with changes that are not committed. Nothing was moved.")) }
+        let open = git(folder, &["status", "--porcelain", "--untracked-files=no"]).ok_or(format!("git status does not answer in {shown}"))?;
+        if open.trim().is_empty() && !git_busy(folder) { Ok(()) } else { Err(format!("{target} is checked out in {shown}, with changes that are not committed. Nothing was moved.")) }
     }
 
     fn merge(&self, tip: &str) -> Result<(), String> {
@@ -387,9 +397,11 @@ impl Landing {
         if let (Some(remote), Some(had)) = (&self.remote, had.as_ref().filter(|had| !self.contains(head, had))) {
             return Err(format!("{remote} has your work on {target} now, but {target} here has a commit that came meanwhile ({}). It was left as it is: bring the two together (git pull).", short_sha(had)));
         }
-        let done = match (self.folder(), &had) {
+        let done = match (self.folders().first(), &had) {
+            // (somebody has just checked it out, and was not asked)
+            (Some(folder), _) if !self.update_folder => Err(format!("{} has it checked out now", name(folder, 300))),
             // (git moves the branch and the files in one go, and stops at a file somebody has just changed)
-            (Some(folder), _) => self.change(&folder, &["merge", "-q", "--ff-only", head]),
+            (Some(folder), _) => self.change(folder, &["merge", "-q", "--ff-only", head]),
             // (only from where it was: a push does not know of the lock)
             (None, Some(had)) if self.remote.is_some() || had == tip => self.change(&self.root, &["update-ref", "-m", &format!("land: {}", self.branch), &local, head, had]),
             (None, None) => Ok(()),
