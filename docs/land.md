@@ -25,23 +25,27 @@ Landed: main is now 63335383f. The check passed on the merged state.
 
 ## What it does
 
-1. It refuses when something is not committed, or when there is nothing to land.
+1. It refuses when something is not committed, or when there is nothing to land. Before a check it also refuses when code
+   lies in the folder that is not in git: the check would pass with it, and nobody else would get it.
 2. It merges main into your branch. On a conflict it leaves the merge open in your folder and names the files. Solve
    it, commit, and run it again.
 3. It decides whether the merged state has to be checked. It has to, if
    - something that landed since your check [concerns your branch](#what-concerns-a-branch),
-   - nobody saw your branch's work, as it is now, pass the check,
-   - the check failed here the last time, or a conflict was solved by hand, and nobody saw it pass since.
+   - nobody saw your branch's work, as it is now, pass the check. A check that ran without an option of the chosen one
+     (`cargo clippy` for `cargo clippy -- -D warnings`), in another folder of the project, or before you merged a branch that
+     has not landed does not count,
+   - the check failed here the last time, or `state land` left you a conflict to solve, and nobody saw it pass since.
 4. If not, main moves to the merged state. If so, the check runs in your shell and your folder, and nobody waits for
-   you meanwhile. When it passes, only what landed during that check is looked at, and so on. When it fails, you see the end
+   you meanwhile. A pipe hides nothing: `pytest | tail -5` fails when `pytest` does. When it passes, only what landed during that check is looked at, and so on. When it fails, you see the end
    of its output and nothing is moved. Your branch has the merge then, so you can repair it there.
 
 A lock keeps two landings from getting in each other's way. It is held for the merge, the look at what landed, and the
-move (about 0.3 s in a Python library with files of 5,000 lines), never while a check runs. If the process dies, the lock is free.
+move (about 0.3 s in a Python library with files of 5,000 lines), never while a check runs. If the process dies, the lock is free. Whoever waits for it longer than 3 s says so, and gives up
+after 10 minutes.
 
 | Option | |
 |---|---|
-| `--check CMD` | The check. Without it: `git config state.check`, else the widest one that State saw pass in this folder. It says which it takes. |
+| `--check CMD` | The check, run in the folder you are in. Without it: `git config state.check`, run in the root, else the widest one that State saw pass here. It says which it takes. |
 | `--into BRANCH` | Another branch to land on than the main one. |
 | `--push` | Push to the remote, too. If that refuses because it has moved, it fetches and goes round again. The lock is held during the push. |
 | `--update-folder` | If main is checked out in some folder, bring that folder along, provided nothing is uncommitted there. |
@@ -49,6 +53,10 @@ move (about 0.3 s in a Python library with files of 5,000 lines), never while a 
 **Main is checked out in some folder.** Moving it would leave that folder with the files of before, which look like
 somebody's changes there. So it stops and says what to do: free main there (`git checkout --detach`), or
 `--update-folder`.
+
+**Which check State takes by itself.** One that an agent ran here and that passed. It takes none that does more than check, going
+by its words: `npm publish --tag test`, `make test-and-deploy` and `pytest --snapshot-update` are not run again. It cannot know
+what a script does inside. `git config state.check` settles it.
 
 **No check is known.** If one is needed, it stops and says so. If nothing concerns the branch, it lands and says
 that nobody knows a check.
@@ -71,7 +79,8 @@ An agent that merges by itself hears only of what concerns its branch:
 > [check] main brought 1 commit (cart). cart changed grouper(); your columns() uses it. Run the check on the merged
 > state before you push.
 
-If nothing does, it hears nothing. We tried a line that said that no second check was needed. In three runs with twenty
+If nothing does, it hears nothing, and neither where State cannot tell (data, an unread language, very large changes), although
+`state land` would check then. We tried a line that said that no second check was needed. In three runs with twenty
 agents each, 105 of the 120 pushes that followed such a line had another check in front of them.
 
 ## What concerns a branch
@@ -84,7 +93,7 @@ the same index of single functions that [recalls](recall.md#what-counts) use.
 | one side altered something that a line added by the other side uses | a new parameter, a changed default or result, a new name, a removed field, a constant with another value |
 | a function no longer raises an error that the other side's new code waits for | `except ParseError` |
 | both altered the same function, or both made one of the same name in the same place | git may put both into one file without a conflict |
-| one side removed an import or a module that the other side's new code uses | `os` in a file that no longer imports it |
+| one side removed an import or a module that the other side's new code uses | `os` in a file that no longer imports it, `require('./colors')` |
 
 Comments, docstrings and formatting are no change. A name that the code makes itself (a parameter, a local variable, a
 function of the same file) is not a use of somebody else's. What a language keeps private counts for its own file only, and
@@ -106,7 +115,7 @@ pictures, the merged state is checked:
 
 One in the folder of an example, a demo or a benchmark matters only to what is in that folder.
 
-It is checked, too, where State cannot tell: data files, scripts, a language whose functions it does not read (it reads
+It is checked, too, where State cannot tell: data files, scripts, links and submodules, a language whose functions it does not read (it reads
 TypeScript, JavaScript, Vue, Svelte, Python, Rust and Go), a file that does not parse where it was changed, one over
 512 KB, more than 400 changed code files on a side or 6 MB of them. Texts, pictures and styles never ask for a check.
 
@@ -128,11 +137,18 @@ uses, by construction. And "fine" means that nothing was planted, not that it wa
 
 - **What goes through calls.** Your code calls `a()`, `a()` calls `b()` in another file, and `b()` changed. Of 32 such
   pairs, 17 would have landed without a check. Within one file State follows what is private to it, and no further.
+- **What a type asks of those who fill it in.** A method that is new in a Python base class or a Go interface, which your
+  new class lacks; a new case of a Rust `enum`, which your `match` over `Self::…` lacks; a Go constant whose number shifts because one
+  was put in before it.
+- **Names that everything has, on a thing whose class is not named:** `settingsStore.get("a")`, when `Store.get()` changed. And a
+  function that a module hands on by another name (`export { priceOf as costOf }`).
+- **What a module does when it is loaded:** `HANDLERS["mail"] = 1` outside a function. A list that only grew counts as unchanged.
 - **Names that are put together at run time**, reflection, dependency injection, and fixtures that a test takes by the name
   of a parameter.
 - **Data and global state:** two changes that write the same table, port, file or environment variable.
 - **Behaviour that no name shows:** a program that becomes too slow, an order in which things happen, code at the
   top level of a module that runs when it is imported.
+- **Texts and styles that code reads:** a test that holds a file in `docs/` against its text, a class that a stylesheet lost.
 - **A narrow check.** If State only ever saw `pytest tests/test_cart.py` pass, that is the check it takes. `git config
   state.check` settles it for everybody.
 
