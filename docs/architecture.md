@@ -67,7 +67,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | `sessions.rs` | which agent a session or a subagent is, and that it is alive: its steps keep its locks and its task |
 | `dialects.rs` | Antigravity's and Grok Build's hooks, translated to and from the JSON that Claude Code and Codex speak |
 | `shell.rs` | what a shell line does, as far as it can be seen without running it: its commands, the files they read and write |
-| `goals.rs` | a session's goal and the files of the project it names, from its prompt, and its plan, from its own task list |
+| `goals.rs` | a session's goal and the files of the project it names (not those that only a command in it names), from its prompt, and its plan, from its own task list |
 | `delivery.rs`, `briefing.rs` | which news goes out with a step or a commit and which waits for the digest; what a session hears when it starts |
 | `callers.rs`, `process.rs` | who is calling: ties an MCP server's calls to the session whose hooks run in the same process (or to the subagent whose hook announced the call), and ends a session whose process is gone. The table is `processes.json` beside the log |
 | `company.rs` | who else works where an agent does: one that works alone is asked for nothing that only others need, and hears when they come |
