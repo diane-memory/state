@@ -153,13 +153,14 @@ fn it_shows_first_and_tells_nobody() {
     t.writes("copier", "src/util.ts", COPY);
     t.reads("reader", "src/net.ts");
     t.writes("other", "src/page.ts", "export const title = 'The shop';\n");
+    t.writes("other", "README.md", "# Shop\n");
     let v = t.show();
     let text = v["text"].as_str().unwrap();
     assert_eq!(names(&v), sorted(&["caller", "copier"]), "{text}");
     assert!(text.contains("add in src/order.ts uses it (not committed)"), "{text}");
     assert!(text.contains("tryAgain in src/util.ts is a copy of it (not committed)"), "{text}");
     assert_eq!(v["readers"], json!([id("reader")]), "{text}");
-    assert_eq!(v["others"], 1, "{text}");
+    assert_eq!((&v["others"], &v["unknown"]), (&json!(1), &json!([])), "{text}");
     // what was always there is nobody's
     assert_eq!(v["main"][0]["says"], "load in src/user.ts uses it", "{text}");
     assert!(v["same_on"].as_array().unwrap().contains(&json!("main")), "{text}");

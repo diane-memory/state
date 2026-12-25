@@ -324,7 +324,8 @@ impl<'a> Look<'a> {
 fn holders(engine: &Engine, r: &Recall) -> (Vec<Version>, Survey) {
     let repo = parts_of(&r.resource).map(|x| x.0).unwrap_or("");
     let mut look = Look::over(engine);
-    let files = look.index().files_of(repo);
+    // (the index also has the hashes of files that are no code)
+    let files: Vec<String> = look.index().files_of(repo).into_iter().filter(|r| crate::analyze::is_code(path_of(r))).collect();
     let mut out = Vec::new();
     let mut found = Survey::default();
     for res in &files {
