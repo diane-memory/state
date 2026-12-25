@@ -480,6 +480,12 @@ pub fn news(engine: &Engine, agent: &str, at: &GitInfo, ran: Option<&Outcome>) -
         if open.iter().any(|o| program(&o.command) == program(&f.command) && !apart(o, f)) {
             continue;
         }
+        // (it fails without this commit too: whoever meets it hears so then, `known.rs`. It still
+        // stands before what may follow from it)
+        if !b.mine && crate::known::elsewhere(engine, at, f) {
+            open.push(f);
+            continue;
+        }
         if !b.mine && !heard.was("told", f) {
             if b.maybe.iter().any(|c| !reached(engine, &at.root, c, [f.commit.as_str()].into()).is_empty()) {
                 continue;

@@ -374,6 +374,20 @@ fn changed(s: &State, agent: &str, repo: &str, resource: &str) -> bool {
 /// How long the scan may take to see an edit.
 const JUST_NOW: Ms = 5_000;
 
+/// Whether what failed in a run at a commit (`broken.rs`) fails without that commit too: others met
+/// it where that is not in the history. Then the commit is not what is broken.
+pub fn elsewhere(engine: &Engine, at: &GitInfo, run: &Run) -> bool {
+    let commits: BTreeSet<String> = engine.read(|s| {
+        let here = |m: &Met| m.by == run.by && m.commit == run.commit && m.command == run.command;
+        let Some(f) = all(s, &at.repo).find(|f| f.met.iter().any(here)) else { return BTreeSet::new() };
+        all(s, &at.repo).filter(|o| same(f, o)).flat_map(|f| &f.met).map(|m| m.commit.clone()).filter(|c| !c.is_empty() && *c != run.commit).take(ASKED).collect()
+    });
+    commits.iter().any(|c| {
+        let has = |commit: &str| !reached(engine, &at.root, c, [commit].into()).is_empty();
+        has(c) && !has(&run.commit)
+    })
+}
+
 /// The files a failure may come from: the one the test is in, those it imports, and those that the
 /// output names.
 fn near<'a>(engine: &Engine, at: &GitInfo, places: impl Iterator<Item = &'a String>) -> BTreeSet<String> {

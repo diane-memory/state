@@ -171,6 +171,36 @@ fn what_everybody_sees_or_nobody_can_help_is_no_news() {
     assert_eq!(ran(&t, "cleo", "cargo build 2>&1 | tail -4", gone), "", "she is at that file");
 }
 
+/// A clean folder where a test fails says that the commit is broken, but not when it fails for others
+/// who do not have that commit.
+#[test]
+fn a_commit_is_not_blamed_for_what_fails_without_it() {
+    let t = team("known-blame", &["ana", "ben", "cleo", "dora"]);
+    let base = t.git("ana", &["rev-parse", "HEAD"]);
+    at_work(&t, &["cleo"]);
+    let next = t.push("ana", "a change");
+    for w in ["ben", "cleo", "dora"] {
+        t.git(w, &["fetch", "-q"]);
+    }
+    assert_ne!(base, next);
+    let gone = |w: &str| answer(&t, w, "ls", "").contains("failed at commit");
+    ran(&t, "cleo", CHECK, MEMORY);
+    ran(&t, "ana", CHECK, MEMORY);
+    t.git("ben", &["pull", "-q"]);
+    // (cleo's commit is in no other clone here, so git cannot tell)
+    assert!(gone("ben"));
+    t.git("cleo", &["push", "-q", "origin", "HEAD:refs/heads/cleo"]);
+    t.git("dora", &["pull", "-q"]);
+    assert!(!gone("dora"));
+    // nor is the next run that fails so put on its commit
+    t.push("ana", "another change");
+    answer(&t, "ana", "python -m pytest -q 2>&1 | tail -1", "1 failed, 10 passed in 1.50s");
+    t.git("dora", &["pull", "-q"]);
+    assert!(!gone("dora"), "one break at a time for a program");
+    let said = ran(&t, "dora", CHECK, MEMORY);
+    assert!(said.contains("test_gen_memory fails for"), "she hears it when she meets it: {said}");
+}
+
 /// Where the suite is still being built, that a test fails for others too says nothing.
 #[test]
 fn many_tests_that_fail_for_many_are_one_item_and_no_news() {

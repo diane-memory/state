@@ -747,7 +747,8 @@ may work in one. `PreToolUse` and `PostToolUse` say when a session's command ran
   commit, before or after, nor when the exit status is a signal's, a timeout's or a missing
   program's, nor when the command ran on other code than the commit's: in another folder, or before
   the same command line put files back or moved HEAD. What an edge appends of such a run MUST NOT hold the command's arguments or its error,
-  only fingerprints of them.
+  only fingerprints of them. It SHOULD NOT tell of a commit when others met the same failure where
+  that commit is not in the history (HOOK-21): then the commit is not what is broken.
 - **[HOOK-21]** What failed for an agent is read from the output of its shell step, whatever the exit
   status: the names of the failed tests and the first error. A server SHOULD keep it (`fails` of the
   worktree) and answer that very step with what others know of it: the text of a live note that
