@@ -66,6 +66,7 @@ mod dialects;
 mod digest;
 mod edge;
 mod engine;
+mod failed;
 mod errors;
 mod fallback;
 mod families;

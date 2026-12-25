@@ -38,6 +38,9 @@ const QUIET: &[&str] = &["-q", "--quiet", "-v", "--verbose", "--no-fail-fast"];
 /// Arguments that ask for more than the command does without them; others choose a part of it.
 const WIDER: &[&str] = &["--workspace", "--all", "--all-targets", "--all-features", "--features", "--release", "-race", "./..."];
 
+/// The machine's own trouble, which says nothing of the code.
+pub(crate) const OWN: &[&str] = &["Address already in use", "EADDRINUSE", "ECONNREFUSED", "Connection refused", "Permission denied", "command not found", ": not found", "Could not resolve host"];
+
 /// The command, if it tests or builds the code, without what does not change its result.
 fn check(command: &Command) -> Option<String> {
     let words: Vec<&str> = runs_code(&command.words)?.iter().map(String::as_str).collect();
@@ -79,7 +82,7 @@ fn counts(l: &str, what: &[&str]) -> bool {
 }
 
 /// Whether a line sums a failed run up: many failures have the same.
-fn sums_up(l: &str) -> bool {
+pub(crate) fn sums_up(l: &str) -> bool {
     const FAILED: &[&str] = &["error: could not compile", "error: test failed", "test result: FAILED", "FAILED (", "npm ERR!", "npm error", "BUILD FAILED", "make: ***", "SyntaxError:"];
     FAILED.iter().any(|f| l.starts_with(f)) || counts(l, &["failed", "failure", "failures", "error", "errors"])
 }
@@ -117,8 +120,7 @@ pub fn outcome(engine: &Engine, agent: &str, cmd: &str, cwd: &str, input: &Value
         return None;
     }
     let text = |k: &str| resp[k].as_str().unwrap_or("");
-    let out = [resp.as_str().unwrap_or(""), text("error"), text("stdout"), text("stderr"), text("output")].join("\n");
-    let out = strip_colours(&out);
+    let out = output(resp);
     let said = ["exit_code", "exitCode"].iter().find_map(|k| resp[*k].as_i64().or(resp["metadata"][*k].as_i64()));
     let exit = said.or_else(|| text("error").strip_prefix("Exit code ")?.lines().next()?.trim().parse().ok());
     // (Claude Code tells of a command that failed in a hook of its own)
@@ -142,8 +144,7 @@ pub fn outcome(engine: &Engine, agent: &str, cmd: &str, cwd: &str, input: &Value
     }
     let command = command.replace(&format!("{}/", at.root), "");
     let error = if ok { String::new() } else { error_line(&out, &at.root) };
-    // the machine's own trouble, and a command that asks for what is not there
-    const OWN: &[&str] = &["Address already in use", "EADDRINUSE", "ECONNREFUSED", "Connection refused", "Permission denied", "command not found", ": not found", "Could not resolve host"];
+    // (and a command that asks for what is not there)
     const ASKED: &[&str] = &["no tests ran", "file or directory not found", "unexpected argument", "no test target", "did not match any packages", "Missing script"];
     if OWN.iter().chain(ASKED).any(|o| error.contains(o)) || error.contains(" deselected") && !fails(&error) || !ok && ["No space left on device", "signal: 9"].iter().any(|o| out.contains(o)) {
         return None;
@@ -183,10 +184,21 @@ fn not_installed(root: &Path, dir: &Path, out: &str) -> bool {
 /// machine (docs/security.md), so all but the program and the words State knows go as fingerprints,
 /// by which two reports of one failure are still known as one.
 fn sealed(command: &str, error: &str) -> (String, String) {
-    let print = |t: &str| format!("#{}", &crate::index::hash_hex(t.as_bytes())[..8]);
     let known = |w: &str| CHECKS.contains(&w) || QUIET.contains(&w) || WIDER.contains(&w) || w == "run";
     let words: Vec<String> = command.split(' ').enumerate().map(|(i, w)| if i == 0 { base(w).to_string() } else if known(w) { w.to_string() } else { print(w) }).collect();
     (words.join(" "), if error.is_empty() || sums_up(error) { String::new() } else { print(error) })
+}
+
+/// All that a command printed, as a tool's answer has it.
+pub(crate) fn output(resp: &Value) -> String {
+    let text = |k: &str| resp[k].as_str().unwrap_or("");
+    let all = [resp.as_str().unwrap_or(""), text("error"), text("stdout"), text("stderr"), text("output")].join("\n");
+    if all.contains('\u{1b}') { strip_colours(&all) } else { all }
+}
+
+/// What a text is known by on other machines.
+fn print(text: &str) -> String {
+    format!("#{}", &crate::index::hash_hex(text.as_bytes())[..8])
 }
 
 /// Terminal colours (`ESC [ … m`) would hide what a line starts with.
