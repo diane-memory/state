@@ -123,11 +123,16 @@ pub fn after(engine: &Arc<Engine>, step: &Step) {
         let checked = step.checked.filter(|o| o.at.toplevel == *place);
         let seat = seat(engine, place);
         // (busy: a look is under way there)
-        let moved = seat.try_lock().map_or(true, |s| s.seen.is_some_and(|was| was != length));
+        let was = seat.try_lock().ok().map(|s| s.seen.filter(|was| *was != length));
+        let moved = was.is_none_or(|was| was.is_some());
         let pushes = lands || step.command.contains("push");
         if !moved && !pushes && checked.is_none() {
             continue;
         }
+        // (a commit alone brings nothing in, and most steps that move HEAD are one: nobody waits for that)
+        let others = |m: &Move| matches!(m.what, What::Came { .. } | What::ByHand { .. });
+        let came = || was.is_none_or(|was| was.is_some_and(|was| moves::since(&root, was.min(length)).is_none_or(|all| all.iter().any(others))));
+        let says = pushes || moved && (checked.is_some() || came());
         let line = line.get_or_insert_with(|| Arc::new(moves::line(step.command, step.cwd, |c| crate::broken::check(c).is_some())));
         let printed = if pushes { crate::broken::output(step.response) } else { String::new() };
         let refusals = repo::refusals(&printed);
@@ -144,7 +149,7 @@ pub fn after(engine: &Arc<Engine>, step: &Step) {
             }
             let _ = done.send(());
         });
-        if began.is_ok() && !step.hold && (moved || pushes) {
+        if began.is_ok() && !step.hold && says {
             waits.push(wait);
         }
     }
