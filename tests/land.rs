@@ -404,3 +404,31 @@ fn a_pipe_does_not_hide_that_the_check_failed() {
     assert_eq!(s.main(), main);
     assert!(s.lands("ben", &["--check", "echo '1 passed' | tail -5"]).0);
 }
+
+/// The check would pass with it, and whoever gets main does not have it.
+#[test]
+fn a_file_that_was_forgotten_stops_the_check() {
+    let s = Shop::new("forgotten", &["ben"]);
+    s.commit("ben", "b.py", "import helper\n");
+    s.put("ben", "helper.py", "x = 1\n");
+    s.put("ben", "notes.txt", "to do\n");
+    let main = s.main();
+    let (ok, text) = s.lands("ben", &["--check", "test -e helper.py"]);
+    assert!(!ok && text.contains("helper.py") && !text.contains("notes.txt") && text.contains("not in git"), "{text}");
+    assert_eq!(s.main(), main);
+    s.sh("ben", "git add helper.py && git commit -qm helper");
+    assert!(s.lands("ben", &["--check", "test -e helper.py"]).0);
+}
+
+#[test]
+fn a_check_that_changed_files_does_not_count() {
+    let s = Shop::new("changes", &["ben"]);
+    s.commit("ben", "b.py", "def b():\n    return 1\n");
+    let main = s.main();
+    for _ in 0..2 {
+        let (ok, text) = s.lands("ben", &["--check", "echo 'y = 1' >> more.py"]);
+        assert!(!ok && text.contains("Not committed yet: more.py"), "{text}");
+        s.sh("ben", "git checkout -q .");
+    }
+    assert_eq!(s.main(), main);
+}

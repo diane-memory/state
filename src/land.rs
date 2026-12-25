@@ -187,10 +187,30 @@ impl Landing {
         self.change(&self.root, &["fetch", "-q", "--refmap=", remote, &it]).map_err(|e| format!("git fetch {remote} {}: {e}", self.target))
     }
 
+    /// The files that are open: changed and not committed, or (`new`) not in git at all.
+    fn open(&self, new: bool) -> Result<Vec<String>, String> {
+        let untracked = if new { "--untracked-files=all" } else { "--untracked-files=no" };
+        let open = git(&self.root, &["status", "--porcelain=v1", "-z", "--no-renames", untracked]).ok_or("git status does not answer")?;
+        Ok(open.split('\0').filter(|l| l.len() > 3 && l.starts_with("??") == new).map(|l| l[3..].to_string()).collect())
+    }
+
     fn nothing_open(&self) -> Result<(), String> {
-        let open = git(&self.root, &["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=no"]).ok_or("git status does not answer")?;
-        let files: Vec<String> = open.split('\0').filter(|l| l.len() > 3).map(|l| name(&l[3..], 200)).collect();
-        if files.is_empty() { Ok(()) } else { Err(format!("Not committed yet: {}. Commit your work first, or put it away (git stash).", crate::replies::first(&files, 5, ", "))) }
+        let files = self.open(false)?;
+        let shown = |all: &[String]| crate::replies::first(&all.iter().map(|f| name(f, 200)).collect::<Vec<_>>(), 5, ", ");
+        // (after a merge a submodule is where it was, and committing that takes the others' newer one back)
+        let module = |f: &String| git(&self.root, &["ls-files", "-s", "--", f]).is_some_and(|l| l.starts_with("160000"));
+        if !files.is_empty() && files.iter().all(module) {
+            return Err(format!("The submodule {} is not at the commit that your branch has. Bring it there: git submodule update. (Or commit it, if it was you who moved it.)", shown(&files)));
+        }
+        if files.is_empty() { Ok(()) } else { Err(format!("Not committed yet: {}. Commit your work first, or put it away (git stash).", shown(&files))) }
+    }
+
+    /// Code that lies in the folder and is not in git: the check would pass with it, and nobody else has it.
+    /// (An output or a note is none: `Passed` goes by the same rule.)
+    fn nothing_forgotten(&self) -> Result<(), String> {
+        use crate::light::kinds::{kind, Kind};
+        let files: Vec<String> = self.open(true)?.iter().filter(|f| matches!(kind(f), Kind::Code(_) | Kind::Everywhere(_))).map(|f| name(f, 200)).collect();
+        if files.is_empty() { Ok(()) } else { Err(format!("The check would run with files that are not in git, and others would not get them: {}. Nothing was moved. Commit them, remove them, or name them in .gitignore.", crate::replies::first(&files, 5, ", "))) }
     }
 
     /// Where the target is. With a remote it is where that has it, or here, if this repository is ahead.
@@ -299,6 +319,8 @@ impl Landing {
         let Some((check, how)) = self.check.clone() else {
             return Err(format!("{why}\nSo the merged state has to be checked, and State knows no check for it. Nothing was moved; your branch has the merge. Name the check: --check CMD, or once for all: git config state.check CMD"));
         };
+        self.nothing_open()?;
+        self.nothing_forgotten()?;
         println!("{why}\nChecking your branch merged with {}: {} ({how})", self.target, check.run);
         let _ = std::io::stdout().flush();
         let mut out = Output::new(&self.common)?;
@@ -313,6 +335,8 @@ impl Landing {
             return Err(format!("The check fails on your branch merged with {}. Nothing was moved. Your branch has the merge: repair it, commit, and run this again. The end of the check:\n{}", self.target, out.end()));
         }
         self.still_there()?;
+        // (it passed on what lies here now, and that is not what would land)
+        self.nothing_open().map_err(|e| format!("The check passed, but files were changed meanwhile, so it does not count. {e}"))?;
         // (it may have been committed to meanwhile: then this speaks for what was there)
         self.owe(false);
         self.ran = true;
@@ -320,7 +344,7 @@ impl Landing {
         self.stands = Some((head.to_string(), head.to_string()));
         self.passed.push(Passed::now(&self.root, &check.command, head));
         Known { check: None, passed: self.passed.iter().rev().take(1).cloned().collect() }.leave(&self.root, Known::CHECKED);
-        self.nothing_open().map_err(|e| format!("The check passed and changed files of yours. {e}"))
+        Ok(())
     }
 
     /// When this branch was last left with something that has to pass the check before it lands.

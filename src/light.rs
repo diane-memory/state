@@ -10,7 +10,7 @@
 //! it goes with the next step.
 
 pub mod judge;
-mod kinds;
+pub mod kinds;
 pub mod moves;
 pub mod passed;
 pub mod tell;
