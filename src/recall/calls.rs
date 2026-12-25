@@ -136,7 +136,8 @@ pub fn show(engine: &Arc<Engine>, p: &Value) -> R {
     if let Some(r) = ps(p, "resource").and_then(|id| engine.read(|s| s.recalls.get(id).cloned())) {
         return Ok(answer(engine, &r, &survey(engine, &r, false, ASK_GIT), None));
     }
-    let r = target(engine, p)?;
+    // (who asks would be the one who recalls it)
+    let r = Recall { by: who(engine, p).unwrap_or_default(), ..target(engine, p)? };
     // (one that is open already is asked about as that)
     let open = engine.read(|s| s.open_recalls(&r.resource).find(|o| same_code(o, &r)).cloned());
     let r = open.unwrap_or(r);
@@ -369,9 +370,13 @@ fn answer(engine: &Engine, r: &Recall, found: &Survey, told: Option<&[String]>) 
         if !other.is_empty() {
             t.push(format!("In another form (changed, or older) on {}", some(&other, 8)));
         }
-        let mine: BTreeMap<&String, &Vec<Part>> = found.concerned.iter().filter(|(a, _)| s.same_family(a, &r.by)).collect();
-        let concerned: Vec<(&String, &Vec<Part>)> = found.concerned.iter().filter(|(a, _)| !mine.contains_key(a)).collect();
-        let row = |a: &String, parts: &Vec<Part>| {
+        // what the caller's own have, in its folder: State leaves it to them; and all the others
+        let some_of = |own: bool| -> Vec<(&String, Vec<&Part>)> {
+            let all = found.concerned.iter().map(|(a, parts)| (a, parts.iter().filter(|p| made_it(s, r, a, &p.worktree) == own).collect::<Vec<_>>()));
+            all.filter(|(_, parts)| !parts.is_empty()).collect()
+        };
+        let (mine, concerned) = (some_of(true), some_of(false));
+        let row = |a: &String, parts: &Vec<&Part>| {
             let what: Vec<String> = parts.iter().map(|p| format!("{}{}", p.says(), if uncommitted(a, p) { " (not committed)" } else { "" })).collect();
             let idle = if s.agents.get(a).is_some_and(|a| a.status == "idle") { ", idle" } else { "" };
             format!("  {} on {}{idle}: {}", label(a), found.branch(&parts[0].worktree), some(&what, 4))
@@ -388,7 +393,6 @@ fn answer(engine: &Engine, r: &Recall, found: &Survey, told: Option<&[String]>) 
             t.push(format!("  … and {} more", concerned.len() - 40));
         }
         if !mine.is_empty() {
-            // (the caller's own session and its subagents: State leaves it to them to say so)
             t.push("Yours too, and State tells none of these:".into());
             t.extend(mine.iter().map(|(a, parts)| row(a, parts)));
         }

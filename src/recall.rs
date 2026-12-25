@@ -18,6 +18,7 @@ use crate::engine::{short, Engine};
 use crate::index::functions::Version;
 use crate::index::{parts_of, path_of, Index};
 use crate::model::*;
+use crate::overlap::one_party;
 use crate::reactor::{is_operator, live, notify, said};
 use crate::syntax::functions::{last_name, likeness, Func, ALIKE, MIN_COPY, SCHEME};
 use crate::words::{name, quote, quote_to};
@@ -111,6 +112,13 @@ pub fn met(s: &State, agent: &str, recalled: &[Part], out: &mut Vec<Body>) {
     }
 }
 
+/// Whether `agent` knows of the recall without State, for what is in the folder `at`: it made it, or it is of the
+/// session that did and works in that one's folder. A subagent in a folder of its own knows as little as any
+/// other session: nobody tells tens of them but State.
+fn made_it(s: &State, r: &Recall, agent: &str, at: &String) -> bool {
+    one_party(s, &r.by, s.agents.get(&r.by).and_then(|a| a.worktree.as_ref()), agent, Some(at))
+}
+
 /// What `agent` is told of its `parts`, but for those that somebody was told of who `counts`. None: nothing
 /// is left of them, or the recall is its own.
 fn notice(s: &State, r: &Recall, agent: &str, mut parts: Vec<Part>, counts: impl Fn(&str) -> bool) -> Option<Body> {
@@ -118,8 +126,8 @@ fn notice(s: &State, r: &Recall, agent: &str, mut parts: Vec<Part>, counts: impl
     // (nor does who never read it, and it was taken back, know anything)
     let has_it = |a: &String| r.heard.contains(a) || s.pending_for(a).iter().any(|n| n.kind == KIND && n.refs.first() == Some(&r.id));
     let knows = |p: &Part| r.told.iter().any(|(a, told)| counts(a) && told.iter().any(|t| t.is(p) || p.was(t)) && has_it(a));
-    parts.retain(|p| !knows(p));
-    if parts.is_empty() || !live(s, agent) || is_operator(agent) || s.same_family(agent, &r.by) {
+    parts.retain(|p| !knows(p) && !made_it(s, r, agent, &p.worktree));
+    if parts.is_empty() || !live(s, agent) || is_operator(agent) {
         return None;
     }
     // what still waits for it goes in the same line
@@ -663,8 +671,9 @@ fn survey(engine: &Engine, r: &Recall, sure: bool, patience: Duration) -> Survey
             }
         }
         for a in s.active_agents().filter(|a| a.repo.as_deref() == Some(repo.as_str())) {
-            let family = |o: &String| s.same_family(o, &a.id);
-            if s.same_family(&a.id, &r.by) || found.concerned.contains_key(&a.id) || found.late.contains(&a.id) || a.is_subagent() && found.concerned.keys().any(family) {
+            // (who works beside one of them in its folder counts with it)
+            let with = |o: &String| one_party(s, o, s.agents.get(o).and_then(|o| o.worktree.as_ref()), &a.id, a.worktree.as_ref());
+            if with(&r.by) || found.concerned.contains_key(&a.id) || found.late.contains(&a.id) || a.is_subagent() && found.concerned.keys().any(with) {
                 continue;
             }
             let read = s.touches.get(&r.resource).and_then(|t| t.get(&a.id)).filter(|t| t.last_read > 0);

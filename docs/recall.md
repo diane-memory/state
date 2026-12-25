@@ -72,6 +72,8 @@ changed where it is.
 
 `state_tell` with `recall: "src/net.ts#retryWithBackoff"` instead of `to` sends the message to those it concerns, now and
 later. They read which agent recalled it, with its reason in quotes; it never stands under "From your human".
+Subagents with a worktree of their own hear it like any other agent, also when their lead or another subagent of
+the same session recalled it. Who recalled it does not.
 `state_deps` with a function shows who uses, copied or read it, and `state_resolve` ends a recall of the agent's own.
 Yours only you close. At most 10 recalls of one session and 100 in all are open at a time.
 
@@ -91,7 +93,7 @@ Yours only you close. At most 10 recalls of one session and 100 in all are open 
 - **That a file was read** is known, not which lines of it.
 - **A branch that somebody else began** counts as a whole: a session that goes on in it and writes in a file which calls the
   function since an earlier session put that in, is told.
-- **Subagents of whoever recalls** are not told, also those with a worktree of their own: the answer names them.
+- **Subagents that share a folder** with the agent of their session that recalled are not told: the answer names them.
 - **A place is told once.** An agent that took the use out and puts it in again hears nothing; the list shows it as left.
 - **Moved to another file and changed in the same edit**, a function counts as a changed copy of itself.
 - **A State older than recalls that opens the same data folder** (or a server that is rolled back) loses the open

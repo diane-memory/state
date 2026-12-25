@@ -163,6 +163,12 @@ fn sorted(who: &[&str]) -> Vec<String> {
     all
 }
 
+fn sorted_ids(v: &Value) -> Vec<String> {
+    let mut all: Vec<String> = v.as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_string()).collect();
+    all.sort();
+    all
+}
+
 #[test]
 fn it_shows_first_and_tells_nobody() {
     let t = Team::new("show", &["caller", "copier", "reader", "other"]);
@@ -442,25 +448,59 @@ fn news_that_is_true_no_more_is_taken_back() {
     assert!(said.contains("In your work add in src/order.ts uses it."), "{said}");
 }
 
-/// Subagents of one session are its own business, so the answer has to say which of them have it.
+/// A lead with subagents in worktrees of their own: each hears of a recall by the lead or by another of them,
+/// as a session would; who made it does not, nor who works in the same folder.
 #[test]
-fn who_recalls_is_shown_which_of_its_own_have_it() {
-    let t = Team::new("own", &["one", "two"]);
-    let writes = |who: &str| {
-        let p = t.dir(who).join("src/order.ts");
-        std::fs::write(&p, USE).unwrap();
-        let step = json!({"hook_event_name": "PostToolUse", "agent_id": who, "agent_type": "worker", "tool_name": "Write", "tool_input": {"file_path": p}});
-        hook(&t.engine, "claude", "s-lead", &t.dir(who).to_string_lossy(), step);
+fn a_recall_reaches_the_subagents_of_its_session() {
+    let t = Team::new("own", &["one", "two", "three", "four"]);
+    let step = |who: &str, sub: Option<&str>, rel: &str, text: &str| {
+        let p = t.dir(who).join(rel);
+        std::fs::write(&p, text).unwrap();
+        let mut v = json!({"hook_event_name": "PostToolUse", "tool_name": "Write", "tool_input": {"file_path": p}});
+        if let Some(sub) = sub {
+            (v["agent_id"], v["agent_type"]) = (json!(sub), json!("worker"));
+        }
+        hook(&t.engine, "claude", "s-lead", &t.dir(who).to_string_lossy(), v)
     };
+    let sub = |who: &str| agent_id("claude", &format!("s-lead/{who}"));
+    let lead = agent_id("claude", "s-lead");
     hook(&t.engine, "claude", "s-lead", &t.dir("one").to_string_lossy(), json!({"hook_event_name": "SessionStart"}));
-    writes("one");
-    writes("two");
-    let v = call(&t.engine, "recall.open", &json!({"agent": agent_id("claude", "s-lead"), "cwd": t.dir("one"), "resource": "src/net.ts#retryWithBackoff", "text": WHY})).unwrap();
-    let text = v["text"].as_str().unwrap();
-    assert_eq!(v["told"], json!([]), "{text}");
     for who in ["one", "two"] {
-        assert!(text.lines().any(|l| l.contains("worker") && l.contains(&format!("on {who}: add in src/order.ts uses it"))), "{who}: {text}");
+        step(who, Some(who), "src/order.ts", USE);
     }
+    for who in ["three", "four"] {
+        step(who, Some(who), "src/page.ts", "export const title = 1;\n");
+    }
+    let ask = |by: &str, at: &str, method: &str, f: &str| call(&t.engine, method, &json!({"agent": by, "cwd": t.dir(at), "resource": format!("src/net.ts#{f}"), "text": WHY})).unwrap();
+    // what it shows is what it does: the one in the lead's own folder is left to the lead
+    for (method, says) in [("recall.show", "1 agent builds on it, and would be told:"), ("recall.open", "Told 1 agent (at the next step of each):")] {
+        let v = ask(&lead, "one", method, "retryWithBackoff");
+        let text = v["text"].as_str().unwrap();
+        let row = |who: &str| text.lines().position(|l| l.contains("worker") && l.contains(&format!("on {who}: add in src/order.ts uses it"))).unwrap_or_else(|| panic!("{who}: {text}"));
+        let line = |what: &str| text.lines().position(|l| l == what).unwrap_or_else(|| panic!("{what}: {text}"));
+        assert!(line(says) < row("two") && row("two") < line("Yours too, and State tells none of these:") && line("Yours too, and State tells none of these:") < row("one"), "{text}");
+        assert!(text.ends_with("6 other agents have nothing to do with it."), "the four sessions, and two of its own: {text}");
+        assert_eq!(v["told"], if method == "recall.open" { json!([sub("two")]) } else { json!(null) }, "{text}");
+    }
+    let said = step("two", Some("two"), "src/page.ts", "export const title = 2;\n");
+    assert!(said.contains("[act] claude · ") && said.contains("recalled retryWithBackoff in src/net.ts: ") && said.contains("In your work add in src/order.ts uses it.") && !said.contains("From your human"), "{said}");
+    // whoever begins to use it later, too; the lead and who works beside it do not
+    assert!(step("three", Some("three"), "src/order.ts", USE).contains("In your work add in src/order.ts uses it."));
+    assert!(!step("one", Some("one"), "src/more.ts", USE).contains("recalled"));
+    assert!(!step("one", None, "src/again.ts", USE).contains("recalled"));
+
+    // one of them recalls: the lead hears it, and the others that have it, but not the one
+    let sleeps = "import { sleep } from './net';\nexport const nap = () => sleep(5);\n";
+    step("four", Some("four"), "src/nap.ts", sleeps);
+    step("two", Some("two"), "src/nap.ts", sleeps);
+    step("one", None, "src/nap.ts", sleeps);
+    let v = ask(&sub("four"), "four", "recall.open", "sleep");
+    let mut told = names(&v);
+    told.retain(|a| *a != sub("four"));
+    assert_eq!(sorted_ids(&v["told"]), told, "{}", v["text"]);
+    assert!(told.contains(&lead) && told.contains(&sub("two")), "{}", v["text"]);
+    // it is the session's: the lead ends it
+    assert_eq!(call(&t.engine, "recall.close", &json!({"agent": lead, "cwd": t.dir("one"), "id": v["id"]})).unwrap()["ok"], true);
 }
 
 #[test]

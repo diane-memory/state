@@ -440,7 +440,7 @@ refused with the branches of each.
 ### `recall.show` — caller
 Params: `resource` (or a recall's id), `worktree`. Result `{text, id: string|null, resource, name, line, concerned:
 [{agent, label, parts}], readers: [agent], alike, main, left, same_on: [branch], other_on: [branch], unknown: [worktree],
-others: n}`: whom a recall would be told, who read the function and has nothing of it, what only looks like it, what
+others: n}`: who has it in its work (and would be told, but for the caller's own: M-RECALL-2), who read the function and has nothing of it, what only looks like it, what
 is on the base branch, what sessions left that are over, and how many agents it does not concern. `late` (opt): agents
 that have some of it, where the server had no time to find out whether that is their own work; none of them is told by this call.
 - **[M-RECALL-1]** It tells nobody and appends no `recalled`.
@@ -451,9 +451,11 @@ Params: `resource`, `text` (why; required, at most 600 characters), `worktree`. 
 open recalls.
 - **[M-RECALL-2]** Each live agent whose own work uses or copied the function gets one `notified` of kind `recall` and severity
   `high`, with the reason. Its own work is what its worktree has and the base it began from had not. An agent that only
-  read the function, or has nothing to do with it, MUST NOT get one, nor the family of the caller.
+  read the function, or has nothing to do with it, MUST NOT get one. Nor does the caller, nor a member of its session
+  family for what is in the worktree that the caller works in; for what is in another worktree a member of the family
+  gets it like any other agent (as with an API change, [G-ROUTE-1]).
 - **[M-RECALL-3]** While the recall is open, an agent whose edit begins to use or copy the recalled version gets
-  it with that edit, also if its session began later. The same place is told once.
+  it with that edit, also if its session began later, with the same exceptions. The same place is told once.
 - **[M-RECALL-4]** `from` is `human` only when an operator recalled it. The text of an agent's recall names that
   agent, and its reason is quoted ([HOOK-10]).
 - **[M-RECALL-5]** Recalling the same version of a function while it is open answers the same id with `duplicate: true`.

@@ -134,7 +134,7 @@ Compaction by level (raw → normalized → significant → knowledge → state)
 | an agent changes a file or says that it will, and a session that ended within the last day has a change of it in another copy that is not merged; also when that session ends after the agent said so | one `[check]` per such session and file: whose change it is, where the copy is and the command that shows it |
 | agent started working on a file whose dependency **already** changed in another worktree | the same notification and conflict: event order does not matter |
 | agent fixed the dependent file after the notification was delivered | the `dependency` conflict closes automatically |
-| a function is recalled | `[act]`, one line, to each live agent whose own work uses or copied it (what its copy has and the commit it began from had not); those are found outside the writer lock |
+| a function is recalled | `[act]`, one line, to each live agent whose own work uses or copied it (what its copy has and the commit it began from had not); those are found outside the writer lock. Not to who recalled it, nor to its session's others in the same folder; those in a worktree of their own hear it (`overlap::one_party`, as with an API change) |
 | an edit begins to use or copy recalled code, as the machine that has the file says (`touched.recalled`) | the same line to that agent, once for each place |
 | a recall is closed | unread news of it is taken back; who had read it gets one `[fyi]` |
 | note stored | an `[fyi]` to the agents that work on what it is anchored to; one anchored to nothing is named, with the others, in the answer to a team-mate's next `state_*` call |

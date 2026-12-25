@@ -900,6 +900,13 @@ def recalled_code_is_told_to_those_whose_work_has_it(srv):
         write(reader, "w", "web/src/order.ts", USES + "// more\n")
         write(finder, "a", "lib/page.ts", "export const title = 2;\n")
         expect(len(told(before)) == 1, f"told twice, or of nothing: {told(before)}")
+        # a subagent of the one who recalled it: with a worktree of its own it hears it, beside its lead it does not
+        before = srv.version()
+        for tree, path in [("w", "web/src/sub.ts"), ("a", "web/src/sub.ts")]:
+            repo.write(tree, path, USES)
+            finder.hook("PostToolUse", cwd=repo.wt[tree], agent_id=f"sub-{tree}", agent_type="worker", tool_name="Write", tool_use_id=srv.uniq("w"), tool_input={"file_path": repo.path(tree, path)})
+        got = told(before)
+        expect(len(got) == 1 and got[0]["parts"][0]["worktree"].endswith("/w"), f"the subagents of who recalled it: {got}")
 
         # each closes its own; the operator any
         expect(not srv.rpc("recall.close", {"id": r["id"]}, caller).json.get("ok"), "another agent closed it")

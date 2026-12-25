@@ -159,7 +159,8 @@ The reactor ([LOG-5]) derives many events; most are informative (section "Scope"
   one concerns, except those whom the new one concerns when it was made to replace it (its own news
   says so), and those whose news of the old one was still unacknowledged: that is `withdrawn`.
 - `touched` with `recalled` → `notified` of kind `recall` to its agent, for the parts of an open recall that neither it nor a
-  live agent in that worktree was told of ([M-RECALL-3](methods.md)).
+  live agent in that worktree was told of ([M-RECALL-3](methods.md)); none to who recalled it, nor for a part in the worktree of who did
+  to a member of its family.
 - `recall_closed` → `withdrawn` for each notification of kind `recall` of it that is not acknowledged; `recall_over`
   (severity `info`) to the live agents in its `heard`.
 - `agent_control` → `paused` or `resumed` (severity `high`) to the agent.
