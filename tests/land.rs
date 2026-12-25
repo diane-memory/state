@@ -540,3 +540,20 @@ fn who_waits_for_another_landing_says_so() {
     assert!(ok && text.starts_with("Another branch is landing on main"), "{text}");
     held.wait().unwrap();
 }
+
+#[test]
+fn a_submodule_that_moved_concerns_everybody_and_is_not_to_be_committed_back() {
+    let s = Shop::new("submodule", &["ana", "ben"]);
+    s.sh("repo", "git config --global protocol.file.allow always && git init -q -b main ../lib && cd ../lib && echo 1 > l && git add . && git commit -qm 1 && echo 2 > l && git commit -qam 2 && git checkout -q HEAD~1");
+    s.sh("ana", "git submodule add -q ../lib lib && git commit -qm lib");
+    assert!(s.lands("ana", &[]).0);
+    s.sh("ben", "git merge -q main && git submodule update -q --init");
+    s.commit("ben", "b.py", "def b():\n    return 1\n");
+    s.sh("ana", "git -C lib fetch -q origin main && git -C lib checkout -q FETCH_HEAD && git commit -qam newer");
+    assert!(s.lands("ana", &[]).0);
+    let (ok, text) = s.lands("ben", &["--check", "test $(cat lib/l) = 2"]);
+    assert!(!ok && text.contains("git submodule update"), "{text}");
+    s.sh("ben", "git submodule update -q");
+    let (ok, text) = s.lands("ben", &["--check", "test $(cat lib/l) = 2"]);
+    assert!(ok && text.contains("The check passed on the merged state."), "{text}");
+}

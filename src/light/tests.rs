@@ -246,6 +246,25 @@ fn what_state_cannot_tell_is_not_green() {
     assert_eq!(t.run("ben", "git merge -q --no-edit main"), "[check] main brought 1 commit (ana). Among it is requirements.txt (dependencies), which can matter to any code. Run the check on the merged state before you push.");
 }
 
+/// What a link leads to and which commit a submodule is at are no text that could be read for names.
+#[test]
+fn a_link_or_a_submodule_that_changed_is_not_green() {
+    use super::judge::{judge, Change, Verdict};
+    let t = Team::new("links", &["ana", "ben", "cleo"]);
+    t.sh("main", "git checkout -q --detach && ln -s shop.py now.py && git init -q sub && git -C sub commit -q --allow-empty -m 1 && git add now.py sub && git commit -qm links && git push -q . HEAD:main");
+    for w in ["ana", "ben", "cleo"] {
+        t.sh(w, "git reset -q --hard main");
+    }
+    t.sh("ana", "ln -sf more.py now.py && git commit -qam link");
+    t.sh("cleo", "git update-index --cacheinfo 160000,$(git rev-parse HEAD),sub && git commit -qm newer");
+    t.put("ben", "report.py", "def report(orders):\n    return 1\n");
+    t.sh("ben", "git add report.py && git commit -qm report");
+    let root = t.tmp.join("main").to_string_lossy().to_string();
+    for theirs in ["ana", "cleo"] {
+        assert_eq!(judge(&root, Change { from: "main", to: Some(theirs) }, Change { from: "main", to: Some("ben") }), Verdict::Unsure(None), "{theirs}");
+    }
+}
+
 /// A machine of a team: its folders go by its name there, and what others hear of a command is a
 /// fingerprint, but `state land` gets the command as it was. Nothing of it is in the log.
 #[test]

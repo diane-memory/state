@@ -90,11 +90,14 @@ impl Side {
     }
 }
 
-/// (path, blob before, blob after); an empty id: no file. `-`: what lies in the folder.
+/// (path, blob before, blob after); an empty id: no file. `-`: what lies in the folder. Of a link or a
+/// submodule the id is none that can be read.
 pub type Raw = (String, String, String);
 
+const LINK: &str = "link";
+
 pub fn raw(root: &str, c: Change) -> Option<Vec<Raw>> {
-    let mut args = vec!["diff", "--raw", "-z", "--no-renames", "--no-abbrev", "--ignore-submodules", "--no-ext-diff", c.from];
+    let mut args = vec!["diff", "--raw", "-z", "--no-renames", "--no-abbrev", "--ignore-submodules=dirty", "--no-ext-diff", c.from];
     args.extend(c.to);
     args.push("--");
     let out = git(root, &args)?;
@@ -102,7 +105,12 @@ pub fn raw(root: &str, c: Change) -> Option<Vec<Raw>> {
     let mut all = Vec::new();
     while let (Some(head), Some(path)) = (fields.next(), fields.next()) {
         let h: Vec<&str> = head.split(' ').collect();
-        let [_, _, old, new, status] = h[..] else { return None };
+        let [before, after, old, new, status] = h[..] else { return None };
+        // (whatever their names look like, their text is no code)
+        if [before, after].iter().any(|m| m.ends_with("120000") || m.ends_with("160000")) {
+            all.push((path.to_string(), LINK.into(), LINK.into()));
+            continue;
+        }
         let id = |s: &str| if s.bytes().all(|b| b == b'0') { String::new() } else { s.to_string() };
         let new = if c.to.is_none() && id(new).is_empty() && !status.starts_with('D') { "-".into() } else { id(new) };
         all.push((path.to_string(), id(old), new));
@@ -171,6 +179,7 @@ fn side(root: &str, files: Vec<Raw>, texts: &HashMap<String, String>) -> Side {
     let mut code: Vec<(Family, Raw)> = Vec::new();
     for f in files {
         match kind(&f.0) {
+            _ if f.1 == LINK => s.unknown = true,
             Kind::Harmless => {}
             Kind::Everywhere(what) => s.everywhere.push((f.0, what)),
             Kind::Unknown => s.unknown = true,

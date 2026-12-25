@@ -135,6 +135,15 @@ fn a_name_goes_by_another_where_it_is_imported() {
     assert_eq!(meet(&[("lib/colors.py", "def red(): return 1\n", "")], &[("a.py", "", "from lib import colors\n")]), ["colors > my "]);
 }
 
+/// `require()`, `import()` and `export … from` name a module, too.
+#[test]
+fn a_module_that_is_gone_is_met_however_it_is_named() {
+    for text in ["const c = require('./lib/colors')\n", "const c = () => import('./lib/colors')\n", "export { red } from './lib/colors'\n", "export * from './lib/colors'\n", "import './lib/colors'\n"] {
+        assert_eq!(meet(&[("lib/colors.js", "module.exports = 1\n", "")], &[("a.js", "", text)]).len(), 1, "{text}");
+    }
+    assert_eq!(meet(&[("lib/colors.js", "module.exports = 1\n", "")], &[("a.js", "", "const c = paint('./lib/colors')\n")]), NONE);
+}
+
 #[test]
 fn names_that_everything_has_need_their_class() {
     let store = |n: u8| format!("class Store:\n    def get(self, k): return {n}\n    def fetch_all(self): return {n}\n");

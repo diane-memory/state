@@ -200,6 +200,16 @@ const ANONYMOUS: &[&str] = &["arrow_function", "function_expression", "generator
 const DECLARED: &[&str] = &["function_declaration", "generator_function_declaration", "method_definition", "function_definition", "function_item", "method_declaration"];
 const IMPORTS: &[&str] = &["import_statement", "import_from_statement", "use_declaration", "import_spec", "extern_crate_declaration"];
 
+/// Whether a text below this node names a module beside an import statement: `require('./x')`, `import('./x')`,
+/// `export … from './x'`.
+fn from_module(parent: Node, b: &[u8]) -> bool {
+    match parent.kind() {
+        "export_statement" => field(parent, "source").is_some(),
+        "arguments" => parent.parent().and_then(|c| field(c, "function")).is_some_and(|f| f.kind() == "import" || f.kind() == "identifier" && text(f, b) == "require"),
+        _ => false,
+    }
+}
+
 /// Whether a leaf of an import is the name it makes here.
 fn imports_as(n: Node, field: Option<&str>) -> bool {
     let Some(p) = n.parent() else { return false };
@@ -406,7 +416,7 @@ impl<'t> Walk<'t, '_> {
             if let Some(name) = dotted(word) {
                 self.used(name, true, line);
             }
-            if self.importing > 0 {
+            if self.importing > 0 || around.is_some_and(|(p, _)| from_module(p, self.b)) {
                 // (`./net` and `example.com/shop/net` are the module `net`)
                 let module = module_of(word);
                 self.used(module, false, line);
