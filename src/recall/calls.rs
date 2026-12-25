@@ -374,7 +374,11 @@ fn answer(engine: &Engine, r: &Recall, found: &Survey, told: Option<&[String]>) 
         if concerned.len() > 40 {
             t.push(format!("  … and {} more", concerned.len() - 40));
         }
-        t.extend(mine.iter().map(|(a, parts)| format!("Yours too:{}", row(a, parts).trim_start_matches(' ').split_once(": ").map(|x| format!(" {}", x.1)).unwrap_or_default())));
+        if !mine.is_empty() {
+            // (the caller's own session and its subagents: State leaves it to them to say so)
+            t.push("Yours too, and State tells none of these:".into());
+            t.extend(mine.iter().map(|(a, parts)| row(a, parts)));
+        }
         if !found.readers.is_empty() {
             let who: Vec<String> = found.readers.iter().map(label).collect();
             t.push(format!("Read it and has nothing of it: {}. Not told; State tells one when an edit of its begins to use or copy it.", some(&who, 6)));

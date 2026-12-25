@@ -410,6 +410,59 @@ fn whom_git_had_no_time_to_judge_is_not_told() {
     assert_eq!((found.concerned.keys().cloned().collect::<Vec<_>>(), found.late.len()), (sorted(&["caller"]), 0));
 }
 
+/// That one more worktree pulls this form makes it no younger: who read it before has read it.
+#[test]
+fn a_form_that_another_copy_had_is_not_new_when_it_is_pulled() {
+    let t = Team::new("form", &["reader", "puller"]);
+    t.writes("puller", "src/net.ts", &NET.replace("wait *= 2", "wait *= 3"));
+    t.reads("reader", "src/net.ts");
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    t.writes("puller", "src/net.ts", NET);
+    let v = t.show();
+    assert_eq!(v["readers"], json!([id("reader")]), "{}", v["text"]);
+}
+
+/// An idle agent whose folder was repaired meanwhile (somebody pulled) is not told that it still has it.
+#[test]
+fn news_that_is_true_no_more_is_taken_back() {
+    let t = Team::new("past", &["caller", "stays"]);
+    t.writes("caller", "src/order.ts", USE);
+    t.writes("stays", "src/order.ts", USE);
+    t.recall();
+    std::fs::write(t.dir("caller").join("src/order.ts"), "export const add = 1;\n").unwrap();
+    let info = t.engine.git_info(&t.dir("caller").to_string_lossy()).unwrap();
+    let seen = crate::observe::observe_write(&t.engine, None, &info, "src/order.ts", "git");
+    t.engine.commit("git", None, seen).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    assert!(t.looks_again().is_empty());
+    assert!(!t.steps("caller").contains("recalled"));
+    assert!(t.steps("stays").contains("In your work add in src/order.ts uses it."));
+    // it never read of it, so when it writes it in again this is news
+    let said = t.writes("caller", "src/order.ts", &format!("{USE}export const n = 1;\n"));
+    assert!(said.contains("In your work add in src/order.ts uses it."), "{said}");
+}
+
+/// Subagents of one session are its own business, so the answer has to say which of them have it.
+#[test]
+fn who_recalls_is_shown_which_of_its_own_have_it() {
+    let t = Team::new("own", &["one", "two"]);
+    let writes = |who: &str| {
+        let p = t.dir(who).join("src/order.ts");
+        std::fs::write(&p, USE).unwrap();
+        let step = json!({"hook_event_name": "PostToolUse", "agent_id": who, "agent_type": "worker", "tool_name": "Write", "tool_input": {"file_path": p}});
+        hook(&t.engine, "claude", "s-lead", &t.dir(who).to_string_lossy(), step);
+    };
+    hook(&t.engine, "claude", "s-lead", &t.dir("one").to_string_lossy(), json!({"hook_event_name": "SessionStart"}));
+    writes("one");
+    writes("two");
+    let v = call(&t.engine, "recall.open", &json!({"agent": agent_id("claude", "s-lead"), "cwd": t.dir("one"), "resource": "src/net.ts#retryWithBackoff", "text": WHY})).unwrap();
+    let text = v["text"].as_str().unwrap();
+    assert_eq!(v["told"], json!([]), "{text}");
+    for who in ["one", "two"] {
+        assert!(text.lines().any(|l| l.contains("worker") && l.contains(&format!("on {who}: add in src/order.ts uses it"))), "{who}: {text}");
+    }
+}
+
 #[test]
 fn sessions_in_one_folder_hear_of_their_own() {
     let t = Team::new("folder", &[]);

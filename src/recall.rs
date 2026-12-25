@@ -115,7 +115,9 @@ pub fn met(s: &State, agent: &str, recalled: &[Part], out: &mut Vec<Body>) {
 /// is left of them, or the recall is its own.
 fn notice(s: &State, r: &Recall, agent: &str, mut parts: Vec<Part>, counts: impl Fn(&str) -> bool) -> Option<Body> {
     // (a copy that was changed since it was told is seen to, not found anew)
-    let knows = |p: &Part| r.told.iter().any(|(a, told)| counts(a) && told.iter().any(|t| t.is(p) || p.was(t)));
+    // (nor does who never read it, and it was taken back, know anything)
+    let has_it = |a: &String| r.heard.contains(a) || s.pending_for(a).iter().any(|n| n.kind == KIND && n.refs.first() == Some(&r.id));
+    let knows = |p: &Part| r.told.iter().any(|(a, told)| counts(a) && has_it(a) && told.iter().any(|t| t.is(p) || p.was(t)));
     parts.retain(|p| !knows(p));
     if parts.is_empty() || !live(s, agent) || is_operator(agent) || s.same_family(agent, &r.by) {
         return None;
@@ -329,6 +331,8 @@ struct Survey {
     late: BTreeSet<String>,
     /// everything that was found, wherever it is
     all: Vec<Part>,
+    /// when the look began
+    began: Ms,
     /// the worktrees of the repository, also those that no scan has listed
     trees: BTreeMap<String, Worktree>,
 }
@@ -554,7 +558,9 @@ impl Firsts {
 /// taken for an agent's own (asked again by itself, State must not tell a story it does not know). `patience`:
 /// how long git may be asked.
 fn survey(engine: &Engine, r: &Recall, sure: bool, patience: Duration) -> Survey {
+    let began = engine.now();
     let (versions, mut found) = holders(engine, r);
+    found.began = began;
     let others = other_forms(&engine.index.read().unwrap(), r);
     let mut all = everywhere(engine, r, &versions);
     // (a copy of the repaired version is not one of this)
@@ -672,8 +678,23 @@ fn survey(engine: &Engine, r: &Recall, sure: bool, patience: Duration) -> Survey
     found
 }
 
-/// Tell those concerned who were not told yet, in a step of `actor`. Returns whom.
+/// Whether nothing of what a notice says is there any more, as `found` has it: somebody changed it, or a
+/// repair was pulled, before the agent took another step.
+fn is_past(engine: &Engine, n: &Notification, found: &Survey) -> bool {
+    let idx = engine.index.read().unwrap();
+    // (a file that is not in the index is not known, which is not clean)
+    let known = |p: &Part| idx.get(&p.file, &p.worktree).is_some_and(|f| idx.known(&p.file, f).functions().is_some());
+    n.created < found.began && !n.parts.is_empty() && n.parts.iter().all(|p| known(p) && !found.all.iter().any(|f| f.is(p)))
+}
+
+/// Tell those concerned who were not told yet, in a step of `actor`, and take back what nobody read and is
+/// true no more. Returns whom it told.
 fn tell(engine: &Engine, actor: &str, id: &str, found: &Survey) -> Result<Vec<String>, String> {
+    let unread: Vec<Notification> = engine.read(|s| s.notifications.values().filter(|n| !n.acked && n.kind == KIND && n.refs.first().is_some_and(|r| r == id)).cloned().collect());
+    let past: Vec<Notification> = unread.into_iter().filter(|n| is_past(engine, n, found)).collect();
+    if !past.is_empty() {
+        engine.commit_if(actor, |s| past.iter().filter(|n| s.notifications.get(&n.id).is_some_and(|n| !n.acked)).map(|n| notify(&n.agent, "withdrawn", "info", String::new(), vec![], n.key.clone())).collect())?;
+    }
     let mut told = Vec::new();
     engine.commit_if(actor, |s| {
         let Some(r) = s.recalls.get(id).filter(|r| r.is_open()) else { return vec![] };
