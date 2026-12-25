@@ -61,7 +61,16 @@ once more than it had to.
 
 ## How agents learn of it
 
-When an agent's push to main is refused because main has moved, it hears one line:
+At its first commit on a branch of its own an agent hears one line, if another agent landed on main within the last 15
+minutes, or agents are at work on two other branches or more:
+
+> [fyi] When this is ready for main: `state land` merges, checks again only if what landed concerns your branch, and moves
+> main in one step.
+
+It comes once in a session, and not to an agent that works alone or has used the command. In trial runs without it agents
+took the command up only after they had merged, checked and been refused once.
+
+When a push to main is refused because main has moved, the agent hears:
 
 > [act] main moved by 2 commits (cart, pay) meanwhile, so your push was refused. `state land` does it in one step: it
 > merges, checks again (`python -m pytest -q tests`) only if what landed concerns your branch, and moves main at once.

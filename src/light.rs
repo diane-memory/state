@@ -5,7 +5,7 @@
 //! out a check do not, but a command that decides that itself is used.
 //!
 //! Here is what an agent hears of it with its steps: a name that meets when it brought others' work in, and
-//! at a refused push that there is `state land`. Git has all of this on the machine where it happens, so nothing
+//! that there is `state land`: at its first commit where others land too, and at a refused push. Git has all of this on the machine where it happens, so nothing
 //! of it is recorded or sent. It runs beside the hook, which waits for it a moment (`WAIT`); later than that
 //! it goes with the next step.
 
@@ -37,6 +37,12 @@ pub const KIND: &str = "light";
 /// How long a step that merged or pushed waits for the answer. (Its hook is given up after 1.5 s. A test's
 /// step may take longer on a busy machine.)
 const WAIT: Duration = Duration::from_millis(if cfg!(test) { 20_000 } else { 600 });
+
+/// Others land where one of them did so long ago at the most, or where so many branches are at work.
+const LATELY: Ms = 15 * 60_000;
+const OTHERS: usize = 2;
+/// An agent that did nothing for so long is not at work.
+const AT_WORK: Ms = 3_600_000;
 
 /// So many checks of a folder are kept.
 const KEPT: usize = 8;
@@ -112,6 +118,9 @@ pub fn after(engine: &Arc<Engine>, step: &Step) {
     if engine.remote || off() {
         return;
     }
+    if moves::lands(step.command) {
+        knows_the_way(engine, step.agent);
+    }
     let mut line = None;
     let mut waits = Vec::new();
     for place in step.places {
@@ -127,11 +136,11 @@ pub fn after(engine: &Arc<Engine>, step: &Step) {
         }
         let line = line.get_or_insert_with(|| Arc::new(moves::line(step.command, step.cwd, |c| crate::broken::check(c).is_some())));
         let refused = pushes && step.response.to_string().contains("[rejected]");
-        let job = Job { engine: engine.clone(), agent: step.agent.into(), root, line: line.clone(), refused, checked: checked.cloned() };
+        let job = Job { engine: engine.clone(), agent: step.agent.into(), place: place.clone(), root, line: line.clone(), refused, checked: checked.cloned() };
         let (done, wait) = sync_channel(1);
         let began = std::thread::Builder::new().name("light".into()).spawn(move || {
             let t0 = std::time::Instant::now();
-            if let Some((severity, text)) = job.run(&mut seat.lock().unwrap_or_else(|e| e.into_inner())) {
+            for (severity, text) in job.run(&mut seat.lock().unwrap_or_else(|e| e.into_inner())) {
                 if std::env::var("STATE_DEBUG").is_ok() {
                     eprintln!("light {} {} ms: [{severity}] {text}", job.agent, t0.elapsed().as_millis());
                 }
@@ -150,9 +159,16 @@ pub fn after(engine: &Arc<Engine>, step: &Step) {
     }
 }
 
+/// The agent knows of `state land`: it used it, or was told. Whether it did not before.
+fn knows_the_way(engine: &Engine, agent: &str) -> bool {
+    engine.live.lock().unwrap().warned.insert(format!("{agent}\u{1}state land"), now_ms()).is_none()
+}
+
 struct Job {
     engine: Arc<Engine>,
     agent: String,
+    /// the worktree, by its name in the state and as a folder
+    place: String,
     root: String,
     line: Arc<Line>,
     /// git said so in what the step printed
@@ -177,29 +193,83 @@ impl Job {
         git(&self.root, &["merge-base", a, b]).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
     }
 
-    /// The severity and the line, if there is something to say.
-    fn run(&self, seat: &mut Seat) -> Option<(&'static str, String)> {
-        let length = moves::length(&self.root)?;
+    /// What there is to say, each with its severity.
+    fn run(&self, seat: &mut Seat) -> Vec<(&'static str, String)> {
+        let Some(length) = moves::length(&self.root) else { return vec![] };
         // (git may have made it shorter)
         let began = seat.seen.replace(length).unwrap_or(length).min(length);
         let came = moves::since(&self.root, began).unwrap_or_default();
-        let head = self.sha("HEAD")?;
+        let Some(head) = self.sha("HEAD") else { return vec![] };
         if let Some(o) = &self.checked {
             self.remember(o, seat, &came, &head, began, length);
         }
         // (`state land` said itself what there was to say; while a conflict is open nobody pushes)
         if self.line.lands || git_busy(&self.root) {
+            return vec![];
+        }
+        let brought = self.brought(seat, &came, &head);
+        brought.into_iter().chain(self.first_commit(&came).map(|text| ("info", text))).collect()
+    }
+
+    /// At its first commit on a branch of its own an agent hears of `state land`, if others land there too:
+    /// else it hears of it at a refused push, when it has merged and checked for nothing. (Alone it needs no
+    /// such thing.)
+    fn first_commit(&self, came: &[Move]) -> Option<String> {
+        if !came.iter().any(|m| m.what == What::Commit) || off_here(&self.root) {
             return None;
         }
+        let own = git(&self.root, &["symbolic-ref", "--quiet", "--short", "HEAD"])?.trim().to_string();
+        let base = base_branch(&self.root);
+        let of = base.strip_prefix("origin/").unwrap_or(&base);
+        if of.is_empty() || own == of || !knows_the_way(&self.engine, &self.agent) {
+            return None;
+        }
+        let now = self.engine.now();
+        let (first, others) = self.engine.read(|s| {
+            // (a daemon that starts anew does not know what it said)
+            let first = !s.commits.iter().any(|c| c.agent.as_ref() == Some(&self.agent) && c.branch != of && !came.iter().any(|m| m.to == c.sha));
+            let repo = s.agents.get(&self.agent).and_then(|a| a.repo.as_ref());
+            let at_work = s.active_agents().filter(|a| a.repo.as_ref() == repo && now - a.last_seen < AT_WORK && self.is_another(s, &a.id, a.worktree.as_ref()));
+            let branches: std::collections::BTreeSet<&str> = at_work.filter_map(|a| a.branch.as_deref()).filter(|b| !b.is_empty() && !b.starts_with("HEAD") && *b != of && *b != own).collect();
+            (first, branches.len())
+        });
+        if !first || others < OTHERS && !self.others_landed(&base, of) {
+            return None;
+        }
+        let remote = if base != of { " --push" } else { "" };
+        Some(format!("When this is ready for {0}: `{1} land{remote}` merges, checks again only if what landed concerns your branch, and moves {0} in one step.", name(of, 60), program()))
+    }
+
+    /// Whether an agent is none of this one's party (`overlap::one_party`): it brings work of its own.
+    fn is_another(&self, s: &State, agent: &str, at: Option<&String>) -> bool {
+        !crate::overlap::one_party(s, &self.agent, Some(&self.place), agent, at)
+    }
+
+    /// Whether another agent's commit became the tip of the main branch lately, here or at the remote.
+    fn others_landed(&self, base: &str, of: &str) -> bool {
+        let since = now_ms() - LATELY;
+        let tips = |b: &str| git(&self.root, &["log", "-g", "-n", "20", "--date=unix", "--format=%gd %H", b, "--"]).unwrap_or_default();
+        // (`main@{1766640000} 1a2b…`)
+        let late = |l: &str| Some(l.rsplit_once("@{")?.1.split_once("} ")?).filter(|(t, _)| t.parse::<Ms>().is_ok_and(|t| t * 1000 > since)).map(|(_, sha)| sha.to_string());
+        let mut all: Vec<String> = tips(base).lines().filter_map(late).collect();
+        if base != of {
+            all.extend(tips(of).lines().filter_map(late));
+        }
+        self.engine.read(|s| s.commits.iter().filter(|c| all.contains(&c.sha)).any(|c| c.agent.as_ref().is_some_and(|a| self.is_another(s, a, Some(&c.worktree)))))
+    }
+
+    /// What this step means for what others landed.
+    fn brought(&self, seat: &Seat, came: &[Move], head: &str) -> Option<(&'static str, String)> {
         let others = came.iter().any(|m| matches!(m.what, What::Came { .. } | What::ByHand { .. }));
         if !others && self.line.pushes.is_empty() && !self.refused || off_here(&self.root) {
             return None;
         }
-        let (refused, done) = self.pushed(&head, seat.check.as_ref());
+        let (refused, done) = self.pushed(head, seat.check.as_ref());
         if refused.is_some() {
+            knows_the_way(&self.engine, &self.agent);
             return refused.map(|line| ("high", line));
         }
-        let landed = self.landed(&came, done)?;
+        let landed = self.landed(came, done)?;
         // what the branch has seen: at its last check, or before this step
         let check = passed::seen(&self.root, &seat.passed);
         let before = came.iter().find(|m| matches!(m.what, What::Came { .. } | What::ByHand { .. }))?.from.as_str();
@@ -207,8 +277,8 @@ impl Job {
         if from == landed.tip {
             return None;
         }
-        let mine_from = self.base(&head, &landed.tip)?;
-        let mine = Change { from: &mine_from, to: landed.done.then_some(head.as_str()) };
+        let mine_from = self.base(head, &landed.tip)?;
+        let mine = Change { from: &mine_from, to: landed.done.then_some(head) };
         // (a branch without work of its own has nothing that could meet)
         if judge::raw(&self.root, mine)?.is_empty() {
             return None;
