@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn notify(agent: &str, kind: &str, severity: &str, text: String, refs: Vec<String>, key: String) -> Body {
     Body::Notified {
-        n: Notification { id: String::new(), agent: agent.into(), kind: kind.into(), severity: severity.into(), text, refs, created: now_ms(), acked: false, key, from: None },
+        n: Notification { id: String::new(), agent: agent.into(), kind: kind.into(), severity: severity.into(), text, refs, created: now_ms(), acked: false, key, from: None, parts: vec![] },
     }
 }
 
@@ -218,7 +218,11 @@ pub fn react(s: &State, idx: &Index, ev: &Event) -> Vec<Body> {
         // git brought the file in line with a commit (a pull, a rebase, a checkout): the worktree
         // caught up with others' work, nobody edited anything
         Body::Touched { via, resource, worktree, .. } if via == "sync" => caught_up(s, idx, resource, worktree.as_deref(), &mut out),
-        Body::Touched { agent, resource, action, file, worktree, .. } => touched(s, idx, now, agent, resource, action, file.as_ref(), worktree.as_deref(), &mut out),
+        Body::Touched { agent, resource, action, file, worktree, recalled, .. } => {
+            touched(s, idx, now, agent, resource, action, file.as_ref(), worktree.as_deref(), &mut out);
+            crate::recall::met(s, agent, recalled, &mut out);
+        }
+        Body::RecallClosed { id, .. } => crate::recall::over(s, id, &mut out),
         Body::ConflictChecked { id, agent, verdict, evidence } => api_news::checked(s, idx, id, agent, verdict, evidence, &mut out),
         Body::ContractChanged { agent, resource, .. } => {
             api_news::changed(s, idx, ev, &mut out);

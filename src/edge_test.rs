@@ -46,7 +46,7 @@ fn stub(answer: impl Fn(&str, Value) -> (u16, String) + Send + Sync + 'static) -
 }
 
 /// Wait for it. (A minute is for ever here.)
-fn until(what: &str, ok: impl Fn() -> bool) {
+pub(crate) fn until(what: &str, ok: impl Fn() -> bool) {
     let t = Instant::now();
     while !ok() {
         assert!(t.elapsed() < Duration::from_secs(60), "waited too long for: {what}");
@@ -112,7 +112,7 @@ fn a_step_the_cloud_cannot_read_goes_alone() {
 }
 
 /// State's own cloud on a local port, with one workspace: (its URL, the server).
-fn cloud(name: &str) -> (String, Arc<crate::cloud::Cloud>) {
+pub(crate) fn cloud(name: &str) -> (String, Arc<crate::cloud::Cloud>) {
     let c = crate::cloud::Cloud::open(tmp(name)).unwrap();
     let (ws, _) = c.accounts.lock().unwrap().create_workspace("team").unwrap();
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -127,7 +127,7 @@ fn cloud(name: &str) -> (String, Arc<crate::cloud::Cloud>) {
 }
 
 /// An edge of the workspace at `url` with its up and down links running.
-fn edge(url: &str, c: &crate::cloud::Cloud, name: &str) -> (Arc<Engine>, Arc<Follower>) {
+pub(crate) fn edge(url: &str, c: &crate::cloud::Cloud, name: &str) -> (Arc<Engine>, Arc<Follower>) {
     let token = c.accounts.lock().unwrap().create_token("team", name, "operator").unwrap();
     let (e, f) = (Engine::open_edge(&tmp(name), name).unwrap(), Follower::new(url, &token, name));
     *e.follower.lock().unwrap() = Some(f.clone());
@@ -152,7 +152,7 @@ fn hook(e: &Arc<Engine>, cwd: &str, event: &str, v: Value) -> String {
     hook_of(e, "s1", cwd, event, v)
 }
 
-fn hook_of(e: &Arc<Engine>, session: &str, cwd: &str, event: &str, mut v: Value) -> String {
+pub(crate) fn hook_of(e: &Arc<Engine>, session: &str, cwd: &str, event: &str, mut v: Value) -> String {
     v["session_id"] = json!(session);
     v["cwd"] = json!(cwd);
     v["hook_event_name"] = json!(event);
@@ -1026,14 +1026,14 @@ fn a_file_the_human_freezes_from_its_folder_is_frozen_on_a_connected_machine() {
 }
 
 /// Another clone of the team's shop, as each machine has one.
-fn clone_of_shop(name: &str) -> String {
+pub(crate) fn clone_of_shop(name: &str) -> String {
     let r = repo(tmp(name));
     assert!(std::process::Command::new("git").args(["-C", &r, "remote", "add", "origin", "https://git.example/team/shop.git"]).status().unwrap().success());
     r
 }
 
 /// An agent writes a file, and its hook says so.
-fn edit(e: &Arc<Engine>, who: &str, dir: &str, rel: &str, text: &str) {
+pub(crate) fn edit(e: &Arc<Engine>, who: &str, dir: &str, rel: &str, text: &str) {
     let path = PathBuf::from(dir).join(rel);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, text).unwrap();
@@ -1754,7 +1754,7 @@ fn profile_ten_machines_come_back() {
         let mut bodies = vec![Body::AgentSeen { agent: me.clone(), kind: "claude".into(), name: me.clone(), session: format!("s{m}"), cwd: wt.clone(), repo: Some("shop~1".into()), worktree: Some(wt.clone()), branch: Some("main".into()) }];
         for i in 0..400 {
             let n = (i * 37 + m * 1000) % FILES;
-            bodies.push(Body::Touched { agent: me.clone(), resource: format!("file:shop~1/{}", rel(n)), action: if i % 4 == 0 { "write" } else { "read" }.into(), file: None, worktree: Some(wt.clone()), via: String::new() });
+            bodies.push(Body::Touched { agent: me.clone(), resource: format!("file:shop~1/{}", rel(n)), action: if i % 4 == 0 { "write" } else { "read" }.into(), file: None, worktree: Some(wt.clone()), via: String::new(), recalled: vec![] });
         }
         for i in 0..30 {
             let n = i + m * 5;

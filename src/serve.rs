@@ -83,6 +83,7 @@ pub(crate) fn start_background(hub: &hub::Hub) {
             let (e, edges) = (engine.clone(), edges.clone());
             let _ = tokio::task::spawn_blocking(move || {
                 e.tick();
+                crate::recall::look_again(&e);
                 edges.iter().for_each(|e| e.look_here());
             })
             .await;

@@ -970,7 +970,7 @@ fn news_is_urgent_once_and_otherwise_waits_for_the_step_it_concerns() {
     let f = fixture("nw");
     let a = codex_id();
     let n = |kind: &str, sev: &str, res: &str, key: &str| Body::Notified {
-        n: Notification { id: String::new(), agent: a.clone(), kind: kind.into(), severity: sev.into(), text: format!("{kind} about {res}"), refs: vec![res.into()], created: now_ms(), acked: false, key: key.into(), from: None },
+        n: Notification { id: String::new(), agent: a.clone(), kind: kind.into(), severity: sev.into(), text: format!("{kind} about {res}"), refs: vec![res.into()], created: now_ms(), acked: false, key: key.into(), from: None, parts: vec![] },
     };
     // a task boundary (session start) delivers whatever is pending and starts the quiet period
     crate::delivery::deliver(&f.engine, &a, 5);

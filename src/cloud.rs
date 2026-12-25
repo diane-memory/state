@@ -98,7 +98,11 @@ impl Cloud {
                 loop {
                     t.tick().await;
                     let e = e2.clone();
-                    let _ = tokio::task::spawn_blocking(move || e.tick()).await;
+                    let _ = tokio::task::spawn_blocking(move || {
+                        e.tick();
+                        crate::recall::look_again(&e);
+                    })
+                    .await;
                 }
             });
         }

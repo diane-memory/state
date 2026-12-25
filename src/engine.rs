@@ -258,6 +258,8 @@ pub struct Engine {
     forgot: AtomicI64,
     /// when the tick last looked at the open problems again
     looked: AtomicI64,
+    /// when the open recalls were last held against the index (`recall::look_again`)
+    pub recalls_looked: AtomicI64,
     /// asks the snapshot writer for one
     snapshot_tx: mpsc::SyncSender<()>,
     pub index: RwLock<Index>,
@@ -324,6 +326,7 @@ fn assign_ids(body: &mut Body, seq: Seq) {
         Body::DecisionRecorded { decision } if decision.id.is_empty() => decision.id = make_id("d", seq),
         Body::MemoryStored { memory } if memory.id.is_empty() => memory.id = make_id("m", seq),
         Body::ConflictOpened { conflict } if conflict.id.is_empty() => conflict.id = make_id("x", seq),
+        Body::Recalled { recall } if recall.id.is_empty() => recall.id = make_id("r", seq),
         Body::Notified { n } if n.id.is_empty() => n.id = make_id("n", seq),
         _ => {}
     }
@@ -401,6 +404,7 @@ impl Engine {
             forgot: Default::default(),
             // (a minute after the start: by then the copies are indexed again)
             looked: (now_ms() - LOOK_AGAIN + 60_000).into(),
+            recalls_looked: now_ms().into(),
             snapshot_tx,
             index: RwLock::new(Index::default()),
             metrics: Arc::new(Metrics::default()),

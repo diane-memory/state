@@ -352,7 +352,7 @@ fn an_answer_brings_the_news_of_a_step() {
     let f = fixture("mcp-step");
     let told = |agent: &str, kind: &str, severity: &str, path: &str| {
         let res = crate::params::resolve_res(&f.engine, agent, path);
-        let n = Notification { id: String::new(), agent: agent.into(), kind: kind.into(), severity: severity.into(), text: format!("{kind} on {path}."), refs: vec![res], created: now_ms(), acked: false, key: format!("{kind}:{path}"), from: None };
+        let n = Notification { id: String::new(), agent: agent.into(), kind: kind.into(), severity: severity.into(), text: format!("{kind} on {path}."), refs: vec![res], created: now_ms(), acked: false, key: format!("{kind}:{path}"), from: None, parts: vec![] };
         f.engine.commit("test", None, vec![Body::Notified { n }]).unwrap();
     };
     codex(&f, "state_sync", json!({}));

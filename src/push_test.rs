@@ -96,7 +96,7 @@ fn random_body(r: &mut impl FnMut(u64) -> u64) -> Body {
         3 => Body::Acked { agent, ids: vec![] },
         4 => Body::ClaimBlocked { agent, claim: "c1".into(), resource: "db:x".into() },
         5 => Body::Wake { agent, by: "x".into(), text: "t".into(), phase: pick(r, &["requested", "started", "failed"]), detail: String::new() },
-        6 => Body::Touched { agent, resource: "file:/r/a".into(), action: "edit".into(), worktree: wt, file: None, via: String::new() },
+        6 => Body::Touched { agent, resource: "file:/r/a".into(), action: "edit".into(), worktree: wt, file: None, via: String::new(), recalled: vec![] },
         7 => Body::ContractChanged { agent: maybe_agent, resource: "file:/r/a".into(), worktree: wt, removed: vec![], added: vec![], contract: None, exports: vec![] },
         8 => Body::WorktreeState { wt: Worktree { path, repo: "/r".into(), agent: maybe_agent, ..Default::default() } },
         9 => Body::Commit { commit: CommitRec { sha: "s".into(), repo: "/r".into(), worktree: path, branch: "b".into(), subject: "s".into(), author: "a".into(), ts: 0, files: vec![], agent: maybe_agent } },

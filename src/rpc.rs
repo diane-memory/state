@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 const DURABLE: &[&str] = &[
     "claim.acquire", "claim.release", "task.create", "task.claim", "task.update", "decision.record", "decision.status", "memory.remember", "memory.status",
     "agent.control", "lock.freeze", "note.send", "conflict.resolve", "conflict.open", "edge.add", "edge.remove", "attention.snooze",
+    "recall.open", "recall.close",
 ];
 
 /// On an edge these are decided by the cloud (claims, tasks, interventions, shared knowledge);
@@ -34,13 +35,14 @@ const DURABLE: &[&str] = &[
 pub const FORWARD: &[&str] = &[
     "intent.set", "claim.acquire", "claim.release", "task.create", "task.claim", "task.update", "decision.record", "decision.status", "memory.remember", "memory.status",
     "edge.add", "edge.remove", "conflict.resolve", "conflict.open", "note.send", "state.report", "agent.control", "agent.wake", "attention.snooze", "lock.freeze",
+    "recall.open", "recall.close",
 ];
 
 /// On an edge the cloud is asked these: its log goes back to the start, and it has the code of every
 /// machine. An edge has what came since it took its copy of the state, and the files on its own disk.
 /// (The dashboard's timelines, asked for at every change, are answered here: `Engine::history_before`
 /// fetches what is missing once.)
-const ASK: &[&str] = &["state.changes", "events.search", "digest", "state.value", "deps.of", "view.file"];
+const ASK: &[&str] = &["state.changes", "events.search", "digest", "state.value", "deps.of", "view.file", "recall.show", "recall.list"];
 
 /// The answer of the cloud or, when that is silent, what is known here, which then says so.
 fn ask(engine: &Arc<Engine>, f: &crate::edge::Follower, method: &str, p: &Value) -> R {
@@ -70,6 +72,11 @@ fn ask(engine: &Arc<Engine>, f: &crate::edge::Follower, method: &str, p: &Value)
         ["cwd", "process", "ancestors", "tool_use"].iter().for_each(|k| drop(q.as_object_mut().and_then(|o| o.remove(*k))));
         f.ask(method, q)
     };
+    if let Err(e) = &said {
+        if method.starts_with("recall.") && !crate::edge::silent(e) {
+            return Err(no_recalls(e.clone()));
+        }
+    }
     let why = match said {
         Ok(mut out) => {
             // (what State itself says to the agents, it says to those here)
@@ -94,6 +101,14 @@ fn ask(engine: &Arc<Engine>, f: &crate::edge::Follower, method: &str, p: &Value)
         }
     }
     Ok(out)
+}
+
+/// What a server that is older than recalls says to one, in words that help.
+fn no_recalls(e: String) -> String {
+    if !e.starts_with("unknown method") {
+        return e;
+    }
+    "The team's State server is older than recalls, so it cannot make or show one. It has to be updated first; everything else goes on as before".into()
 }
 
 /// A file named by its path in full, as a resource id; any other name as it is.
@@ -209,6 +224,9 @@ pub fn call(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
     let p = &clean;
     if FORWARD.contains(&method) {
         let f = engine.follower.lock().unwrap().clone();
+        if let Some(f) = f.as_ref().filter(|_| method.starts_with("recall.")) {
+            return forward(engine, f, method, &crate::recall::named_here(engine, p)).map_err(no_recalls);
+        }
         if let Some(f) = f {
             // the cloud decides
             let held = engine.read(|s| s.tasks.get(ps(p, "id")?)?.left_by.clone());
@@ -229,6 +247,9 @@ pub fn call(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
     if ASK.contains(&method) || method == "state.overview" && ps(p, "about").is_some_and(|a| !a.trim().is_empty()) {
         let f = engine.follower.lock().unwrap().clone();
         if let Some(f) = f {
+            if method.starts_with("recall.") {
+                return ask(engine, &f, method, &crate::recall::named_here(engine, p));
+            }
             return ask(engine, &f, method, p);
         }
     }
@@ -309,6 +330,10 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
         "memory.status" => knowledge::set_note_status(engine, p),
         "edge.add" | "edge.remove" => link(engine, p, method == "edge.remove"),
         "deps.of" => deps(engine, p),
+        "recall.show" => crate::recall::show(engine, p),
+        "recall.list" => crate::recall::list(engine, p),
+        "recall.open" => crate::recall::open(engine, p),
+        "recall.close" => crate::recall::close(engine, p),
         "conflict.open" => open_problem(engine, p),
         "conflict.resolve" => close_problem(engine, p),
         "note.send" => tell(engine, p),
@@ -845,7 +870,7 @@ fn own_url() -> String {
 
 /// Who is intervening: the dashboard sends `by` ("human"), an assistant sends its kind+cwd and
 /// acts on the human's behalf. Every intervention is logged with this actor.
-fn operator(engine: &Engine, p: &Value) -> Result<String, String> {
+pub(crate) fn operator(engine: &Engine, p: &Value) -> Result<String, String> {
     if let Some(b) = ps(p, "by") {
         return Ok(b.to_string());
     }

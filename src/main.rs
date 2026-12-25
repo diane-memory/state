@@ -105,6 +105,7 @@ mod process;
 mod project;
 mod push;
 mod reactor;
+mod recall;
 mod replies;
 mod rig;
 mod routing;
@@ -370,6 +371,7 @@ fn main() {
         "hook" => hook(arg(0).unwrap_or("claude")),
         "mcp" => mcp::serve(arg(0).unwrap_or("agent")),
         "rpc" => rpc(arg(0).unwrap_or_else(|| usage::stop("rpc", "which method?")), arg(1).unwrap_or("{}")),
+        "recall" => recall_code(args),
         "watch" => watch(args),
         "value" => value(arg(0).map(|d| d.parse().unwrap_or_else(|_| usage::stop("value", &format!("not a number of days: {d}")))).unwrap_or(7.0)),
         "check" => trial::run(args),
@@ -404,6 +406,41 @@ fn serve(args: &[String]) {
         serve::local(hub::Config::default())
     } else {
         serve::local(hub::Config::load())
+    }
+}
+
+/// `state recall`: the human's, in their own terminal; an agent's shell only looks.
+fn recall_code(args: &[String]) {
+    let has = |f: &str| args.iter().any(|a| a == f);
+    let close = args.iter().position(|a| a == "--close").and_then(|i| args.get(i + 1));
+    let words: Vec<&String> = args.iter().enumerate().filter(|(i, a)| !a.starts_with('-') && (*i == 0 || args[i - 1] != "--close")).map(|(_, a)| a).collect();
+    let (method, mut params) = match (close, &words[..]) {
+        (Some(id), rest) => ("recall.close", json!({"id": id, "note": rest.iter().map(|w| w.as_str()).collect::<Vec<_>>().join(" ")})),
+        (None, []) if has("--tell") => usage::stop("recall", "what is called back? FILE#FUNCTION"),
+        (None, []) => ("recall.list", json!({})),
+        (None, [_]) if has("--tell") => usage::stop("recall", "say why: those concerned read it"),
+        (None, [target, why @ ..]) if has("--tell") => ("recall.open", json!({"resource": target, "text": why[0]})),
+        (None, [target, ..]) => ("recall.show", json!({"resource": target})),
+    };
+    match localauth::inside_agent() {
+        None => {
+            client::act_as_human(localauth::load_or_create(&data_dir()));
+            params["kind"] = json!("human");
+        }
+        Some(agent) if matches!(method, "recall.open" | "recall.close") => fail(format!("error: this shell belongs to {agent}, and a recall made here would read as the human's. An agent recalls code with state_tell (recall: \"src/net.ts#retry\", text: why) and closes its own with state_resolve.")),
+        Some(_) => {}
+    }
+    if let Ok(here) = std::env::current_dir() {
+        params["cwd"] = json!(here.to_string_lossy());
+    }
+    let v = client::rpc_timeout(method, params, 60_000).unwrap_or_else(|e| fail(format!("error: {e}")));
+    match v["text"].as_str().filter(|_| !has("--json")) {
+        Some(text) => println!("{text}"),
+        None => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()),
+    }
+    if method == "recall.show" && !has("--json") && v["id"].is_null() {
+        let why = words.get(1).map(|w| w.as_str()).unwrap_or("why it is wrong");
+        println!("\nNobody was told. To tell those it concerns, now and later: state recall {} \"{}\" --tell", words[0], why.replace('"', "'"));
     }
 }
 

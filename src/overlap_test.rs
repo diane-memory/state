@@ -268,7 +268,7 @@ fn a_reader_hears_once_that_its_file_changed_until_it_reads_it_again() {
     let touch = |sid: &str, action: &str| {
         std::thread::sleep(std::time::Duration::from_millis(5));
         let agent = crate::sessions::agent_id("codex", sid);
-        s.engine.commit(&agent, None, vec![crate::model::Body::Touched { agent: agent.clone(), resource: app.clone(), action: action.into(), worktree: Some(s.dir("shop")), file: None, via: "hook".into() }]).unwrap();
+        s.engine.commit(&agent, None, vec![crate::model::Body::Touched { agent: agent.clone(), resource: app.clone(), action: action.into(), worktree: Some(s.dir("shop")), file: None, via: "hook".into(), recalled: vec![] }]).unwrap();
     };
     touch("ana", "write");
     assert_eq!(made(), 1, "he knows, and has not looked since");

@@ -1,0 +1,543 @@
+//! A piece of code that is called back. Somebody finds that a function others already build on is
+//! wrong; State finds whose work has it in it, tells exactly those, and goes on telling whoever begins
+//! to use or copy it later, until the recall is closed.
+//!
+//! A recall is bound to the code, not to a path: to the prints of the function (`syntax/functions.rs`).
+//! Where the function was changed, or the change was pulled, it is over by itself; a copy under another
+//! name in another file is still the same code. What a recall says of an agent is said of its own work: what
+//! its copy has and the commit it began from had not, in files it wrote. What was there before is nobody's, and is
+//! listed for the human.
+//!
+//! Two ways lead to an agent. When the recall is made, the whole index is looked over (`survey`),
+//! outside the locks that a hook waits for. After that the machine that has a file says with each edit
+//! what of recalled code it began to use or copy (`begins`, `Body::Touched::recalled`), and the reactor
+//! makes the notice (`met`).
+
+use crate::analyze::FileInfo;
+use crate::engine::{short, Engine};
+use crate::index::functions::Version;
+use crate::index::{parts_of, path_of, Index};
+use crate::model::*;
+use crate::reactor::{is_operator, live, notify, said};
+use crate::syntax::functions::{last_name, likeness, Func, ALIKE, MIN_COPY, SCHEME};
+use crate::words::{name, quote, quote_to};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::Path;
+use std::sync::Arc;
+
+mod calls;
+mod state;
+#[cfg(test)]
+mod tests;
+
+pub use state::{Closed, Part, Print, Recall, KIND};
+
+pub use calls::{close, list, named_here, open, show};
+
+/// So many recalls are open at a time, and so many of one session: each edit is held against all.
+const MOST_OPEN: usize = 100;
+const MOST_OF_ONE: usize = 10;
+
+/// The longest reason: it goes to everyone concerned, as a quotation.
+const WHY: usize = 600;
+
+/// How often what nobody's edit said is looked for: a file that a script wrote, a copy indexed late.
+const LOOK_AGAIN: Ms = 5 * 60_000;
+
+impl Part {
+    /// The same place in any worktree.
+    fn place(&self) -> (&str, &str, &str, &str) {
+        (&self.file, &self.name, &self.how, &self.of)
+    }
+
+    /// `tryAgain in src/util.ts is a copy of it`.
+    fn says(&self) -> String {
+        let file = short(&self.file);
+        let what = if self.name.is_empty() { file.clone() } else { format!("{} in {file}", name(&self.name, 100)) };
+        match self.how.as_str() {
+            "has" => format!("{file} has it"),
+            "copy" => format!("{what} is a copy of it"),
+            "alike" => format!("{what} is a changed copy of it"),
+            _ if !self.of.is_empty() => format!("{what} uses its copy {}", name(&self.of, 100)),
+            _ => format!("{what} uses it"),
+        }
+    }
+}
+
+fn hex(h: u64) -> String {
+    format!("{h:016x}")
+}
+
+impl Recall {
+    fn of(resource: &str, f: &Func) -> Recall {
+        let print = Print { scheme: SCHEME, tokens: f.tokens, exact: hex(f.exact), shape: hex(f.shape), sketch: f.sketch.to_vec() };
+        Recall { resource: resource.into(), name: f.name.clone(), line: f.line, print, ..Default::default() }
+    }
+
+    fn label(&self) -> String {
+        format!("{} in {}", name(&self.name, 100), short(&self.resource))
+    }
+}
+
+// ---------------------------------------------------------------- the notices
+
+/// An edit of `agent` began to use or copy recalled code: it hears so, if it was not told of that yet.
+pub fn met(s: &State, agent: &str, recalled: &[Part], out: &mut Vec<Body>) {
+    let ids: BTreeSet<&String> = recalled.iter().map(|p| &p.recall).collect();
+    for r in ids.into_iter().filter_map(|id| s.recalls.get(id)).filter(|r| r.is_open()) {
+        // (a machine says it of its own agents: as much as one edit can hold)
+        let parts = recalled.iter().filter(|p| p.recall == r.id).take(50).cloned().collect();
+        out.extend(notice(s, r, agent, parts));
+    }
+}
+
+/// What `agent` is told of its `parts`, but for those that it, or somebody at work beside it in the same
+/// copy, was told of. None: nothing is left of them, or the recall is its own.
+fn notice(s: &State, r: &Recall, agent: &str, mut parts: Vec<Part>) -> Option<Body> {
+    let knows = |p: &Part| r.told.iter().any(|(a, told)| (a == agent || live(s, a)) && told.iter().any(|t| t.is(p)));
+    parts.retain(|p| !knows(p));
+    if parts.is_empty() || !live(s, agent) || is_operator(agent) || s.same_family(agent, &r.by) {
+        return None;
+    }
+    // what still waits for it goes in the same line
+    let waits = s.pending_for(agent).into_iter().find(|n| n.kind == KIND && n.refs.first() == Some(&r.id));
+    let key = waits.map(|n| n.key.clone()).unwrap_or_else(|| format!("{KIND}:{}:{}", r.id, r.told.get(agent).map_or(0, Vec::len)));
+    let mut all: Vec<Part> = waits.map(|n| n.parts.clone()).unwrap_or_default();
+    all.extend(parts);
+    let who = if is_operator(&r.by) { "Your human".to_string() } else { s.agent_label(&r.by) };
+    let mine = crate::replies::first(&all.iter().map(Part::says).collect::<Vec<_>>(), 4, "; ");
+    let text = format!("{who} recalled {}: {}. In your work {mine}. Change or replace it there and build no more on it; State sees when that is done. ({})", r.label(), quote_to(&r.why, WHY), r.id);
+    let files: BTreeSet<&String> = all.iter().map(|p| &p.file).collect();
+    let refs = std::iter::once(&r.id).chain(files).cloned().collect();
+    let body = match notify(agent, KIND, "high", text, refs, key) {
+        Body::Notified { n } => Body::Notified { n: Notification { parts: all, ..n } },
+        other => other,
+    };
+    Some(said(&r.by, body))
+}
+
+/// A recall is over: what was not read yet is taken back, and who has it in its work and read of it
+/// hears that it need not change it any more.
+pub fn over(s: &State, id: &str, out: &mut Vec<Body>) {
+    let Some(r) = s.recalls.get(id) else { return };
+    let unread: Vec<&Notification> = s.notifications.values().filter(|n| !n.acked && n.kind == KIND && n.refs.first() == Some(&r.id)).collect();
+    out.extend(unread.iter().map(|n| notify(&n.agent, "withdrawn", "info", String::new(), vec![], n.key.clone())));
+    let note = r.closed.as_ref().map(|c| c.note.as_str()).filter(|n| !n.trim().is_empty()).map(|n| format!(": {}", quote(n))).unwrap_or_default();
+    for a in r.heard.iter().filter(|a| live(s, a)) {
+        let text = format!("The recall of {} is over{note}. ({id})", r.label());
+        out.push(said(&r.closed.as_ref().map(|c| c.by.clone()).unwrap_or_default(), notify(a, "recall_over", "info", text, vec![r.resource.clone()], format!("{KIND}-over:{id}"))));
+    }
+}
+
+// ---------------------------------------------------------------- recalled code in one file
+
+/// How a function of the file `res` is the recalled one, if it is: `has`, `copy` or `alike`, and how much of it.
+fn is_it(r: &Recall, shape: u64, res: &str, f: &Func) -> Option<(&'static str, f32)> {
+    let origin = res == r.resource && f.name == r.name;
+    if f.shape == shape {
+        let same_name = || last_name(&f.name) == last_name(&r.name) && hex(f.exact) == r.print.exact && f.tokens >= MIN_COPY / 2;
+        return if origin { Some(("has", 1.0)) } else { (f.tokens >= MIN_COPY || same_name()).then_some(("copy", 1.0)) };
+    }
+    let part = if origin { 0.0 } else { likeness(&f.sketch, &r.print.sketch) };
+    (part >= ALIKE).then_some(("alike", part))
+}
+
+/// The recalled code in a file's own functions.
+fn own<'a>(r: &Recall, res: &str, file: &'a FileInfo) -> Vec<(&'static str, f32, &'a Func)> {
+    let Ok(shape) = u64::from_str_radix(&r.print.shape, 16) else { return vec![] };
+    if r.print.scheme != SCHEME {
+        return vec![];
+    }
+    file.functions().unwrap_or_default().iter().filter_map(|f| is_it(r, shape, res, f).map(|(how, part)| (how, part, f))).collect()
+}
+
+fn part(r: &Recall, wt: &str, res: &str, how: &str, name: &str) -> Part {
+    Part { recall: r.id.clone(), worktree: wt.into(), file: res.into(), name: name.into(), how: how.into(), ..Default::default() }
+}
+
+/// The uses in `file` of the function `f` of `at`, as parts.
+fn uses(r: &Recall, wt: &str, res: &str, file: &FileInfo, at: &str, there: &FileInfo, f: &Func, taken: Option<&BTreeSet<String>>) -> Vec<Part> {
+    let Some(names) = Index::users(res, file, at, there, f, taken) else { return vec![] };
+    let of = if last_name(&f.name) == last_name(&r.name) { String::new() } else { f.name.clone() };
+    let names = if names.is_empty() { vec![String::new()] } else { names };
+    names.iter().map(|n| Part { of: of.clone(), ..part(r, wt, res, "uses", n) }).collect()
+}
+
+/// What of recalled code this version of the file `res` has or uses in the worktree `wt`, and how much of
+/// it each part is.
+fn parts_in(idx: &Index, r: &Recall, res: &str, file: &FileInfo, wt: &str) -> Vec<(Part, f32)> {
+    let mut out: Vec<(Part, f32)> = Vec::new();
+    for (how, much, f) in own(r, res, file) {
+        let shape = if how == "alike" { hex(f.shape) } else { String::new() };
+        out.push((Part { shape, ..part(r, wt, res, how, &f.name) }, much));
+        if how != "alike" {
+            out.extend(uses(r, wt, res, file, res, file, f, None).into_iter().map(|p| (p, 1.0)));
+        }
+    }
+    for (at, taken) in idx.takes_from(res, file, wt).into_iter().filter(|(at, _)| at != res) {
+        let Some(there) = idx.get(&at, wt).map(|f| idx.known(&at, f)) else { continue };
+        // (the files of one Go package call each other by the bare name)
+        let together = crate::imports::package_of(path_of(res)).is_some_and(|p| Some(p) == crate::imports::package_of(path_of(&at)));
+        for (_, _, f) in own(r, &at, there).into_iter().filter(|(how, ..)| *how != "alike") {
+            out.extend(uses(r, wt, res, file, &at, there, f, Some(&taken).filter(|_| !together)).into_iter().map(|p| (p, 1.0)));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out.dedup_by(|a, b| a.0 == b.0);
+    // (a method that calls itself through another of its copies is a copy, not a user)
+    let has: HashSet<String> = out.iter().filter(|(p, _)| p.how != "uses").map(|(p, _)| p.name.clone()).collect();
+    out.retain(|(p, _)| p.how != "uses" || !has.contains(&p.name));
+    out
+}
+
+/// The other forms that the function has where it was called back: repaired ones, or older.
+fn other_forms(idx: &Index, r: &Recall) -> Vec<Func> {
+    let all = idx.versions(&r.resource);
+    all.iter().filter_map(|v| v.file.function(&r.name)).filter(|f| hex(f.shape) != r.print.shape).cloned().collect()
+}
+
+/// Whether a text that is `much` like the recalled one is more like it than like any other form of it:
+/// a copy of the repaired version is none of the recalled one.
+fn nearest(f: &Func, much: f32, others: &[Func]) -> bool {
+    others.iter().all(|o| f.shape != o.shape && f.alike(o) < much)
+}
+
+/// What of recalled code the edit of `agent` that made `new` out of `old` began to use or copy. Asked with
+/// every edit, so it costs a look at the open recalls while there are none for this repository.
+pub fn begins(engine: &Engine, agent: &str, wt: &str, res: &str, old: Option<&FileInfo>, new: &FileInfo) -> Vec<Part> {
+    if new.functions().is_none() {
+        return vec![];
+    }
+    let open: Vec<Recall> = engine.read(|s| s.open_recalls(res).map(|r| Recall { told: BTreeMap::new(), heard: BTreeSet::new(), ..r.clone() }).collect());
+    let mut out = Vec::new();
+    for r in &open {
+        let idx = engine.index.read().unwrap();
+        let mut now = parts_in(&idx, r, res, new, wt);
+        if now.is_empty() {
+            continue;
+        }
+        let before = old.map(|o| parts_in(&idx, r, res, o, wt)).unwrap_or_default();
+        now.retain(|(p, _)| !before.iter().any(|(b, _)| b.place() == p.place()));
+        if now.iter().any(|(p, _)| p.how == "alike") {
+            let others = other_forms(&idx, r);
+            drop(idx);
+            let read = engine.read(|s| s.touches.get(&r.resource).is_some_and(|by| by.iter().any(|(a, t)| t.last_read > 0 && s.same_family(a, agent)))) || crate::observe::overlay(engine, agent, "read", &r.resource) > 0;
+            now.retain(|(p, much)| p.how != "alike" || read && new.function(&p.name).is_some_and(|f| nearest(f, *much, &others)));
+        }
+        out.extend(now.into_iter().map(|(p, _)| p));
+    }
+    out
+}
+
+// ---------------------------------------------------------------- the whole repository
+
+/// Where the recalled code is, and whose work has it in it.
+#[derive(Default)]
+struct Survey {
+    /// the copies by whether the function has this form there: (worktree, whether); one that is not in
+    /// the list has no such function
+    forms: BTreeMap<String, bool>,
+    /// copies with files whose functions are not known here
+    unknown: BTreeSet<String>,
+    concerned: BTreeMap<String, Vec<Part>>,
+    /// a text that is only like it: (whose, it, how much)
+    alike: Vec<(Option<String>, Part, f32)>,
+    /// they read it and have nothing of it
+    readers: Vec<String>,
+    /// at work in the repository, and it is nothing to them
+    others: usize,
+    /// what was there when the agents came: on the base branch
+    main: Vec<Part>,
+    /// no copy of the base branch is known, nor its git: `main` is what no agent wrote
+    no_base: bool,
+    /// in the work of a session that is over, or of nobody State knows
+    left: Vec<(Option<String>, Part)>,
+    /// copies that only have it from an older state of the base branch, which has it no more
+    behind: BTreeSet<String>,
+    /// everything that was found, wherever it is
+    all: Vec<Part>,
+    /// the worktrees of the repository, also those that no scan has listed
+    trees: BTreeMap<String, Worktree>,
+}
+
+/// The worktrees of a repository that the log knows, and of the folders in `places` those that only the index does.
+fn worktrees<'a>(engine: &Engine, repo: &str, places: impl Iterator<Item = &'a String>) -> BTreeMap<String, Worktree> {
+    let mut out: BTreeMap<String, Worktree> = engine.read(|s| s.worktrees.values().filter(|w| w.repo == repo).map(|w| (w.path.clone(), w.clone())).collect());
+    for p in places {
+        if out.contains_key(p) || engine.remote || !engine.here(p) {
+            continue;
+        }
+        let Some(i) = engine.git_info(&engine.real(p)) else { continue };
+        let base = crate::git::base_branch(&i.root);
+        out.insert(p.clone(), Worktree { path: p.clone(), repo: i.repo, branch: i.branch, base, ..Default::default() });
+    }
+    out
+}
+
+/// Whether a worktree is on the branch that work is merged into.
+fn on_base(w: &Worktree) -> bool {
+    !w.base.is_empty() && !w.detached() && (w.branch == w.base || w.base.ends_with(&format!("/{}", w.branch)))
+}
+
+/// The versions of the files of a repository that have recalled code, read in small steps: the index is
+/// what a hook waits for.
+fn holders(engine: &Engine, r: &Recall) -> (Vec<Version>, Survey) {
+    let repo = parts_of(&r.resource).map(|x| x.0).unwrap_or("");
+    let files = engine.index.read().unwrap().files_of(repo);
+    let mut out = Vec::new();
+    let mut found = Survey::default();
+    for some in files.chunks(50) {
+        let idx = engine.index.read().unwrap();
+        for res in some {
+            let versions = idx.versions(res);
+            // (any file could hold a copy)
+            found.unknown.extend(versions.iter().filter(|v| v.file.functions().is_none()).flat_map(|v| v.places.iter().cloned()));
+            if *res == r.resource {
+                for v in versions.iter().filter(|v| v.file.functions().is_some()) {
+                    let same = v.file.functions().unwrap_or_default().iter().filter(|f| f.name == r.name).map(|f| hex(f.shape) == r.print.shape).reduce(|a, b| a || b);
+                    found.forms.extend(same.into_iter().flat_map(|s| v.places.iter().map(move |p| (p.clone(), s))));
+                }
+            }
+            out.extend(versions.into_iter().filter(|v| !own(r, res, &v.file).is_empty()));
+        }
+    }
+    (out, found)
+}
+
+/// Everything that has or uses recalled code, in every worktree, with how much of it.
+fn everywhere(engine: &Engine, r: &Recall, holders: &[Version]) -> Vec<(Part, f32)> {
+    let mut at: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for v in holders {
+        // (what is only alike has no users of the recalled code)
+        let real = own(r, &v.res, &v.file).iter().any(|(how, ..)| *how != "alike");
+        let users = if real { engine.index.read().unwrap().may_use(&v.res) } else { BTreeSet::from([v.res.clone()]) };
+        for u in users {
+            at.entry(u).or_default().extend(v.places.iter().cloned());
+        }
+    }
+    // (many files may use one function, in many copies: again step by step)
+    let all: Vec<(String, BTreeSet<String>)> = at.into_iter().collect();
+    let mut out = Vec::new();
+    for some in all.chunks(20) {
+        let idx = engine.index.read().unwrap();
+        for (res, places) in some {
+            for v in idx.versions(res) {
+                for wt in v.places.iter().filter(|p| places.contains(*p)) {
+                    out.extend(parts_in(&idx, r, res, &v.file, wt));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// What git has of a file in the commit that the work in a worktree began from.
+struct Before<'a> {
+    engine: &'a Engine,
+    r: &'a Recall,
+    /// worktree -> the commit
+    commits: HashMap<String, Option<String>>,
+    /// a file in a commit -> what it says, or that it is not there
+    texts: HashMap<(String, String), Option<FileInfo>>,
+    began: std::time::Instant,
+}
+
+/// Longer than this git is not asked: the call that waits has to be answered.
+const ASK_GIT: std::time::Duration = std::time::Duration::from_secs(4);
+
+impl Before<'_> {
+    /// Whether the part was there already. None: git is not here to say.
+    fn had(&mut self, w: &Worktree, since: Ms, p: &Part) -> Option<bool> {
+        if self.began.elapsed() > ASK_GIT {
+            return None;
+        }
+        let root = Some(self.engine.real(&w.path)).filter(|r| !self.engine.remote && self.engine.here(&w.path) && Path::new(r).is_dir())?;
+        let commit = self.commits.entry(w.path.clone()).or_insert_with(|| {
+            let base = if w.base.is_empty() { crate::git::base_branch(&root) } else { w.base.clone() };
+            // (who works on the base branch itself began where it was then)
+            let of = if on_base(w) || base.is_empty() { crate::git::git(&root, &["rev-list", "-1", &format!("--before={}", since / 1000), "HEAD"]) } else { crate::git::git(&root, &["merge-base", "HEAD", &base]) };
+            of.map(|c| c.trim().to_string()).filter(|c| !c.is_empty())
+        });
+        let Some(commit) = commit.clone() else { return Some(false) };
+        let rel = path_of(&p.file);
+        let said = self.texts.entry((commit.clone(), rel.to_string())).or_insert_with(|| {
+            let text = crate::git::git(&root, &["show", &format!("{commit}:{rel}")])?;
+            Some(crate::observe::analyze_text(Path::new(&root), rel, &text))
+        });
+        let Some(said) = said else { return Some(false) };
+        let idx = self.engine.index.read().unwrap();
+        Some(parts_in(&idx, self.r, &p.file, said, &p.worktree).iter().any(|(b, _)| b.place() == p.place()))
+    }
+}
+
+/// When each agent first read a file, and first changed others, as far as the last events tell.
+#[derive(Default)]
+struct Firsts {
+    read: HashMap<String, Ms>,
+    wrote: HashMap<(String, String), Ms>,
+}
+
+impl Firsts {
+    fn of(engine: &Engine, original: &str, copies: &HashSet<&str>) -> Firsts {
+        let mut out = Firsts::default();
+        let recent: Vec<Arc<Event>> = engine.inner.lock().unwrap().recent.iter().cloned().collect();
+        for ev in recent {
+            let Body::Touched { agent, resource, action, via, .. } = &ev.body else { continue };
+            if action == "read" && resource == original {
+                out.read.entry(agent.clone()).or_insert(ev.ts);
+            } else if action != "read" && via != "sync" && copies.contains(resource.as_str()) {
+                out.wrote.entry((agent.clone(), resource.clone())).or_insert(ev.ts);
+            }
+        }
+        out
+    }
+
+    /// Whether somebody of the family of `agent` read the original before `agent` changed the file `copy` last.
+    fn read_before(&self, s: &State, original: &str, agent: &str, copy: &str) -> bool {
+        let Some(wrote) = s.touches.get(copy).and_then(|t| t.get(agent)).map(|t| t.last_write) else { return false };
+        let first = |a: &String, t: &Touch| self.read.get(a).copied().unwrap_or(t.last_read);
+        s.touches.get(original).into_iter().flatten().any(|(a, t)| t.last_read > 0 && s.same_family(a, agent) && first(a, t) <= wrote)
+    }
+}
+
+/// Looks the whole repository over. `sure`: what cannot be held against the commit it began from is not
+/// taken for an agent's own (asked again by itself, State must not tell a story it does not know).
+fn survey(engine: &Engine, r: &Recall, sure: bool) -> Survey {
+    let (versions, mut found) = holders(engine, r);
+    let others = other_forms(&engine.index.read().unwrap(), r);
+    let mut all = everywhere(engine, r, &versions);
+    // (a copy of the repaired version is not one of this)
+    let near = |p: &Part, much: f32| versions.iter().filter(|v| v.res == p.file && v.places.contains(&p.worktree)).filter_map(|v| v.file.function(&p.name)).all(|f| nearest(f, much, &others));
+    all.retain(|(p, much)| p.how != "alike" || near(p, *much));
+    found.all = all.iter().map(|(p, _)| p.clone()).collect();
+
+    let repo = parts_of(&r.resource).map(|x| x.0).unwrap_or("").to_string();
+    let files: HashSet<&str> = all.iter().map(|(p, _)| p.file.as_str()).collect();
+    let trees = worktrees(engine, &repo, all.iter().map(|(p, _)| &p.worktree).chain(found.forms.keys()));
+    let touches: HashMap<String, BTreeMap<String, Touch>> = engine.read(|s| files.iter().filter_map(|f| Some((f.to_string(), s.touches.get(*f)?.clone()))).collect());
+    let wrote = |p: &Part| -> Vec<&String> {
+        let by = touches.get(&p.file).into_iter().flatten();
+        by.filter(|(a, t)| t.last_write > 0 && t.worktree.as_ref() == Some(&p.worktree) && !is_operator(a)).map(|(a, _)| a).collect()
+    };
+    let bases: BTreeSet<&String> = trees.values().filter(|w| on_base(w)).map(|w| &w.path).filter(|w| engine.index.read().unwrap().scanned.contains(*w)).collect();
+    let on_a_base: HashSet<(&str, &str, &str, &str)> = all.iter().filter(|(p, _)| bases.contains(&p.worktree)).map(|(p, _)| p.place()).collect();
+    let mut before = Before { engine, r, commits: HashMap::new(), texts: HashMap::new(), began: std::time::Instant::now() };
+    // what is an agent's own, and what was there when it began
+    let (mut mine, mut there): (Vec<(&Part, f32)>, Vec<&Part>) = Default::default();
+    for (p, much) in &all {
+        let w = trees.get(&p.worktree);
+        let by = wrote(p);
+        if by.is_empty() && bases.contains(&p.worktree) {
+            there.push(p);
+            continue;
+        }
+        if !bases.contains(&p.worktree) && on_a_base.contains(&p.place()) {
+            there.push(p);
+            continue;
+        }
+        // (a session writes for a while before it is asked about: its first step is where it began)
+        let since = engine.read(|s| by.iter().filter_map(|a| s.agents.get(*a)).filter(|a| a.status != "ended").map(|a| a.first_seen).min().unwrap_or(now_ms()));
+        match w.and_then(|w| before.had(w, since, p)) {
+            Some(true) => there.push(p),
+            Some(false) => mine.push((p, *much)),
+            None if sure && (bases.is_empty() || bases.contains(&p.worktree)) => {}
+            None if by.is_empty() && bases.is_empty() => {
+                found.no_base = true;
+                there.push(p);
+            }
+            None => mine.push((p, *much)),
+        }
+    }
+    // what was there and the base branch has no more is only in copies that are behind it
+    let gone = |p: &Part| !bases.is_empty() && !on_a_base.contains(&p.place());
+    found.behind = there.iter().filter(|p| gone(p)).map(|p| p.worktree.clone()).collect();
+    let mut on_main: BTreeMap<_, &Part> = BTreeMap::new();
+    for p in there.iter().filter(|p| !gone(p)) {
+        on_main.entry(p.place()).or_insert(p);
+    }
+    // (that the function itself is there is said of the branch)
+    found.main = on_main.into_values().filter(|p| p.how == "uses" || p.how == "copy").cloned().collect();
+
+    let firsts = Firsts::of(engine, &r.resource, &files);
+    let form = u64::from_str_radix(&r.print.shape, 16).ok().and_then(|s| engine.index.read().unwrap().born(&r.resource, s));
+    engine.survey(|s| {
+        // (in the copy of somebody who merged it, it is still the work of who wrote it)
+        let written: HashSet<_> = mine.iter().filter(|(p, _)| !wrote(p).is_empty()).map(|(p, _)| p.place()).collect();
+        for (p, much) in mine {
+            let mut by = wrote(p);
+            if by.is_empty() && (p.how == "has" || written.contains(&p.place())) {
+                continue;
+            }
+            if p.how == "alike" {
+                let last = by.last().map(|a| a.to_string());
+                by.retain(|a| firsts.read_before(s, &r.resource, a, &p.file));
+                if by.is_empty() {
+                    found.alike.push((last, p.clone(), much));
+                    continue;
+                }
+            }
+            // a subagent is done long before its session
+            let mut at_work: BTreeSet<String> = by.iter().filter_map(|a| if live(s, a) { Some(a.to_string()) } else { s.agents.get(*a).and_then(|a| s.lead_of(a)).map(|l| l.id.clone()).filter(|l| live(s, l)) }).collect();
+            // (several write one file in one folder: who was told of this is on it)
+            let told: BTreeSet<String> = at_work.iter().filter(|a| r.told.get(*a).is_some_and(|t| t.iter().any(|t| t.is(p)))).cloned().collect();
+            if !told.is_empty() {
+                at_work = told;
+            }
+            if at_work.is_empty() {
+                let last = by.iter().max_by_key(|a| touches[&p.file][**a].last_write);
+                found.left.push((last.map(|a| a.to_string()), p.clone()));
+            }
+            for a in at_work {
+                found.concerned.entry(a).or_default().push(p.clone());
+            }
+        }
+        for a in s.active_agents().filter(|a| a.repo.as_deref() == Some(repo.as_str())) {
+            let family = |o: &String| s.same_family(o, &a.id);
+            if s.same_family(&a.id, &r.by) || found.concerned.contains_key(&a.id) || a.is_subagent() && found.concerned.keys().any(family) {
+                continue;
+            }
+            let read = s.touches.get(&r.resource).and_then(|t| t.get(&a.id)).filter(|t| t.last_read > 0);
+            // it read the file when this form was in it, as far as that is known
+            let this = |t: &Touch| t.worktree.as_ref().is_none_or(|w| found.forms.get(w) == Some(&true) || !found.forms.contains_key(w) && found.unknown.contains(w)) && form.is_none_or(|b| t.last_read >= b);
+            if read.is_some_and(this) { found.readers.push(a.id.clone()) } else { found.others += 1 }
+        }
+    });
+    found.alike.sort_by(|a, b| b.2.total_cmp(&a.2));
+    found.trees = trees;
+    found
+}
+
+/// Tell those concerned who were not told yet, in a step of `actor`. Returns whom.
+fn tell(engine: &Engine, actor: &str, id: &str, found: &Survey) -> Result<Vec<String>, String> {
+    let mut told = Vec::new();
+    engine.commit_if(actor, |s| {
+        let Some(r) = s.recalls.get(id).filter(|r| r.is_open()) else { return vec![] };
+        let news: Vec<(String, Body)> = found.concerned.iter().filter_map(|(a, parts)| Some((a.clone(), notice(s, r, a, parts.clone())?))).collect();
+        news.into_iter().map(|(a, b)| {
+            told.push(a);
+            b
+        }).collect()
+    })?;
+    Ok(told)
+}
+
+/// The open recalls held against the index again, now and then: for what came without an edit that State saw
+/// (a script, a copy it knows only since, a stop in the middle of telling). On an edge the cloud does it.
+pub fn look_again(engine: &Arc<Engine>) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let now = now_ms();
+    if now - engine.recalls_looked.load(Relaxed) < LOOK_AGAIN || engine.follower.lock().unwrap().is_some() {
+        return;
+    }
+    engine.recalls_looked.store(now, Relaxed);
+    let open: Vec<Recall> = engine.read(|s| s.recalls.values().filter(|r| r.is_open()).cloned().collect());
+    if open.is_empty() {
+        return;
+    }
+    let e = engine.clone();
+    std::thread::spawn(move || {
+        for r in open {
+            let _ = tell(&e, "system", &r.id, &survey(&e, &r, true));
+        }
+    });
+}

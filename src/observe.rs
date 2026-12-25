@@ -211,7 +211,7 @@ fn contract_body(agent: Option<&str>, res: &str, wt: &str, old: &BTreeSet<String
 
 /// `agent` did this to a file, which is now as `file` says.
 pub fn touched(agent: &str, res: &str, info: &GitInfo, action: &str, file: Option<&FileInfo>, via: &str) -> Body {
-    Body::Touched { agent: agent.to_string(), resource: res.to_string(), action: action.to_string(), worktree: Some(info.toplevel.clone()), file: file.map(filever), via: via.to_string() }
+    Body::Touched { agent: agent.to_string(), resource: res.to_string(), action: action.to_string(), worktree: Some(info.toplevel.clone()), file: file.map(filever), via: via.to_string(), recalled: vec![] }
 }
 
 fn filever(f: &FileInfo) -> FileVer {
@@ -393,10 +393,15 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
             let same_words = indexed.as_ref().zip(new.as_ref()).is_some_and(|(o, n)| o.hash != n.hash && (&o.names, &o.uses, &o.api_used, &o.api_methods) == (&n.names, &n.uses, &n.api_used, &n.api_methods));
             // (nor what an older State recorded: from this edit on the log has it in today's form)
             let as_now = logged.as_ref().zip(new.as_ref()).is_some_and(|(l, n)| comparable(&l.contract, &n.contract));
-            if as_now && !changed && said_already(engine, agent, &res, same_words) {
+            let recalled = new.as_ref().map(|n| crate::recall::begins(engine, agent, &info.toplevel, &res, indexed.as_deref(), n)).unwrap_or_default();
+            if recalled.is_empty() && as_now && !changed && said_already(engine, agent, &res, same_words) {
                 engine.metrics.coalesced.fetch_add(1, Relaxed);
             } else {
-                out.push(touched(agent, &res, info, wrote(), new.as_deref(), via));
+                let mut body = touched(agent, &res, info, wrote(), new.as_deref(), via);
+                if let Body::Touched { recalled: begun, .. } = &mut body {
+                    *begun = recalled;
+                }
+                out.push(body);
             }
         }
         if changed {

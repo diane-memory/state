@@ -27,7 +27,7 @@ fn tools() -> Value {
         {"name": "state_report", "description": "The state of the whole project for the human you work with: active agents and what they do, where their work meets, open conflicts, claims, tasks, decisions, notes to verify, uncommitted work, recent changes. Use it when the user asks what is going on. To say what you did or are doing, use state_intend.",
          "inputSchema": {"type": "object", "properties": {}}},
         {"name": "state_tell", "description": "Send a message to another agent, or to all of them. It is shown as coming from you. A message to one agent reaches it on its next step; a message to everyone reaches each session within about two minutes of its work, or when it commits, so do not use it to report your own progress (state_intend does that). to=\"human\" reaches the person running the agents, through their own assistant: only for a question only they can answer, or something they must know now. What you did or found and needs no answer goes to them with report=true.",
-         "inputSchema": {"type": "object", "properties": {"text": s("the message"), "to": s("agent id, its branch, or part of its name, e.g. codex or shop-ui (a subagent: its id, or a name that fits no session); \"human\" for the person; omit for every session at work"), "all_matching": {"type": "boolean", "description": "send it to every session the name matches"}, "report": {"type": "boolean", "description": "with to=\"human\": you only say what you did or found and wait for nothing. They read it when they look, and are not interrupted"}}, "required": ["text"]}},
+         "inputSchema": {"type": "object", "properties": {"text": s("the message"), "to": s("agent id, its branch, or part of its name, e.g. codex or shop-ui (a subagent: its id, or a name that fits no session); \"human\" for the person; omit for every session at work"), "all_matching": {"type": "boolean", "description": "send it to every session the name matches"}, "report": {"type": "boolean", "description": "with to=\"human\": you only say what you did or found and wait for nothing. They read it when they look, and are not interrupted"}, "recall": s("instead of to: a function that is wrong, as path#name. text says why. State tells it to everyone whose code uses or copied that function, now or later")}, "required": ["text"]}},
         {"name": "state_intend", "description": "Say what you are about to do and what it will change, so other agents can avoid it or adapt, and so that you hear what they do to it and which code of theirs uses it. It need not be a file: any id you agree on works, e.g. exp:ph-scan or topic:pricing.",
          "inputSchema": {"type": "object", "properties": {"text": s("the plan in one sentence"), "resources": a("repo-relative file paths, globs ending in *, or ids")}, "required": ["text"]}},
         {"name": "state_claim", "description": "Reserve what git cannot merge before changing it: a migration number (migrations/0007), a lockfile, a generated or binary file, or a shared resource named by an id such as db:test, env:staging or exp:ph-scan. Such a claim keeps others out: it is all-or-nothing, fails if another agent holds an overlapping claim, and others' edits to what you hold are refused. Code files need no lock, since git merges them line by line: a claim on one only tells the others you work there and stops nobody. A claim is a lease that frees itself when you stop working, when you mark your task done, or soon after someone starts waiting for it. Your own subagents share it.",
@@ -42,11 +42,11 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {"title": s("one line"), "body": s("1-3 sentences"), "keywords": a(""), "anchors": a("what the fact is about: files, or ids such as param:salt"), "derived_from": a("decision ids")}, "required": ["title", "body"]}},
         {"name": "state_recall", "description": "Search the team's notes and decisions. New ones are announced to you, so there is no need to poll. Verify a note marked stale before you rely on it.",
          "inputSchema": {"type": "object", "properties": {"query": s("keywords, an id (m7, d2) for its full text, or * for the latest")}, "required": ["query"]}},
-        {"name": "state_deps", "description": "What a file depends on and what depends on it (imports and HTTP API calls, across worktrees).",
-         "inputSchema": {"type": "object", "properties": {"resource": s("path or id")}, "required": ["resource"]}},
+        {"name": "state_deps", "description": "What a file depends on and what depends on it (imports and HTTP API calls, across worktrees). For path#function: who uses, copied or read that function.",
+         "inputSchema": {"type": "object", "properties": {"resource": s("path, path#function or id")}, "required": ["resource"]}},
         {"name": "state_link", "description": "Declare a dependency the code does not show (e.g. a doc, a schema, a service).",
          "inputSchema": {"type": "object", "properties": {"from": s("dependent"), "to": s("dependency"), "rel": s("default depends_on")}, "required": ["from", "to"]}},
-        {"name": "state_resolve", "description": "Close something by id: a conflict (x…) as resolved, a note (m…) as verified/stale/invalid; for the human's assistant only: a decision (d…) as revoked, an agent's message to the human (q…) as read (an agent asks the human with state_tell).",
+        {"name": "state_resolve", "description": "Close something by id: a conflict (x…) as resolved, a note (m…) as verified/stale/invalid, a recall of yours (r…) as over; for the human's assistant only: a decision (d…) as revoked, an agent's message to the human (q…) as read (an agent asks the human with state_tell).",
          "inputSchema": {"type": "object", "properties": {"id": s("conflict, note, decision or message id; several conflicts: x1,x2"), "note": s("how it was resolved / why"), "status": {"type": "string", "enum": ["active", "stale", "invalid", "archived", "revoked", "superseded"], "description": "a note: active (you checked it: still true), stale, invalid or archived; a decision: revoked or superseded"}}, "required": ["id"]}}
     ])
 }
@@ -162,6 +162,8 @@ fn route(tool: &str, mut p: Value) -> (String, Value) {
         }
         "state_freeze" => "lock.freeze",
         "state_wake" => "agent.wake",
+        // (a message to whom the code concerns)
+        "state_tell" if p["recall"].is_string() => return ("recall.open".into(), json!({"resource": p["recall"], "text": p["text"]})),
         "state_tell" => "note.send",
         "state_intend" => "intent.set",
         "state_claim" => "claim.acquire",
@@ -178,6 +180,7 @@ fn route(tool: &str, mut p: Value) -> (String, Value) {
             p["brief"] = json!(true);
             "memory.recall"
         }
+        "state_deps" if p["resource"].as_str().is_some_and(|r| r.contains('#')) => "recall.show",
         "state_deps" => "deps.of",
         "state_link" => "edge.add",
         // the letter an id begins with says what it is
@@ -193,6 +196,7 @@ fn route(tool: &str, mut p: Value) -> (String, Value) {
                 unless_given(&mut p, "status", "active");
                 "memory.status"
             }
+            Some('r') => "recall.close",
             _ => "conflict.resolve",
         },
         other => other,
@@ -393,7 +397,11 @@ fn wait_s(p: &Value) -> Duration {
 /// One tool call: what the agent meant (args.rs), the daemon's answer to it, and the news.
 fn call_tool(name: &str, args: &Value, daemon: &Daemon) -> Result<String, String> {
     let operator = daemon.ctx.operator;
-    let crate::args::Call { tool, mut args, unused, json } = crate::args::read(&offered(operator), &offered(true), name, args)?;
+    let crate::args::Call { tool, mut args, mut unused, json } = crate::args::read(&offered(operator), &offered(true), name, args)?;
+    if tool == "state_tell" && args["recall"].is_string() {
+        // (whom a recall is told, State finds out)
+        unused.extend(["to", "all_matching", "report"].into_iter().filter(|k| args.get(*k).is_some()).map(String::from));
+    }
     // here `agent` is whom the question is about, never who asks it: that is the connection's
     if ["state_digest", "state_search", "state_branch"].contains(&tool.as_str()) {
         args["about"] = args.as_object_mut().and_then(|o| o.remove("agent")).unwrap_or(json!(""));

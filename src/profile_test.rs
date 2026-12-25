@@ -61,7 +61,7 @@ fn stress(rounds: usize) -> (Vec<Event>, std::sync::Arc<crate::engine::Engine>) 
                 match rand(6) {
                     0 | 1 => {
                         let action = if rand(2) == 0 { "edit" } else { "read" };
-                        engine.commit(a, None, vec![Body::Touched { agent: a.clone(), resource: pool[rand(5) as usize].clone(), action: action.into(), worktree: None, file: None, via: String::new() }]).unwrap();
+                        engine.commit(a, None, vec![Body::Touched { agent: a.clone(), resource: pool[rand(5) as usize].clone(), action: action.into(), worktree: None, file: None, via: String::new(), recalled: vec![] }]).unwrap();
                     }
                     2 | 3 => {
                         let claim = Claim { id: String::new(), agent: a.clone(), resource: r, mode: "exclusive".into(), reason: String::new(), created: 0, expires: i64::MAX / 2, lease_ms: 0, waiters: Default::default(), asker: None };
@@ -199,7 +199,7 @@ fn built_on_profile() {
         for n in 0..samples {
             let res = file_res("shop", pool[rand(pool.len())]);
             let file = (action == "edit").then(|| FileVer { hash: format!("e{n}"), contract: None, exports: vec![] });
-            whole.push(step(&mut s, &idx, Body::Touched { agent: me.clone(), resource: res.clone(), action: action.into(), worktree: Some(wt(0)), file, via: String::new() }, true));
+            whole.push(step(&mut s, &idx, Body::Touched { agent: me.clone(), resource: res.clone(), action: action.into(), worktree: Some(wt(0)), file, via: String::new(), recalled: vec![] }, true));
             let mut out = Vec::new();
             news.push(best(|| {
                 out.clear();
