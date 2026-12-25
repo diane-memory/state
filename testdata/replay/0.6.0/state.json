@@ -1,0 +1,3163 @@
+{
+  "version": 385,
+  "at": 1798238111141,
+  "owners": [
+    "u-1"
+  ],
+  "agents": {
+    "claude-08d8fc07b5": {
+      "id": "claude-08d8fc07b5",
+      "kind": "claude",
+      "name": "claude",
+      "session": "s2",
+      "cwd": "/r2",
+      "repo": "/r2",
+      "worktree": "/w/2",
+      "branch": "b2",
+      "status": "active",
+      "first_seen": 1798238110944,
+      "last_seen": 1798238111132,
+      "intention": {
+        "text": "rework the login flow, step 104",
+        "resources": [
+          "file:/r2/server/auth.ts"
+        ],
+        "source": "declared",
+        "ts": 1798238111114,
+        "plan": []
+      },
+      "writes": 5,
+      "paused": null,
+      "owner": null,
+      "owner_name": null
+    },
+    "claude-08d8fe07b5": {
+      "id": "claude-08d8fe07b5",
+      "kind": "claude",
+      "name": "claude",
+      "session": "s0",
+      "cwd": "/r2",
+      "repo": "/r2",
+      "worktree": "/w/0",
+      "branch": "b0",
+      "status": "active",
+      "first_seen": 1798238110941,
+      "last_seen": 1798238111140,
+      "intention": {
+        "text": "rework the login flow, step 142",
+        "resources": [
+          "file:/r2/server/auth.ts"
+        ],
+        "source": "declared",
+        "ts": 1798238111125,
+        "plan": []
+      },
+      "writes": 7,
+      "asked": [
+        "Add tenants to login.\nThe tenant comes first; keep logout as it is."
+      ],
+      "paused": null,
+      "owner": "u-1",
+      "owner_name": "Dana"
+    },
+    "claude-b2507f836a": {
+      "id": "claude-b2507f836a",
+      "kind": "claude",
+      "name": "claude",
+      "session": "s0/sub1",
+      "cwd": "/r2",
+      "repo": "/r2",
+      "worktree": "/w/3",
+      "branch": "b3",
+      "status": "ended",
+      "first_seen": 1798238110944,
+      "last_seen": 1798238111141,
+      "intention": {
+        "text": "rework the login flow, step 72",
+        "resources": [
+          "file:/r2/server/migrations/0001.sql"
+        ],
+        "source": "declared",
+        "ts": 1798238111105,
+        "plan": []
+      },
+      "writes": 4,
+      "paused": null,
+      "owner": null,
+      "owner_name": null
+    },
+    "codex-08d8ff07b5": {
+      "id": "codex-08d8ff07b5",
+      "kind": "codex",
+      "name": "codex",
+      "session": "s1",
+      "cwd": "/r2",
+      "repo": "/r2",
+      "worktree": "/w/1",
+      "branch": "b1",
+      "status": "active",
+      "first_seen": 1798238110944,
+      "last_seen": 1798238111140,
+      "intention": {
+        "text": "rework the login flow, step 163",
+        "resources": [
+          "file:/r2/web/login.tsx"
+        ],
+        "source": "declared",
+        "ts": 1798238111131,
+        "plan": []
+      },
+      "writes": 3,
+      "paused": {
+        "by": "human",
+        "reason": "wait for the migration",
+        "ts": 1798238111140
+      },
+      "owner": null,
+      "owner_name": null
+    }
+  },
+  "claims": {
+    "c4h": {
+      "id": "c4h",
+      "agent": "claude-08d8fe07b5",
+      "resource": "db:test",
+      "mode": "exclusive",
+      "reason": "",
+      "created": 1798238111108,
+      "expires": 1798239010951,
+      "lease_ms": 900000,
+      "waiters": {
+        "claude-08d8fc07b5": 1798238111099
+      }
+    },
+    "c4k": {
+      "id": "c4k",
+      "agent": "claude-08d8fc07b5",
+      "resource": "file:/r2/server/auth.ts",
+      "mode": "exclusive",
+      "reason": "",
+      "created": 1798238111108,
+      "expires": 1798239011108,
+      "lease_ms": 900000,
+      "waiters": {}
+    },
+    "c51": {
+      "id": "c51",
+      "agent": "codex-08d8ff07b5",
+      "resource": "file:/r2/server/migrations/0001.sql",
+      "mode": "exclusive",
+      "reason": "",
+      "created": 1798238111111,
+      "expires": 1798239011111,
+      "lease_ms": 900000,
+      "waiters": {}
+    },
+    "c6h": {
+      "id": "c6h",
+      "agent": "codex-08d8ff07b5",
+      "resource": "file:/r2/server/auth.ts",
+      "mode": "exclusive",
+      "reason": "",
+      "created": 1798238111119,
+      "expires": 1798239011119,
+      "lease_ms": 900000,
+      "waiters": {}
+    },
+    "c8e": {
+      "id": "c8e",
+      "agent": "claude-08d8fe07b5",
+      "resource": "file:/r2/lib/api.ts",
+      "mode": "exclusive",
+      "reason": "",
+      "created": 1798238111129,
+      "expires": 1798239011129,
+      "lease_ms": 900000,
+      "waiters": {}
+    },
+    "c8w": {
+      "id": "c8w",
+      "agent": "codex-08d8ff07b5",
+      "resource": "db:staging",
+      "mode": "exclusive",
+      "reason": "x",
+      "created": 1798238111132,
+      "expires": 1798239011132,
+      "lease_ms": 900000,
+      "waiters": {},
+      "asker": "codex-08d8ff07b5-sub"
+    },
+    "cb": {
+      "id": "cb",
+      "agent": "claude-08d8fe07b5",
+      "resource": "file:/r2/server/auth.ts",
+      "mode": "exclusive",
+      "reason": "",
+      "created": 1798238110950,
+      "expires": 1798239010950,
+      "lease_ms": 900000,
+      "waiters": {}
+    }
+  },
+  "tasks": {
+    "t10": {
+      "id": "t10",
+      "title": "login with tenants",
+      "detail": "both pages",
+      "status": "claimed",
+      "assignee": "codex-08d8ff07b5",
+      "created_by": "claude-08d8fc07b5",
+      "deps": [],
+      "resources": [
+        "file:/r2/web/login.tsx"
+      ],
+      "created": 1798238111026,
+      "updated": 1798238111133,
+      "note": "the form is left",
+      "notes": [
+        {
+          "by": "codex-08d8ff07b5",
+          "ts": 1798238111133,
+          "text": "the form is left"
+        }
+      ],
+      "taken": 1798238111133
+    },
+    "t1r": {
+      "id": "t1r",
+      "title": "task 34",
+      "detail": "x",
+      "status": "open",
+      "assignee": null,
+      "created_by": "claude-08d8fc07b5",
+      "deps": [],
+      "resources": [],
+      "created": 1798238111062,
+      "updated": 1798238111062,
+      "note": null
+    },
+    "t1t": {
+      "id": "t1t",
+      "title": "task 36",
+      "detail": "x",
+      "status": "open",
+      "assignee": null,
+      "created_by": "claude-08d8fc07b5",
+      "deps": [],
+      "resources": [],
+      "created": 1798238111062,
+      "updated": 1798238111062,
+      "note": null
+    },
+    "t31": {
+      "id": "t31",
+      "title": "task 57",
+      "detail": "x",
+      "status": "open",
+      "assignee": null,
+      "created_by": "claude-b2507f836a",
+      "deps": [],
+      "resources": [],
+      "created": 1798238111102,
+      "updated": 1798238111102,
+      "note": null
+    },
+    "t3j": {
+      "id": "t3j",
+      "title": "task 67",
+      "detail": "x",
+      "status": "open",
+      "assignee": null,
+      "created_by": "claude-b2507f836a",
+      "deps": [],
+      "resources": [],
+      "created": 1798238111104,
+      "updated": 1798238111104,
+      "note": null
+    },
+    "t46": {
+      "id": "t46",
+      "title": "task 78",
+      "detail": "x",
+      "status": "open",
+      "assignee": null,
+      "created_by": "claude-b2507f836a",
+      "deps": [],
+      "resources": [],
+      "created": 1798238111107,
+      "updated": 1798238111107,
+      "note": null
+    },
+    "t4f": {
+      "id": "t4f",
+      "title": "task 83",
+      "detail": "x",
+      "status": "open",
+      "assignee": null,
+      "created_by": "claude-b2507f836a",
+      "deps": [],
+      "resources": [],
+      "created": 1798238111107,
+      "updated": 1798238111107,
+      "note": null
+    },
+    "t4t": {
+      "id": "t4t",
+      "title": "task 90",
+      "detail": "x",
+      "status": "open",
+      "assignee": null,
+      "created_by": "claude-08d8fc07b5",
+      "deps": [],
+      "resources": [],
+      "created": 1798238111110,
+      "updated": 1798238111110,
+      "note": null
+    },
+    "t4u": {
+      "id": "t4u",
+      "title": "task 92",
+      "detail": "x",
+      "status": "open",
+      "assignee": null,
+      "created_by": "claude-08d8fc07b5",
+      "deps": [],
+      "resources": [],
+      "created": 1798238111110,
+      "updated": 1798238111110,
+      "note": null
+    },
+    "t64": {
+      "id": "t64",
+      "title": "task 112",
+      "detail": "x",
+      "status": "open",
+      "assignee": null,
+      "created_by": "claude-b2507f836a",
+      "deps": [],
+      "resources": [],
+      "created": 1798238111117,
+      "updated": 1798238111117,
+      "note": null
+    },
+    "t7": {
+      "id": "t7",
+      "title": "task 0",
+      "detail": "x",
+      "status": "open",
+      "assignee": null,
+      "created_by": "claude-08d8fc07b5",
+      "deps": [],
+      "resources": [],
+      "created": 1798238110946,
+      "updated": 1798238110946,
+      "note": null
+    },
+    "t73": {
+      "id": "t73",
+      "title": "task 129",
+      "detail": "x",
+      "status": "open",
+      "assignee": null,
+      "created_by": "claude-08d8fe07b5",
+      "deps": [],
+      "resources": [],
+      "created": 1798238111122,
+      "updated": 1798238111122,
+      "note": null
+    },
+    "t7s": {
+      "id": "t7s",
+      "title": "task 144",
+      "detail": "x",
+      "status": "open",
+      "assignee": null,
+      "created_by": "claude-b2507f836a",
+      "deps": [],
+      "resources": [],
+      "created": 1798238111125,
+      "updated": 1798238111125,
+      "note": null
+    },
+    "t7t": {
+      "id": "t7t",
+      "title": "task 145",
+      "detail": "x",
+      "status": "open",
+      "assignee": null,
+      "created_by": "claude-08d8fe07b5",
+      "deps": [],
+      "resources": [],
+      "created": 1798238111126,
+      "updated": 1798238111126,
+      "note": null
+    },
+    "t81": {
+      "id": "t81",
+      "title": "task 149",
+      "detail": "x",
+      "status": "open",
+      "assignee": null,
+      "created_by": "codex-08d8ff07b5",
+      "deps": [],
+      "resources": [],
+      "created": 1798238111127,
+      "updated": 1798238111127,
+      "note": null
+    },
+    "t82": {
+      "id": "t82",
+      "title": "task 150",
+      "detail": "x",
+      "status": "open",
+      "assignee": null,
+      "created_by": "claude-b2507f836a",
+      "deps": [],
+      "resources": [],
+      "created": 1798238111127,
+      "updated": 1798238111127,
+      "note": null
+    },
+    "t8s": {
+      "id": "t8s",
+      "title": "task 165",
+      "detail": "x",
+      "status": "open",
+      "assignee": null,
+      "created_by": "codex-08d8ff07b5",
+      "deps": [],
+      "resources": [],
+      "created": 1798238111131,
+      "updated": 1798238111131,
+      "note": null
+    },
+    "t8t": {
+      "id": "t8t",
+      "title": "task 166",
+      "detail": "x",
+      "status": "open",
+      "assignee": null,
+      "created_by": "codex-08d8ff07b5",
+      "deps": [],
+      "resources": [],
+      "created": 1798238111131,
+      "updated": 1798238111131,
+      "note": null
+    },
+    "th": {
+      "id": "th",
+      "title": "task 8",
+      "detail": "x",
+      "status": "open",
+      "assignee": null,
+      "created_by": "claude-08d8fc07b5",
+      "deps": [],
+      "resources": [],
+      "created": 1798238110952,
+      "updated": 1798238110952,
+      "note": null
+    }
+  },
+  "decisions": {
+    "d1z": {
+      "id": "d1z",
+      "title": "use tokens for sessions",
+      "rationale": "",
+      "topic": "sessions",
+      "choice": "tokens",
+      "scope": [],
+      "evidence": [],
+      "status": "superseded",
+      "supersedes": null,
+      "by": "claude-08d8fc07b5",
+      "created": 1798238111097,
+      "history": [
+        "1798238111105 active by codex-08d8ff07b5",
+        "1798238111120 active by claude-08d8fe07b5",
+        "1798238111124 active by claude-b2507f836a",
+        "1798238111133 superseded by human"
+      ]
+    },
+    "dm": {
+      "id": "dm",
+      "title": "use cookies for sessions",
+      "rationale": "",
+      "topic": "sessions",
+      "choice": "cookies",
+      "scope": [],
+      "evidence": [],
+      "status": "active",
+      "supersedes": null,
+      "by": "codex-08d8ff07b5",
+      "created": 1798238110989,
+      "history": [
+        "1798238111114 active by claude-08d8fc07b5",
+        "1798238111123 active by claude-b2507f836a"
+      ]
+    }
+  },
+  "memories": {
+    "m1j": {
+      "id": "m1j",
+      "title": "the login API takes 0 fields",
+      "body": "seen in server/auth.ts",
+      "keywords": [],
+      "kind": "fact",
+      "anchors": [
+        {
+          "resource": "file:/r2/server/auth.ts",
+          "contract": null,
+          "hash": null
+        }
+      ],
+      "derived_from": [],
+      "status": "stale",
+      "status_reason": "the API changed",
+      "provenance": [
+        "claude-b2507f836a",
+        "claude-08d8fe07b5",
+        "codex-08d8ff07b5",
+        "claude-08d8fc07b5"
+      ],
+      "confirmations": 6,
+      "importance": 3,
+      "created": 1798238111062,
+      "updated": 1798238111133,
+      "fingerprint": "c34521f4069ebcac"
+    },
+    "mi": {
+      "id": "mi",
+      "title": "the login API takes 3 fields",
+      "body": "seen in server/auth.ts",
+      "keywords": [],
+      "kind": "fact",
+      "anchors": [
+        {
+          "resource": "file:/r2/server/auth.ts",
+          "contract": null,
+          "hash": null
+        }
+      ],
+      "derived_from": [],
+      "status": "active",
+      "status_reason": null,
+      "provenance": [
+        "claude-08d8fc07b5",
+        "codex-08d8ff07b5",
+        "claude-b2507f836a"
+      ],
+      "confirmations": 3,
+      "importance": 3,
+      "created": 1798238110988,
+      "updated": 1798238111119,
+      "fingerprint": "7e81399bcbfbc821"
+    },
+    "mk": {
+      "id": "mk",
+      "title": "the login API takes 1 fields",
+      "body": "seen in server/auth.ts",
+      "keywords": [],
+      "kind": "fact",
+      "anchors": [
+        {
+          "resource": "file:/r2/server/auth.ts",
+          "contract": null,
+          "hash": null
+        }
+      ],
+      "derived_from": [],
+      "status": "active",
+      "status_reason": null,
+      "provenance": [
+        "claude-08d8fc07b5",
+        "claude-b2507f836a"
+      ],
+      "confirmations": 1,
+      "importance": 3,
+      "created": 1798238110989,
+      "updated": 1798238111117,
+      "fingerprint": "62ee503b82e51587"
+    },
+    "mq": {
+      "id": "mq",
+      "title": "the login API takes 2 fields",
+      "body": "seen in server/auth.ts",
+      "keywords": [],
+      "kind": "fact",
+      "anchors": [
+        {
+          "resource": "file:/r2/server/auth.ts",
+          "contract": null,
+          "hash": null
+        }
+      ],
+      "derived_from": [],
+      "status": "active",
+      "status_reason": null,
+      "provenance": [
+        "claude-08d8fc07b5",
+        "claude-b2507f836a",
+        "claude-08d8fe07b5",
+        "codex-08d8ff07b5"
+      ],
+      "confirmations": 5,
+      "importance": 3,
+      "created": 1798238110990,
+      "updated": 1798238111120,
+      "fingerprint": "16c4c7caaf080f9e"
+    },
+    "my": {
+      "id": "my",
+      "title": "the login API takes 4 fields",
+      "body": "seen in server/auth.ts",
+      "keywords": [],
+      "kind": "fact",
+      "anchors": [
+        {
+          "resource": "file:/r2/server/auth.ts",
+          "contract": null,
+          "hash": null
+        }
+      ],
+      "derived_from": [],
+      "status": "active",
+      "status_reason": null,
+      "provenance": [
+        "claude-b2507f836a",
+        "claude-08d8fc07b5"
+      ],
+      "confirmations": 2,
+      "importance": 3,
+      "created": 1798238111025,
+      "updated": 1798238111113,
+      "fingerprint": "8ddcf298171b7198"
+    }
+  },
+  "edges": [
+    {
+      "from": "file:/r2/web/login.tsx",
+      "rel": "depends_on",
+      "to": "file:/r2/server/auth.ts",
+      "by": "human"
+    },
+    {
+      "from": "file:/r2/lib/api.ts",
+      "rel": "depends_on",
+      "to": "file:/r2/server/auth.ts",
+      "by": "human"
+    }
+  ],
+  "worktrees": {
+    "/w/0": {
+      "path": "/w/0",
+      "repo": "/r2",
+      "name": "w0",
+      "branch": "b0",
+      "head": "abc123",
+      "subject": "start",
+      "dirty": [],
+      "agent": null,
+      "updated": 1798238111132,
+      "base": "main",
+      "ahead": 0,
+      "behind": 0,
+      "origin": "",
+      "upstream": "",
+      "unpushed": 0,
+      "unpulled": 0,
+      "runs": [
+        {
+          "command": "npm test",
+          "commit": "abc123",
+          "ok": false,
+          "error": "no such file",
+          "by": "claude-08d8fe07b5",
+          "ts": 1798238111132
+        }
+      ]
+    }
+  },
+  "commits": [
+    {
+      "sha": "abc123",
+      "repo": "/r",
+      "worktree": "/w/0",
+      "branch": "b0",
+      "subject": "fix the login",
+      "author": "dev",
+      "ts": 1798238111132,
+      "files": [
+        "file:/r/server/auth.ts"
+      ],
+      "agent": "claude-08d8fe07b5"
+    }
+  ],
+  "conflicts": {
+    "x17": {
+      "id": "x17",
+      "key": "overlap:file:/r2/web/login.tsx",
+      "kind": "overlap",
+      "severity": "warn",
+      "title": "Same file changed on several branches: r/web/login.tsx",
+      "detail": "Git combines changes to different lines; changes to the same lines will conflict in the merge.",
+      "agents": [
+        "claude-08d8fe07b5",
+        "claude-08d8fc07b5",
+        "claude-b2507f836a"
+      ],
+      "resources": [
+        "file:/r2/web/login.tsx"
+      ],
+      "refs": [],
+      "status": "resolved",
+      "created": 1798238111060,
+      "resolved_by": "human",
+      "resolution": "done",
+      "resolved_at": 1798238111139,
+      "check": "missing: still calls f0"
+    },
+    "x1e": {
+      "id": "x1e",
+      "key": "overlap:db:test",
+      "kind": "overlap",
+      "severity": "warn",
+      "title": "Same file changed on several branches: db:test",
+      "detail": "Git combines changes to different lines; changes to the same lines will conflict in the merge.",
+      "agents": [
+        "claude-08d8fe07b5",
+        "codex-08d8ff07b5",
+        "claude-b2507f836a"
+      ],
+      "resources": [
+        "db:test"
+      ],
+      "refs": [],
+      "status": "open",
+      "created": 1798238111061,
+      "resolved_by": null,
+      "resolution": null,
+      "resolved_at": null,
+      "check": null
+    },
+    "x1n": {
+      "id": "x1n",
+      "key": "overlap:file:/r2/server/auth.ts",
+      "kind": "overlap",
+      "severity": "warn",
+      "title": "Same file changed on several branches: r/server/auth.ts",
+      "detail": "Git combines changes to different lines; changes to the same lines will conflict in the merge.",
+      "agents": [
+        "claude-08d8fe07b5",
+        "codex-08d8ff07b5"
+      ],
+      "resources": [
+        "file:/r2/server/auth.ts"
+      ],
+      "refs": [],
+      "status": "open",
+      "created": 1798238111062,
+      "resolved_by": null,
+      "resolution": null,
+      "resolved_at": null,
+      "check": null
+    },
+    "x20": {
+      "id": "x20",
+      "key": "contra:dm:d1z",
+      "kind": "contradiction",
+      "severity": "high",
+      "title": "Decisions disagree on \"sessions\"",
+      "detail": "\"use cookies for sessions\" vs \"use tokens for sessions\"",
+      "agents": [
+        "codex-08d8ff07b5",
+        "claude-08d8fc07b5"
+      ],
+      "resources": [],
+      "refs": [
+        "dm",
+        "d1z"
+      ],
+      "status": "resolved",
+      "created": 1798238111097,
+      "resolved_by": "system",
+      "resolution": "d1z was superseded",
+      "resolved_at": 1798238111133,
+      "check": null
+    },
+    "x28": {
+      "id": "x28",
+      "key": "dep:db:test:codex-08d8ff07b5",
+      "kind": "dependency",
+      "severity": "high",
+      "title": "claude #1's change to db:test may break codex's db:test",
+      "detail": "db:test changed in 0: `export function f0(x0)` is now `export function f0(x1)`",
+      "agents": [
+        "claude-08d8fe07b5",
+        "codex-08d8ff07b5"
+      ],
+      "resources": [
+        "db:test",
+        "db:test"
+      ],
+      "refs": [],
+      "status": "open",
+      "created": 1798238111098,
+      "resolved_by": null,
+      "resolution": null,
+      "resolved_at": null,
+      "check": null
+    },
+    "x2o": {
+      "id": "x2o",
+      "key": "claim:c1w:claude-b2507f836a",
+      "kind": "claim_violation",
+      "severity": "high",
+      "title": "claude #1 ↳ claude edited r/server/migrations/0001.sql, which codex locked",
+      "detail": "Locked because: no reason given",
+      "agents": [
+        "claude-b2507f836a",
+        "codex-08d8ff07b5"
+      ],
+      "resources": [
+        "file:/r2/server/migrations/0001.sql"
+      ],
+      "refs": [
+        "c1w"
+      ],
+      "status": "open",
+      "created": 1798238111100,
+      "resolved_by": null,
+      "resolution": null,
+      "resolved_at": null,
+      "check": null
+    },
+    "x2t": {
+      "id": "x2t",
+      "key": "dep:db:test:claude-08d8fe07b5",
+      "kind": "dependency",
+      "severity": "high",
+      "title": "codex's change to db:test may break claude #1's db:test",
+      "detail": "db:test changed in 1: `export function f0(x0)` is now `export function f0(x1)`; added `export function f1(x0)`",
+      "agents": [
+        "codex-08d8ff07b5",
+        "claude-08d8fe07b5"
+      ],
+      "resources": [
+        "db:test",
+        "db:test"
+      ],
+      "refs": [],
+      "status": "open",
+      "created": 1798238111101,
+      "resolved_by": null,
+      "resolution": null,
+      "resolved_at": null,
+      "check": null
+    },
+    "x37": {
+      "id": "x37",
+      "key": "dep:db:test:claude-b2507f836a",
+      "kind": "dependency",
+      "severity": "high",
+      "title": "codex's change to db:test may break claude #1 ↳ claude's db:test",
+      "detail": "db:test changed in 1: `export function f0(x0)` is now `export function f0(x1)`",
+      "agents": [
+        "codex-08d8ff07b5",
+        "claude-b2507f836a"
+      ],
+      "resources": [
+        "db:test",
+        "db:test"
+      ],
+      "refs": [],
+      "status": "open",
+      "created": 1798238111102,
+      "resolved_by": null,
+      "resolution": null,
+      "resolved_at": null,
+      "check": null
+    },
+    "x3y": {
+      "id": "x3y",
+      "key": "overlap:file:/r2/server/migrations/0001.sql",
+      "kind": "overlap",
+      "severity": "warn",
+      "title": "Same file changed on several branches: r/server/migrations/0001.sql",
+      "detail": "Git combines changes to different lines; changes to the same lines will conflict in the merge.",
+      "agents": [
+        "claude-08d8fc07b5",
+        "claude-b2507f836a",
+        "claude-08d8fe07b5"
+      ],
+      "resources": [
+        "file:/r2/server/migrations/0001.sql"
+      ],
+      "refs": [],
+      "status": "open",
+      "created": 1798238111106,
+      "resolved_by": null,
+      "resolution": null,
+      "resolved_at": null,
+      "check": null
+    },
+    "x41": {
+      "id": "x41",
+      "key": "claim:c1w:claude-08d8fc07b5",
+      "kind": "claim_violation",
+      "severity": "high",
+      "title": "claude #2 edited r/server/migrations/0001.sql, which codex locked",
+      "detail": "Locked because: no reason given",
+      "agents": [
+        "claude-08d8fc07b5",
+        "codex-08d8ff07b5"
+      ],
+      "resources": [
+        "file:/r2/server/migrations/0001.sql"
+      ],
+      "refs": [
+        "c1w"
+      ],
+      "status": "open",
+      "created": 1798238111106,
+      "resolved_by": null,
+      "resolution": null,
+      "resolved_at": null,
+      "check": null
+    },
+    "x57": {
+      "id": "x57",
+      "key": "dep:file:/r2/lib/api.ts:claude-08d8fc07b5",
+      "kind": "dependency",
+      "severity": "high",
+      "title": "codex's change to r/lib/api.ts may break claude #2's r/lib/api.ts",
+      "detail": "r/lib/api.ts changed in 1: `export function f0(x0)` is now `export function f0(x2)`; added `export function f1(x0)`",
+      "agents": [
+        "codex-08d8ff07b5",
+        "claude-08d8fc07b5"
+      ],
+      "resources": [
+        "file:/r2/lib/api.ts",
+        "file:/r2/lib/api.ts"
+      ],
+      "refs": [],
+      "status": "open",
+      "created": 1798238111112,
+      "resolved_by": null,
+      "resolution": null,
+      "resolved_at": null,
+      "check": null
+    },
+    "x59": {
+      "id": "x59",
+      "key": "dep:file:/r2/lib/api.ts:claude-08d8fe07b5",
+      "kind": "dependency",
+      "severity": "high",
+      "title": "codex's change to r/lib/api.ts may break claude #1's r/lib/api.ts",
+      "detail": "r/lib/api.ts changed in 1: `export function f0(x0)` is now `export function f0(x2)`; added `export function f1(x0)`",
+      "agents": [
+        "codex-08d8ff07b5",
+        "claude-08d8fe07b5"
+      ],
+      "resources": [
+        "file:/r2/lib/api.ts",
+        "file:/r2/lib/api.ts"
+      ],
+      "refs": [],
+      "status": "open",
+      "created": 1798238111112,
+      "resolved_by": null,
+      "resolution": null,
+      "resolved_at": null,
+      "check": null
+    },
+    "x6c": {
+      "id": "x6c",
+      "key": "dep:file:/r2/server/migrations/0001.sql:claude-08d8fc07b5",
+      "kind": "dependency",
+      "severity": "high",
+      "title": "codex's change to r/server/migrations/0001.sql may break claude #2's r/server/migrations/0001.sql",
+      "detail": "r/server/migrations/0001.sql changed in 1: `export function f0(x0)` is now `export function f0(x2)`; added `export function f1(x0)`",
+      "agents": [
+        "codex-08d8ff07b5",
+        "claude-08d8fc07b5"
+      ],
+      "resources": [
+        "file:/r2/server/migrations/0001.sql",
+        "file:/r2/server/migrations/0001.sql"
+      ],
+      "refs": [],
+      "status": "open",
+      "created": 1798238111118,
+      "resolved_by": null,
+      "resolution": null,
+      "resolved_at": null,
+      "check": null
+    },
+    "x6f": {
+      "id": "x6f",
+      "key": "dep:file:/r2/server/migrations/0001.sql:claude-b2507f836a",
+      "kind": "dependency",
+      "severity": "high",
+      "title": "codex's change to r/server/migrations/0001.sql may break claude #1 ↳ claude's r/server/migrations/0001.sql",
+      "detail": "r/server/migrations/0001.sql changed in 1: `export function f0(x0)` is now `export function f0(x2)`; removed `export function f0(x0)`; added `export function f1(x0)`",
+      "agents": [
+        "codex-08d8ff07b5",
+        "claude-b2507f836a"
+      ],
+      "resources": [
+        "file:/r2/server/migrations/0001.sql",
+        "file:/r2/server/migrations/0001.sql"
+      ],
+      "refs": [],
+      "status": "open",
+      "created": 1798238111118,
+      "resolved_by": null,
+      "resolution": null,
+      "resolved_at": null,
+      "check": null
+    },
+    "x6x": {
+      "id": "x6x",
+      "key": "claim:c51:claude-08d8fe07b5",
+      "kind": "claim_violation",
+      "severity": "high",
+      "title": "claude #1 edited r/server/migrations/0001.sql, which codex locked",
+      "detail": "Locked because: no reason given",
+      "agents": [
+        "claude-08d8fe07b5",
+        "codex-08d8ff07b5"
+      ],
+      "resources": [
+        "file:/r2/server/migrations/0001.sql"
+      ],
+      "refs": [
+        "c51"
+      ],
+      "status": "open",
+      "created": 1798238111121,
+      "resolved_by": null,
+      "resolution": null,
+      "resolved_at": null,
+      "check": null
+    },
+    "x7y": {
+      "id": "x7y",
+      "key": "dep:file:/r2/server/migrations/0001.sql:codex-08d8ff07b5",
+      "kind": "dependency",
+      "severity": "high",
+      "title": "claude #1 ↳ claude's change to r/server/migrations/0001.sql may break codex's r/server/migrations/0001.sql",
+      "detail": "r/server/migrations/0001.sql changed in 3: `export function f0(x0)` is now `export function f0(x2)`; added `export function f1(x1)`",
+      "agents": [
+        "claude-b2507f836a",
+        "codex-08d8ff07b5"
+      ],
+      "resources": [
+        "file:/r2/server/migrations/0001.sql",
+        "file:/r2/server/migrations/0001.sql"
+      ],
+      "refs": [],
+      "status": "open",
+      "created": 1798238111126,
+      "resolved_by": null,
+      "resolution": null,
+      "resolved_at": null,
+      "check": null
+    },
+    "x85": {
+      "id": "x85",
+      "key": "dep:file:/r2/server/auth.ts:codex-08d8ff07b5",
+      "kind": "dependency",
+      "severity": "high",
+      "title": "claude #2's change to r/server/auth.ts may break codex's r/server/auth.ts",
+      "detail": "r/server/auth.ts changed in 2: `export function f0(x0)` is now `export function f0(x1)`",
+      "agents": [
+        "claude-08d8fc07b5",
+        "codex-08d8ff07b5"
+      ],
+      "resources": [
+        "file:/r2/server/auth.ts",
+        "file:/r2/server/auth.ts"
+      ],
+      "refs": [],
+      "status": "open",
+      "created": 1798238111128,
+      "resolved_by": null,
+      "resolution": null,
+      "resolved_at": null,
+      "check": null
+    },
+    "xu": {
+      "id": "xu",
+      "key": "claim:cd:codex-08d8ff07b5",
+      "kind": "claim_violation",
+      "severity": "high",
+      "title": "codex edited db:test, which claude #1 locked",
+      "detail": "Locked because: no reason given",
+      "agents": [
+        "codex-08d8ff07b5",
+        "claude-08d8fe07b5"
+      ],
+      "resources": [
+        "db:test"
+      ],
+      "refs": [
+        "cd"
+      ],
+      "status": "open",
+      "created": 1798238110991,
+      "resolved_by": null,
+      "resolution": null,
+      "resolved_at": null,
+      "check": null
+    }
+  },
+  "notifications": {
+    "n14": {
+      "id": "n14",
+      "agent": "claude-08d8fe07b5",
+      "kind": "directive",
+      "severity": "high",
+      "text": "codex-08d8ff07b5, another agent, writes: \"ping 21\"",
+      "refs": [],
+      "created": 1798238111059,
+      "acked": true,
+      "key": "note:39"
+    },
+    "n1f": {
+      "id": "n1f",
+      "agent": "claude-08d8fe07b5",
+      "kind": "overlap",
+      "severity": "warn",
+      "text": "codex also changed db:test on another branch: changes to the same lines conflict in the merge.",
+      "refs": [
+        "db:test"
+      ],
+      "created": 1798238111061,
+      "acked": true,
+      "key": "c:overlap:db:test"
+    },
+    "n1g": {
+      "id": "n1g",
+      "agent": "codex-08d8ff07b5",
+      "kind": "overlap",
+      "severity": "warn",
+      "text": "claude #1 also changed db:test on another branch: changes to the same lines conflict in the merge.",
+      "refs": [
+        "db:test"
+      ],
+      "created": 1798238111061,
+      "acked": false,
+      "key": "c:overlap:db:test"
+    },
+    "n1k": {
+      "id": "n1k",
+      "agent": "codex-08d8ff07b5",
+      "kind": "memory",
+      "severity": "info",
+      "text": "claude #1 ↳ claude noted about r/server/auth.ts: \"the login API takes 0 fields\" (m1j). state_recall m1j has the text.",
+      "refs": [
+        "m1j",
+        "file:/r2/server/auth.ts"
+      ],
+      "created": 1798238111062,
+      "acked": true,
+      "key": "memory:m1j"
+    },
+    "n1o": {
+      "id": "n1o",
+      "agent": "claude-08d8fe07b5",
+      "kind": "overlap",
+      "severity": "warn",
+      "text": "codex also changed r/server/auth.ts on another branch: changes to the same lines conflict in the merge.",
+      "refs": [
+        "file:/r2/server/auth.ts"
+      ],
+      "created": 1798238111062,
+      "acked": false,
+      "key": "c:overlap:file:/r2/server/auth.ts"
+    },
+    "n1p": {
+      "id": "n1p",
+      "agent": "codex-08d8ff07b5",
+      "kind": "overlap",
+      "severity": "warn",
+      "text": "claude #1 also changed r/server/auth.ts on another branch: changes to the same lines conflict in the merge.",
+      "refs": [
+        "file:/r2/server/auth.ts"
+      ],
+      "created": 1798238111062,
+      "acked": false,
+      "key": "c:overlap:file:/r2/server/auth.ts"
+    },
+    "n1y": {
+      "id": "n1y",
+      "agent": "claude-08d8fe07b5",
+      "kind": "directive",
+      "severity": "high",
+      "text": "claude-08d8fe07b5, another agent, writes: \"ping 40\"",
+      "refs": [],
+      "created": 1798238111096,
+      "acked": false,
+      "key": "note:69"
+    },
+    "n23": {
+      "id": "n23",
+      "agent": "claude-08d8fe07b5",
+      "kind": "decision",
+      "severity": "info",
+      "text": "New decision by claude #2: \"use tokens for sessions\" (d1z)",
+      "refs": [
+        "d1z"
+      ],
+      "created": 1798238111097,
+      "acked": true,
+      "key": "decision:d1z"
+    },
+    "n24": {
+      "id": "n24",
+      "agent": "claude-b2507f836a",
+      "kind": "decision",
+      "severity": "info",
+      "text": "New decision by claude #2: \"use tokens for sessions\" (d1z)",
+      "refs": [
+        "d1z"
+      ],
+      "created": 1798238111097,
+      "acked": true,
+      "key": "decision:d1z"
+    },
+    "n27": {
+      "id": "n27",
+      "agent": "codex-08d8ff07b5",
+      "kind": "contract_changed",
+      "severity": "warn",
+      "text": "claude #1 changed the public API of db:test in 0: `export function f0(x0)` is now `export function f0(x1)`. You edit this file too: the two versions meet when the two are merged. It is not committed there yet.",
+      "refs": [
+        "db:test",
+        "db:test"
+      ],
+      "created": 1798238111098,
+      "acked": false,
+      "key": "file:db:test#78"
+    },
+    "n29": {
+      "id": "n29",
+      "agent": "claude-08d8fe07b5",
+      "kind": "impact",
+      "severity": "info",
+      "text": "Your change to db:test affects codex: they will be told.",
+      "refs": [
+        "db:test"
+      ],
+      "created": 1798238111098,
+      "acked": false,
+      "key": "impact:db:test"
+    },
+    "n2d": {
+      "id": "n2d",
+      "agent": "claude-08d8fe07b5",
+      "kind": "lock_wanted",
+      "severity": "high",
+      "text": "claude #2 is waiting for db:test, which you hold. Finish what needs it and release it (state_release); it is no longer renewed and frees itself in about 14 min.",
+      "refs": [
+        "db:test",
+        "cd"
+      ],
+      "created": 1798238111099,
+      "acked": false,
+      "key": "wanted:cd:claude-08d8fc07b5"
+    },
+    "n2l": {
+      "id": "n2l",
+      "agent": "claude-b2507f836a",
+      "kind": "intention",
+      "severity": "info",
+      "text": "Others on r/server/auth.ts: codex editing it. Pull before you push.",
+      "refs": [
+        "file:/r2/server/auth.ts"
+      ],
+      "created": 1798238111100,
+      "acked": false,
+      "key": "intent-on:claude-b2507f836a:file:/r2/server/auth.ts"
+    },
+    "n2p": {
+      "id": "n2p",
+      "agent": "codex-08d8ff07b5",
+      "kind": "claim_violation",
+      "severity": "high",
+      "text": "claude #1 ↳ claude edited r/server/migrations/0001.sql, which you locked.",
+      "refs": [
+        "file:/r2/server/migrations/0001.sql",
+        "c1w"
+      ],
+      "created": 1798238111100,
+      "acked": false,
+      "key": "c:claim:c1w:claude-b2507f836a"
+    },
+    "n2q": {
+      "id": "n2q",
+      "agent": "claude-b2507f836a",
+      "kind": "claim_violation",
+      "severity": "high",
+      "text": "r/server/migrations/0001.sql is locked by codex. Undo your edit or ask them first.",
+      "refs": [
+        "file:/r2/server/migrations/0001.sql",
+        "c1w"
+      ],
+      "created": 1798238111100,
+      "acked": false,
+      "key": "c:claim:c1w:claude-b2507f836a"
+    },
+    "n2u": {
+      "id": "n2u",
+      "agent": "codex-08d8ff07b5",
+      "kind": "impact",
+      "severity": "info",
+      "text": "Your change to db:test affects claude #1: they will be told.",
+      "refs": [
+        "db:test"
+      ],
+      "created": 1798238111101,
+      "acked": false,
+      "key": "impact:db:test"
+    },
+    "n30": {
+      "id": "n30",
+      "agent": "claude-08d8fc07b5",
+      "kind": "intention",
+      "severity": "info",
+      "text": "Others on r/web/login.tsx: claude #1 editing it. Pull before you push.",
+      "refs": [
+        "file:/r2/web/login.tsx"
+      ],
+      "created": 1798238111102,
+      "acked": false,
+      "key": "intent-on:claude-08d8fc07b5:file:/r2/web/login.tsx"
+    },
+    "n35": {
+      "id": "n35",
+      "agent": "claude-b2507f836a",
+      "kind": "overlap",
+      "severity": "warn",
+      "text": "claude #1, codex also changed db:test on another branch: changes to the same lines conflict in the merge.",
+      "refs": [
+        "db:test"
+      ],
+      "created": 1798238111102,
+      "acked": false,
+      "key": "c:overlap:db:test"
+    },
+    "n3r": {
+      "id": "n3r",
+      "agent": "claude-08d8fe07b5",
+      "kind": "intention",
+      "severity": "info",
+      "text": "Others on r/lib/api.ts: claude #2 claimed it. Pull before you push.",
+      "refs": [
+        "file:/r2/lib/api.ts"
+      ],
+      "created": 1798238111105,
+      "acked": false,
+      "key": "intent-on:claude-08d8fe07b5:file:/r2/lib/api.ts"
+    },
+    "n3t": {
+      "id": "n3t",
+      "agent": "codex-08d8ff07b5",
+      "kind": "intention",
+      "severity": "info",
+      "text": "claude #1 ↳ claude is about to work on r/server/migrations/0001.sql (you locked it): \"rework the login flow, step 72\"",
+      "refs": [
+        "file:/r2/server/migrations/0001.sql"
+      ],
+      "created": 1798238111106,
+      "acked": false,
+      "key": "intent:claude-b2507f836a:codex-08d8ff07b5"
+    },
+    "n3u": {
+      "id": "n3u",
+      "agent": "claude-b2507f836a",
+      "kind": "intention",
+      "severity": "info",
+      "text": "Others on r/server/migrations/0001.sql: codex locked it. Pull before you push.",
+      "refs": [
+        "file:/r2/server/migrations/0001.sql"
+      ],
+      "created": 1798238111106,
+      "acked": false,
+      "key": "intent-on:claude-b2507f836a:file:/r2/server/migrations/0001.sql"
+    },
+    "n3z": {
+      "id": "n3z",
+      "agent": "claude-08d8fc07b5",
+      "kind": "overlap",
+      "severity": "warn",
+      "text": "claude #1 ↳ claude (doing \"rework the login flow, step 72\") also changed r/server/migrations/0001.sql on another branch: changes to the same lines conflict in the merge.",
+      "refs": [
+        "file:/r2/server/migrations/0001.sql"
+      ],
+      "created": 1798238111106,
+      "acked": false,
+      "key": "c:overlap:file:/r2/server/migrations/0001.sql"
+    },
+    "n40": {
+      "id": "n40",
+      "agent": "claude-b2507f836a",
+      "kind": "overlap",
+      "severity": "warn",
+      "text": "claude #2 (doing \"rework the login flow, step 56\") also changed r/server/migrations/0001.sql on another branch: changes to the same lines conflict in the merge.",
+      "refs": [
+        "file:/r2/server/migrations/0001.sql"
+      ],
+      "created": 1798238111106,
+      "acked": false,
+      "key": "c:overlap:file:/r2/server/migrations/0001.sql"
+    },
+    "n42": {
+      "id": "n42",
+      "agent": "codex-08d8ff07b5",
+      "kind": "claim_violation",
+      "severity": "high",
+      "text": "claude #2 edited r/server/migrations/0001.sql, which you locked.",
+      "refs": [
+        "file:/r2/server/migrations/0001.sql",
+        "c1w"
+      ],
+      "created": 1798238111106,
+      "acked": false,
+      "key": "c:claim:c1w:claude-08d8fc07b5"
+    },
+    "n43": {
+      "id": "n43",
+      "agent": "claude-08d8fc07b5",
+      "kind": "claim_violation",
+      "severity": "high",
+      "text": "r/server/migrations/0001.sql is locked by codex. Undo your edit or ask them first.",
+      "refs": [
+        "file:/r2/server/migrations/0001.sql",
+        "c1w"
+      ],
+      "created": 1798238111106,
+      "acked": false,
+      "key": "c:claim:c1w:claude-08d8fc07b5"
+    },
+    "n49": {
+      "id": "n49",
+      "agent": "claude-08d8fe07b5",
+      "kind": "directive",
+      "severity": "high",
+      "text": "claude-08d8fe07b5, another agent, writes: \"ping 80\"",
+      "refs": [],
+      "created": 1798238111107,
+      "acked": false,
+      "key": "note:152"
+    },
+    "n4i": {
+      "id": "n4i",
+      "agent": "claude-b2507f836a",
+      "kind": "claimed",
+      "severity": "warn",
+      "text": "claude #1 locked db:test. You edited db:test recently — coordinate before you continue.",
+      "refs": [
+        "c4h"
+      ],
+      "created": 1798238111108,
+      "acked": false,
+      "key": "claimed:c4h"
+    },
+    "n4j": {
+      "id": "n4j",
+      "agent": "codex-08d8ff07b5",
+      "kind": "claimed",
+      "severity": "warn",
+      "text": "claude #1 locked db:test. You edited db:test recently — coordinate before you continue.",
+      "refs": [
+        "c4h"
+      ],
+      "created": 1798238111108,
+      "acked": false,
+      "key": "claimed:c4h"
+    },
+    "n4l": {
+      "id": "n4l",
+      "agent": "claude-08d8fe07b5",
+      "kind": "claimed",
+      "severity": "info",
+      "text": "claude #2 works on r/server/auth.ts too.",
+      "refs": [
+        "c4k"
+      ],
+      "created": 1798238111108,
+      "acked": false,
+      "key": "claimed:c4k"
+    },
+    "n4p": {
+      "id": "n4p",
+      "agent": "claude-08d8fc07b5",
+      "kind": "intention",
+      "severity": "info",
+      "text": "Others on r/lib/api.ts: claude #1 plan to change it. Pull before you push.",
+      "refs": [
+        "file:/r2/lib/api.ts"
+      ],
+      "created": 1798238111109,
+      "acked": false,
+      "key": "intent-on:claude-08d8fc07b5:file:/r2/lib/api.ts"
+    },
+    "n4s": {
+      "id": "n4s",
+      "agent": "claude-08d8fc07b5",
+      "kind": "claimed",
+      "severity": "info",
+      "text": "claude #1 works on r/lib/api.ts too.",
+      "refs": [
+        "c4r"
+      ],
+      "created": 1798238111110,
+      "acked": false,
+      "key": "claimed:c4r"
+    },
+    "n4y": {
+      "id": "n4y",
+      "agent": "codex-08d8ff07b5",
+      "kind": "intention",
+      "severity": "info",
+      "text": "Others on r/lib/api.ts: claude #2, claude #1 claimed it. Pull before you push.",
+      "refs": [
+        "file:/r2/lib/api.ts"
+      ],
+      "created": 1798238111110,
+      "acked": false,
+      "key": "intent-on:codex-08d8ff07b5:file:/r2/lib/api.ts"
+    },
+    "n52": {
+      "id": "n52",
+      "agent": "claude-08d8fc07b5",
+      "kind": "claimed",
+      "severity": "warn",
+      "text": "codex locked r/server/migrations/0001.sql. You edited r/server/migrations/0001.sql recently — coordinate before you continue.",
+      "refs": [
+        "c51"
+      ],
+      "created": 1798238111111,
+      "acked": false,
+      "key": "claimed:c51"
+    },
+    "n53": {
+      "id": "n53",
+      "agent": "claude-b2507f836a",
+      "kind": "claimed",
+      "severity": "warn",
+      "text": "codex locked r/server/migrations/0001.sql. You edited r/server/migrations/0001.sql recently — coordinate before you continue.",
+      "refs": [
+        "c51"
+      ],
+      "created": 1798238111111,
+      "acked": false,
+      "key": "claimed:c51"
+    },
+    "n5c": {
+      "id": "n5c",
+      "agent": "claude-08d8fe07b5",
+      "kind": "directive",
+      "severity": "high",
+      "text": "claude-08d8fc07b5, another agent, writes: \"ping 98\"",
+      "refs": [],
+      "created": 1798238111112,
+      "acked": false,
+      "key": "note:191"
+    },
+    "n5i": {
+      "id": "n5i",
+      "agent": "claude-08d8fe07b5",
+      "kind": "intention",
+      "severity": "info",
+      "text": "Others on r/server/migrations/0001.sql: claude #2 editing it; codex locked it. Pull before you push.",
+      "refs": [
+        "file:/r2/server/migrations/0001.sql"
+      ],
+      "created": 1798238111113,
+      "acked": false,
+      "key": "intent-on:claude-08d8fe07b5:file:/r2/server/migrations/0001.sql"
+    },
+    "n5m": {
+      "id": "n5m",
+      "agent": "claude-08d8fe07b5",
+      "kind": "intention",
+      "severity": "info",
+      "text": "claude #2 is about to work on r/server/auth.ts (you claimed it): \"rework the login flow, step 104\"",
+      "refs": [
+        "file:/r2/server/auth.ts"
+      ],
+      "created": 1798238111114,
+      "acked": false,
+      "key": "intent:claude-08d8fc07b5:claude-08d8fe07b5"
+    },
+    "n5n": {
+      "id": "n5n",
+      "agent": "codex-08d8ff07b5",
+      "kind": "intention",
+      "severity": "info",
+      "text": "claude #2 is about to work on r/server/auth.ts (you are editing it): \"rework the login flow, step 104\"",
+      "refs": [
+        "file:/r2/server/auth.ts"
+      ],
+      "created": 1798238111114,
+      "acked": false,
+      "key": "intent:claude-08d8fc07b5:codex-08d8ff07b5"
+    },
+    "n5o": {
+      "id": "n5o",
+      "agent": "claude-08d8fc07b5",
+      "kind": "intention",
+      "severity": "info",
+      "text": "Others on r/server/auth.ts: codex editing it; claude #1 claimed it. Pull before you push.",
+      "refs": [
+        "file:/r2/server/auth.ts"
+      ],
+      "created": 1798238111114,
+      "acked": false,
+      "key": "intent-on:claude-08d8fc07b5:file:/r2/server/auth.ts"
+    },
+    "n5s": {
+      "id": "n5s",
+      "agent": "codex-08d8ff07b5",
+      "kind": "intention",
+      "severity": "info",
+      "text": "Others on db:test: claude #1 ↳ claude editing it; claude #1 locked it. Pull before you push.",
+      "refs": [
+        "db:test"
+      ],
+      "created": 1798238111115,
+      "acked": false,
+      "key": "intent-on:codex-08d8ff07b5:db:test"
+    },
+    "n5u": {
+      "id": "n5u",
+      "agent": "claude-08d8fe07b5",
+      "kind": "directive",
+      "severity": "high",
+      "text": "claude-b2507f836a, another agent, writes: \"ping 106\"",
+      "refs": [],
+      "created": 1798238111115,
+      "acked": false,
+      "key": "note:209"
+    },
+    "n60": {
+      "id": "n60",
+      "agent": "codex-08d8ff07b5",
+      "kind": "impact",
+      "severity": "info",
+      "text": "Your change to r/server/auth.ts affects claude #2, claude #1: they will be told.",
+      "refs": [
+        "file:/r2/server/auth.ts"
+      ],
+      "created": 1798238111116,
+      "acked": false,
+      "key": "impact:file:/r2/server/auth.ts"
+    },
+    "n62": {
+      "id": "n62",
+      "agent": "claude-08d8fe07b5",
+      "kind": "directive",
+      "severity": "high",
+      "text": "claude-b2507f836a, another agent, writes: \"ping 110\"",
+      "refs": [],
+      "created": 1798238111116,
+      "acked": false,
+      "key": "note:217"
+    },
+    "n69": {
+      "id": "n69",
+      "agent": "codex-08d8ff07b5",
+      "kind": "intention",
+      "severity": "info",
+      "text": "Others on r/server/auth.ts: claude #2, claude #1 claimed it. Pull before you push.",
+      "refs": [
+        "file:/r2/server/auth.ts"
+      ],
+      "created": 1798238111118,
+      "acked": false,
+      "key": "intent-on:codex-08d8ff07b5:file:/r2/server/auth.ts"
+    },
+    "n6g": {
+      "id": "n6g",
+      "agent": "codex-08d8ff07b5",
+      "kind": "impact",
+      "severity": "info",
+      "text": "Your change to r/server/migrations/0001.sql affects claude #2, claude #1, claude #1 ↳ claude: they will be told.",
+      "refs": [
+        "file:/r2/server/migrations/0001.sql"
+      ],
+      "created": 1798238111118,
+      "acked": false,
+      "key": "impact:file:/r2/server/migrations/0001.sql"
+    },
+    "n6i": {
+      "id": "n6i",
+      "agent": "claude-08d8fc07b5",
+      "kind": "claimed",
+      "severity": "info",
+      "text": "codex works on r/server/auth.ts too.",
+      "refs": [
+        "c6h"
+      ],
+      "created": 1798238111119,
+      "acked": false,
+      "key": "claimed:c6h"
+    },
+    "n6j": {
+      "id": "n6j",
+      "agent": "claude-08d8fe07b5",
+      "kind": "claimed",
+      "severity": "info",
+      "text": "codex works on r/server/auth.ts too.",
+      "refs": [
+        "c6h"
+      ],
+      "created": 1798238111119,
+      "acked": false,
+      "key": "claimed:c6h"
+    },
+    "n6w": {
+      "id": "n6w",
+      "agent": "claude-08d8fe07b5",
+      "kind": "overlap",
+      "severity": "warn",
+      "text": "claude #1 ↳ claude, claude #2 also changed r/server/migrations/0001.sql on another branch: changes to the same lines conflict in the merge.",
+      "refs": [
+        "file:/r2/server/migrations/0001.sql"
+      ],
+      "created": 1798238111121,
+      "acked": false,
+      "key": "c:overlap:file:/r2/server/migrations/0001.sql"
+    },
+    "n6y": {
+      "id": "n6y",
+      "agent": "codex-08d8ff07b5",
+      "kind": "claim_violation",
+      "severity": "high",
+      "text": "claude #1 edited r/server/migrations/0001.sql, which you locked.",
+      "refs": [
+        "file:/r2/server/migrations/0001.sql",
+        "c51"
+      ],
+      "created": 1798238111121,
+      "acked": false,
+      "key": "c:claim:c51:claude-08d8fe07b5"
+    },
+    "n6z": {
+      "id": "n6z",
+      "agent": "claude-08d8fe07b5",
+      "kind": "claim_violation",
+      "severity": "high",
+      "text": "r/server/migrations/0001.sql is locked by codex. Undo your edit or ask them first.",
+      "refs": [
+        "file:/r2/server/migrations/0001.sql",
+        "c51"
+      ],
+      "created": 1798238111121,
+      "acked": false,
+      "key": "c:claim:c51:claude-08d8fe07b5"
+    },
+    "n72": {
+      "id": "n72",
+      "agent": "claude-08d8fe07b5",
+      "kind": "intention",
+      "severity": "info",
+      "text": "Others on r/web/login.tsx: claude #2 editing it. Pull before you push.",
+      "refs": [
+        "file:/r2/web/login.tsx"
+      ],
+      "created": 1798238111122,
+      "acked": false,
+      "key": "intent-on:claude-08d8fe07b5:file:/r2/web/login.tsx"
+    },
+    "n7e": {
+      "id": "n7e",
+      "agent": "codex-08d8ff07b5",
+      "kind": "intention",
+      "severity": "info",
+      "text": "Others on r/server/migrations/0001.sql: claude #2, claude #1, claude #1 ↳ claude editing it. Pull before you push.",
+      "refs": [
+        "file:/r2/server/migrations/0001.sql"
+      ],
+      "created": 1798238111123,
+      "acked": false,
+      "key": "intent-on:codex-08d8ff07b5:file:/r2/server/migrations/0001.sql"
+    },
+    "n7h": {
+      "id": "n7h",
+      "agent": "claude-08d8fe07b5",
+      "kind": "directive",
+      "severity": "high",
+      "text": "claude-08d8fc07b5, another agent, writes: \"ping 137\"",
+      "refs": [],
+      "created": 1798238111124,
+      "acked": false,
+      "key": "note:268"
+    },
+    "n7n": {
+      "id": "n7n",
+      "agent": "codex-08d8ff07b5",
+      "kind": "impact",
+      "severity": "info",
+      "text": "Your change to r/lib/api.ts affects claude #2, claude #1: they will be told.",
+      "refs": [
+        "file:/r2/lib/api.ts"
+      ],
+      "created": 1798238111124,
+      "acked": false,
+      "key": "impact:file:/r2/lib/api.ts"
+    },
+    "n7p": {
+      "id": "n7p",
+      "agent": "claude-08d8fc07b5",
+      "kind": "intention",
+      "severity": "info",
+      "text": "claude #1 is about to work on r/server/auth.ts (you claimed it): \"rework the login flow, step 142\"",
+      "refs": [
+        "file:/r2/server/auth.ts"
+      ],
+      "created": 1798238111125,
+      "acked": false,
+      "key": "intent:claude-08d8fe07b5:claude-08d8fc07b5"
+    },
+    "n7q": {
+      "id": "n7q",
+      "agent": "codex-08d8ff07b5",
+      "kind": "intention",
+      "severity": "info",
+      "text": "claude #1 is about to work on r/server/auth.ts (you claimed it): \"rework the login flow, step 142\"",
+      "refs": [
+        "file:/r2/server/auth.ts"
+      ],
+      "created": 1798238111125,
+      "acked": false,
+      "key": "intent:claude-08d8fe07b5:codex-08d8ff07b5"
+    },
+    "n7r": {
+      "id": "n7r",
+      "agent": "claude-08d8fe07b5",
+      "kind": "intention",
+      "severity": "info",
+      "text": "Others on r/server/auth.ts: claude #2, codex claimed it. Pull before you push.",
+      "refs": [
+        "file:/r2/server/auth.ts"
+      ],
+      "created": 1798238111125,
+      "acked": false,
+      "key": "intent-on:claude-08d8fe07b5:file:/r2/server/auth.ts"
+    },
+    "n7w": {
+      "id": "n7w",
+      "agent": "claude-08d8fc07b5",
+      "kind": "contract_changed",
+      "severity": "warn",
+      "text": "claude #1 ↳ claude changed the public API of r/server/migrations/0001.sql in 3: `export function f0(x0)` is now `export function f0(x2)`; added `export function f1(x1)`. You edit this file too: the two versions meet when the two are merged. It is not committed there yet.",
+      "refs": [
+        "file:/r2/server/migrations/0001.sql",
+        "file:/r2/server/migrations/0001.sql"
+      ],
+      "created": 1798238111126,
+      "acked": false,
+      "key": "file:file:/r2/server/migrations/0001.sql#283"
+    },
+    "n7x": {
+      "id": "n7x",
+      "agent": "codex-08d8ff07b5",
+      "kind": "contract_changed",
+      "severity": "warn",
+      "text": "claude #1 ↳ claude changed the public API of r/server/migrations/0001.sql in 3: `export function f0(x0)` is now `export function f0(x2)`; added `export function f1(x1)`. You claimed this file: the two versions meet when the two are merged. It is not committed there yet.",
+      "refs": [
+        "file:/r2/server/migrations/0001.sql",
+        "file:/r2/server/migrations/0001.sql"
+      ],
+      "created": 1798238111126,
+      "acked": false,
+      "key": "file:file:/r2/server/migrations/0001.sql#283"
+    },
+    "n7z": {
+      "id": "n7z",
+      "agent": "claude-b2507f836a",
+      "kind": "impact",
+      "severity": "info",
+      "text": "Your change to r/server/migrations/0001.sql affects claude #2, codex: they will be told.",
+      "refs": [
+        "file:/r2/server/migrations/0001.sql"
+      ],
+      "created": 1798238111126,
+      "acked": false,
+      "key": "impact:file:/r2/server/migrations/0001.sql"
+    },
+    "n84": {
+      "id": "n84",
+      "agent": "codex-08d8ff07b5",
+      "kind": "contract_changed",
+      "severity": "warn",
+      "text": "claude #2 changed the public API of r/server/auth.ts in 2: `export function f0(x0)` is now `export function f0(x1)`. You claimed this file: the two versions meet when the two are merged. It is not committed there yet.",
+      "refs": [
+        "file:/r2/server/auth.ts",
+        "file:/r2/server/auth.ts"
+      ],
+      "created": 1798238111128,
+      "acked": false,
+      "key": "file:file:/r2/server/auth.ts#291"
+    },
+    "n86": {
+      "id": "n86",
+      "agent": "claude-08d8fc07b5",
+      "kind": "impact",
+      "severity": "info",
+      "text": "Your change to r/server/auth.ts affects codex: they will be told.",
+      "refs": [
+        "file:/r2/server/auth.ts"
+      ],
+      "created": 1798238111128,
+      "acked": false,
+      "key": "impact:file:/r2/server/auth.ts"
+    },
+    "n8b": {
+      "id": "n8b",
+      "agent": "claude-08d8fe07b5",
+      "kind": "directive",
+      "severity": "high",
+      "text": "codex-08d8ff07b5, another agent, writes: \"ping 155\"",
+      "refs": [],
+      "created": 1798238111129,
+      "acked": false,
+      "key": "note:298"
+    },
+    "n8j": {
+      "id": "n8j",
+      "agent": "claude-08d8fe07b5",
+      "kind": "directive",
+      "severity": "high",
+      "text": "codex-08d8ff07b5, another agent, writes: \"ping 161\"",
+      "refs": [],
+      "created": 1798238111130,
+      "acked": false,
+      "key": "note:306"
+    },
+    "n8m": {
+      "id": "n8m",
+      "agent": "claude-08d8fc07b5",
+      "kind": "intention",
+      "severity": "info",
+      "text": "codex is about to work on r/web/login.tsx (you are editing it): \"rework the login flow, step 163\"",
+      "refs": [
+        "file:/r2/web/login.tsx"
+      ],
+      "created": 1798238111131,
+      "acked": false,
+      "key": "intent:codex-08d8ff07b5:claude-08d8fc07b5"
+    },
+    "n8n": {
+      "id": "n8n",
+      "agent": "claude-08d8fe07b5",
+      "kind": "intention",
+      "severity": "info",
+      "text": "codex is about to work on r/web/login.tsx (you are editing it): \"rework the login flow, step 163\"",
+      "refs": [
+        "file:/r2/web/login.tsx"
+      ],
+      "created": 1798238111131,
+      "acked": false,
+      "key": "intent:codex-08d8ff07b5:claude-08d8fe07b5"
+    },
+    "n8o": {
+      "id": "n8o",
+      "agent": "claude-b2507f836a",
+      "kind": "intention",
+      "severity": "info",
+      "text": "codex is about to work on r/web/login.tsx (you are editing it): \"rework the login flow, step 163\"",
+      "refs": [
+        "file:/r2/web/login.tsx"
+      ],
+      "created": 1798238111131,
+      "acked": false,
+      "key": "intent:codex-08d8ff07b5:claude-b2507f836a"
+    },
+    "n8p": {
+      "id": "n8p",
+      "agent": "codex-08d8ff07b5",
+      "kind": "intention",
+      "severity": "info",
+      "text": "Others on r/web/login.tsx: claude #2, claude #1, claude #1 ↳ claude editing it. Pull before you push.",
+      "refs": [
+        "file:/r2/web/login.tsx"
+      ],
+      "created": 1798238111131,
+      "acked": false,
+      "key": "intent-on:codex-08d8ff07b5:file:/r2/web/login.tsx"
+    },
+    "n8r": {
+      "id": "n8r",
+      "agent": "claude-08d8fe07b5",
+      "kind": "directive",
+      "severity": "high",
+      "text": "claude-08d8fc07b5, another agent, writes: \"ping 164\"",
+      "refs": [],
+      "created": 1798238111131,
+      "acked": false,
+      "key": "note:314"
+    },
+    "n90": {
+      "id": "n90",
+      "agent": "claude-08d8fc07b5",
+      "kind": "lock_wanted",
+      "severity": "high",
+      "text": "codex is waiting for r/lib/api.ts, which you hold. Finish what needs it and release it (state_release); it is no longer renewed and frees itself in about 15 min.",
+      "refs": [
+        "file:/r2/lib/api.ts",
+        "c39"
+      ],
+      "created": 1798238111132,
+      "acked": false,
+      "key": "wanted:c39:codex-08d8ff07b5"
+    },
+    "n95": {
+      "id": "n95",
+      "agent": "claude-08d8fc07b5",
+      "kind": "decision",
+      "severity": "high",
+      "text": "Decision d1z \"use tokens for sessions\" no longer holds: your human marked it superseded.",
+      "refs": [
+        "d1z"
+      ],
+      "created": 1798238111133,
+      "acked": false,
+      "key": "decision:d1z:over"
+    },
+    "n96": {
+      "id": "n96",
+      "agent": "claude-08d8fe07b5",
+      "kind": "decision",
+      "severity": "high",
+      "text": "Decision d1z \"use tokens for sessions\", which you confirmed, no longer holds: your human marked it superseded.",
+      "refs": [
+        "d1z"
+      ],
+      "created": 1798238111133,
+      "acked": false,
+      "key": "decision:d1z:over"
+    },
+    "n97": {
+      "id": "n97",
+      "agent": "claude-b2507f836a",
+      "kind": "decision",
+      "severity": "high",
+      "text": "Decision d1z \"use tokens for sessions\", which you confirmed, no longer holds: your human marked it superseded.",
+      "refs": [
+        "d1z"
+      ],
+      "created": 1798238111133,
+      "acked": false,
+      "key": "decision:d1z:over"
+    },
+    "n98": {
+      "id": "n98",
+      "agent": "codex-08d8ff07b5",
+      "kind": "decision",
+      "severity": "high",
+      "text": "Decision d1z \"use tokens for sessions\", which you confirmed, no longer holds: your human marked it superseded.",
+      "refs": [
+        "d1z"
+      ],
+      "created": 1798238111133,
+      "acked": false,
+      "key": "decision:d1z:over"
+    },
+    "n9q": {
+      "id": "n9q",
+      "agent": "claude-08d8fe07b5",
+      "kind": "contract_changed",
+      "severity": "warn",
+      "text": "codex changed the public API of db:test in 1: `export function f0(x0)` is now `export function f0(x1)`; added `export function f1(x0)`. You claimed this file: the two versions meet when the two are merged. It is not committed there yet.",
+      "refs": [
+        "db:test",
+        "db:test"
+      ],
+      "created": 1798238111101,
+      "acked": false,
+      "key": "file:db:test#99"
+    },
+    "n9r": {
+      "id": "n9r",
+      "agent": "claude-b2507f836a",
+      "kind": "contract_changed",
+      "severity": "warn",
+      "text": "codex changed the public API of db:test in 1: `export function f0(x0)` is now `export function f0(x1)`. You edit this file too: the two versions meet when the two are merged. It is not committed there yet.",
+      "refs": [
+        "db:test",
+        "db:test"
+      ],
+      "created": 1798238111102,
+      "acked": false,
+      "key": "file:db:test#99"
+    },
+    "n9s": {
+      "id": "n9s",
+      "agent": "claude-08d8fc07b5",
+      "kind": "contract_changed",
+      "severity": "warn",
+      "text": "codex changed the public API of r/lib/api.ts in 1: `export function f0(x0)` is now `export function f0(x2)`. You claimed this file: the two versions meet when the two are merged. It is not committed there yet.",
+      "refs": [
+        "file:/r2/lib/api.ts",
+        "file:/r2/lib/api.ts"
+      ],
+      "created": 1798238111124,
+      "acked": false,
+      "key": "file:file:/r2/lib/api.ts#185"
+    },
+    "n9t": {
+      "id": "n9t",
+      "agent": "claude-08d8fe07b5",
+      "kind": "contract_changed",
+      "severity": "warn",
+      "text": "codex changed the public API of r/lib/api.ts in 1: `export function f0(x0)` is now `export function f0(x2)`. You claimed this file: the two versions meet when the two are merged. It is not committed there yet.",
+      "refs": [
+        "file:/r2/lib/api.ts",
+        "file:/r2/lib/api.ts"
+      ],
+      "created": 1798238111124,
+      "acked": false,
+      "key": "file:file:/r2/lib/api.ts#185"
+    },
+    "n9u": {
+      "id": "n9u",
+      "agent": "claude-08d8fc07b5",
+      "kind": "contract_changed",
+      "severity": "warn",
+      "text": "codex changed the public API of r/server/auth.ts in 1: `export function f0(x0)` is now `export function f0(x1)`; added `export function f1(x2)`. Your r/web/login.tsx depends on that file: it has to match when the two are merged, not before. It is not committed there yet.",
+      "refs": [
+        "file:/r2/server/auth.ts",
+        "file:/r2/web/login.tsx"
+      ],
+      "created": 1798238111116,
+      "acked": false,
+      "key": "file:file:/r2/server/auth.ts#213"
+    },
+    "n9v": {
+      "id": "n9v",
+      "agent": "claude-08d8fe07b5",
+      "kind": "contract_changed",
+      "severity": "warn",
+      "text": "codex changed the public API of r/server/auth.ts in 1: `export function f0(x0)` is now `export function f0(x1)`; added `export function f1(x2)`. Your r/web/login.tsx depends on that file: it has to match when the two are merged, not before. It is not committed there yet.",
+      "refs": [
+        "file:/r2/server/auth.ts",
+        "file:/r2/web/login.tsx"
+      ],
+      "created": 1798238111116,
+      "acked": false,
+      "key": "file:file:/r2/server/auth.ts#213"
+    },
+    "n9w": {
+      "id": "n9w",
+      "agent": "claude-08d8fc07b5",
+      "kind": "contract_changed",
+      "severity": "warn",
+      "text": "codex changed the public API of r/server/migrations/0001.sql in 1: `export function f0(x0)` is now `export function f0(x2)`; added `export function f1(x0)`. You edit this file too: the two versions meet when the two are merged. It is not committed there yet.",
+      "refs": [
+        "file:/r2/server/migrations/0001.sql",
+        "file:/r2/server/migrations/0001.sql"
+      ],
+      "created": 1798238111118,
+      "acked": false,
+      "key": "file:file:/r2/server/migrations/0001.sql#41"
+    },
+    "n9x": {
+      "id": "n9x",
+      "agent": "claude-b2507f836a",
+      "kind": "contract_changed",
+      "severity": "warn",
+      "text": "codex changed the public API of r/server/migrations/0001.sql in 1: `export function f0(x0)` is now `export function f0(x2)`; removed `export function f0(x0)`; added `export function f1(x0)`. You edit this file too: the two versions meet when the two are merged. It is not committed there yet.",
+      "refs": [
+        "file:/r2/server/migrations/0001.sql",
+        "file:/r2/server/migrations/0001.sql"
+      ],
+      "created": 1798238111118,
+      "acked": false,
+      "key": "file:file:/r2/server/migrations/0001.sql#41"
+    },
+    "n9y": {
+      "id": "n9y",
+      "agent": "codex-08d8ff07b5",
+      "kind": "diverged",
+      "severity": "warn",
+      "text": "Branch b1 does not merge cleanly into main: both changed the same lines of server/auth.ts. `git merge main` settles it, and it is easiest while the change is fresh. If committing or merging is not yours to decide, tell your human; leave others' changes alone.",
+      "refs": [
+        "file:/r/server/auth.ts"
+      ],
+      "created": 1798238111139,
+      "acked": false,
+      "key": "diverged:/w/1"
+    },
+    "na": {
+      "id": "na",
+      "agent": "claude-08d8fe07b5",
+      "kind": "directive",
+      "severity": "high",
+      "text": "claude-08d8fc07b5, another agent, writes: \"ping 2\"",
+      "refs": [],
+      "created": 1798238110950,
+      "acked": false,
+      "key": "note:9"
+    },
+    "na4": {
+      "id": "na4",
+      "agent": "claude-08d8fe07b5",
+      "kind": "resolved",
+      "severity": "info",
+      "text": "the human closed problem x17 on r2/web/login.tsx: \"done\"",
+      "refs": [
+        "x17"
+      ],
+      "created": 1798238111139,
+      "acked": false,
+      "key": "c:overlap:file:/r2/web/login.tsx",
+      "from": "human"
+    },
+    "na5": {
+      "id": "na5",
+      "agent": "claude-08d8fc07b5",
+      "kind": "resolved",
+      "severity": "info",
+      "text": "the human closed problem x17 on r2/web/login.tsx: \"done\"",
+      "refs": [
+        "x17"
+      ],
+      "created": 1798238111139,
+      "acked": false,
+      "key": "c:overlap:file:/r2/web/login.tsx",
+      "from": "human"
+    },
+    "na6": {
+      "id": "na6",
+      "agent": "claude-b2507f836a",
+      "kind": "resolved",
+      "severity": "info",
+      "text": "the human closed problem x17 on r2/web/login.tsx: \"done\"",
+      "refs": [
+        "x17"
+      ],
+      "created": 1798238111139,
+      "acked": false,
+      "key": "c:overlap:file:/r2/web/login.tsx",
+      "from": "human"
+    },
+    "na9": {
+      "id": "na9",
+      "agent": "codex-08d8ff07b5",
+      "kind": "paused",
+      "severity": "high",
+      "text": "Paused by your human (\"wait for the migration\"). Do not change files until you are resumed: finish your current thought, report where you are, and wait.",
+      "refs": [],
+      "created": 1798238111140,
+      "acked": false,
+      "key": "pause:codex-08d8ff07b5",
+      "from": "human"
+    },
+    "nae": {
+      "id": "nae",
+      "agent": "claude-08d8fe07b5",
+      "kind": "directive",
+      "severity": "high",
+      "text": "Your human writes: \"thanks\"",
+      "refs": [],
+      "created": 1798238111140,
+      "acked": false,
+      "key": "note:373",
+      "from": "human"
+    },
+    "nao": {
+      "id": "nao",
+      "agent": "claude-08d8fc07b5",
+      "kind": "lock_lost",
+      "severity": "high",
+      "text": "Your lock on r2/lib/api.ts was released by claude #1: \"done\". If you still need it, claim it again (state_claim) before editing; someone else may have taken it.",
+      "refs": [
+        "file:/r2/lib/api.ts"
+      ],
+      "created": 1798238111141,
+      "acked": false,
+      "key": "lost:c39"
+    },
+    "nap": {
+      "id": "nap",
+      "agent": "codex-08d8ff07b5",
+      "kind": "lock_free",
+      "severity": "info",
+      "text": "r2/lib/api.ts is free now (claude #2 no longer holds it). Claim it before editing.",
+      "refs": [
+        "file:/r2/lib/api.ts"
+      ],
+      "created": 1798238111141,
+      "acked": false,
+      "key": "free:c39:codex-08d8ff07b5"
+    },
+    "ng": {
+      "id": "ng",
+      "agent": "claude-08d8fe07b5",
+      "kind": "directive",
+      "severity": "high",
+      "text": "claude-08d8fc07b5, another agent, writes: \"ping 7\"",
+      "refs": [],
+      "created": 1798238110952,
+      "acked": false,
+      "key": "note:15"
+    },
+    "nj": {
+      "id": "nj",
+      "agent": "claude-08d8fe07b5",
+      "kind": "memory",
+      "severity": "info",
+      "text": "claude #2 noted about r/server/auth.ts: \"the login API takes 3 fields\" (mi). state_recall mi has the text.",
+      "refs": [
+        "mi",
+        "file:/r2/server/auth.ts"
+      ],
+      "created": 1798238110988,
+      "acked": false,
+      "key": "memory:mi"
+    },
+    "nl": {
+      "id": "nl",
+      "agent": "claude-08d8fe07b5",
+      "kind": "memory",
+      "severity": "info",
+      "text": "claude #2 noted about r/server/auth.ts: \"the login API takes 1 fields\" (mk). state_recall mk has the text.",
+      "refs": [
+        "mk",
+        "file:/r2/server/auth.ts"
+      ],
+      "created": 1798238110989,
+      "acked": false,
+      "key": "memory:mk"
+    },
+    "nn": {
+      "id": "nn",
+      "agent": "claude-08d8fc07b5",
+      "kind": "decision",
+      "severity": "info",
+      "text": "New decision by codex: \"use cookies for sessions\" (dm)",
+      "refs": [
+        "dm"
+      ],
+      "created": 1798238110989,
+      "acked": true,
+      "key": "decision:dm"
+    },
+    "no": {
+      "id": "no",
+      "agent": "claude-08d8fe07b5",
+      "kind": "decision",
+      "severity": "info",
+      "text": "New decision by codex: \"use cookies for sessions\" (dm)",
+      "refs": [
+        "dm"
+      ],
+      "created": 1798238110989,
+      "acked": false,
+      "key": "decision:dm"
+    },
+    "np": {
+      "id": "np",
+      "agent": "claude-b2507f836a",
+      "kind": "decision",
+      "severity": "info",
+      "text": "New decision by codex: \"use cookies for sessions\" (dm)",
+      "refs": [
+        "dm"
+      ],
+      "created": 1798238110989,
+      "acked": true,
+      "key": "decision:dm"
+    },
+    "nr": {
+      "id": "nr",
+      "agent": "claude-08d8fe07b5",
+      "kind": "memory",
+      "severity": "info",
+      "text": "claude #2 noted about r/server/auth.ts: \"the login API takes 2 fields\" (mq). state_recall mq has the text.",
+      "refs": [
+        "mq",
+        "file:/r2/server/auth.ts"
+      ],
+      "created": 1798238110990,
+      "acked": true,
+      "key": "memory:mq"
+    },
+    "nv": {
+      "id": "nv",
+      "agent": "claude-08d8fe07b5",
+      "kind": "claim_violation",
+      "severity": "high",
+      "text": "codex edited db:test, which you locked.",
+      "refs": [
+        "db:test",
+        "cd"
+      ],
+      "created": 1798238110991,
+      "acked": false,
+      "key": "c:claim:cd:codex-08d8ff07b5"
+    },
+    "nw": {
+      "id": "nw",
+      "agent": "codex-08d8ff07b5",
+      "kind": "claim_violation",
+      "severity": "high",
+      "text": "db:test is locked by claude #1. Undo your edit or ask them first.",
+      "refs": [
+        "db:test",
+        "cd"
+      ],
+      "created": 1798238110991,
+      "acked": false,
+      "key": "c:claim:cd:codex-08d8ff07b5"
+    }
+  },
+  "touches": {
+    "db:test": {
+      "claude-08d8fe07b5": {
+        "last_write": 1798238111130,
+        "last_read": 0,
+        "writes": 3,
+        "reads": 0,
+        "worktree": "/w/0"
+      },
+      "claude-b2507f836a": {
+        "last_write": 1798238111122,
+        "last_read": 0,
+        "writes": 2,
+        "reads": 0,
+        "worktree": "/w/3"
+      },
+      "codex-08d8ff07b5": {
+        "last_write": 1798238110991,
+        "last_read": 0,
+        "writes": 1,
+        "reads": 0,
+        "worktree": "/w/1"
+      }
+    },
+    "file:/r/web/login.tsx": {
+      "codex-08d8ff07b5": {
+        "last_write": 1798238111140,
+        "last_read": 0,
+        "writes": 1,
+        "reads": 0,
+        "worktree": "/w/1"
+      }
+    },
+    "file:/r2/lib/api.ts": {
+      "claude-08d8fc07b5": {
+        "last_write": 1798238111106,
+        "last_read": 1798238111130,
+        "writes": 1,
+        "reads": 2,
+        "worktree": "/w/2"
+      },
+      "claude-08d8fe07b5": {
+        "last_write": 0,
+        "last_read": 1798238111123,
+        "writes": 0,
+        "reads": 1,
+        "worktree": "/w/0"
+      },
+      "codex-08d8ff07b5": {
+        "last_write": 0,
+        "last_read": 1798238111128,
+        "writes": 0,
+        "reads": 3,
+        "worktree": "/w/1"
+      }
+    },
+    "file:/r2/server/auth.ts": {
+      "claude-08d8fe07b5": {
+        "last_write": 1798238111097,
+        "last_read": 1798238111122,
+        "writes": 2,
+        "reads": 4,
+        "worktree": "/w/0"
+      },
+      "claude-b2507f836a": {
+        "last_write": 0,
+        "last_read": 1798238111122,
+        "writes": 0,
+        "reads": 2,
+        "worktree": "/w/3"
+      },
+      "codex-08d8ff07b5": {
+        "last_write": 1798238111061,
+        "last_read": 1798238111122,
+        "writes": 1,
+        "reads": 4,
+        "worktree": "/w/1"
+      }
+    },
+    "file:/r2/server/migrations/0001.sql": {
+      "claude-08d8fc07b5": {
+        "last_write": 1798238111106,
+        "last_read": 1798238111126,
+        "writes": 1,
+        "reads": 3,
+        "worktree": "/w/2"
+      },
+      "claude-08d8fe07b5": {
+        "last_write": 1798238111121,
+        "last_read": 1798238111132,
+        "writes": 1,
+        "reads": 3,
+        "worktree": "/w/0"
+      },
+      "claude-b2507f836a": {
+        "last_write": 1798238111100,
+        "last_read": 0,
+        "writes": 1,
+        "reads": 0,
+        "worktree": "/w/3"
+      },
+      "codex-08d8ff07b5": {
+        "last_write": 0,
+        "last_read": 1798238111130,
+        "writes": 0,
+        "reads": 3,
+        "worktree": "/w/1"
+      }
+    },
+    "file:/r2/web/login.tsx": {
+      "claude-08d8fc07b5": {
+        "last_write": 1798238111103,
+        "last_read": 1798238111132,
+        "writes": 3,
+        "reads": 2,
+        "worktree": "/w/2"
+      },
+      "claude-08d8fe07b5": {
+        "last_write": 1798238111060,
+        "last_read": 1798238111121,
+        "writes": 1,
+        "reads": 4,
+        "worktree": "/w/0"
+      },
+      "claude-b2507f836a": {
+        "last_write": 1798238111104,
+        "last_read": 0,
+        "writes": 1,
+        "reads": 0,
+        "worktree": "/w/3"
+      },
+      "codex-08d8ff07b5": {
+        "last_write": 0,
+        "last_read": 1798238111117,
+        "writes": 0,
+        "reads": 4,
+        "worktree": "/w/1"
+      }
+    }
+  },
+  "files": {
+    "db:test": {
+      "/w/0": {
+        "hash": "h11",
+        "contract": "export function f0(x2)",
+        "exports": [
+          "export function f0(x2)"
+        ]
+      },
+      "/w/2": {
+        "hash": "",
+        "contract": "export function f0(x0)",
+        "exports": [
+          "export function f0(x0)"
+        ]
+      },
+      "/w/3": {
+        "hash": "h61",
+        "contract": "export function f0(x1);export function f1(x0)",
+        "exports": [
+          "export function f0(x1)",
+          "export function f1(x0)"
+        ]
+      }
+    },
+    "file:/r2/lib/api.ts": {
+      "/w/0": {
+        "hash": "h96",
+        "contract": "export function f0(x1)",
+        "exports": [
+          "export function f0(x1)"
+        ]
+      },
+      "/w/2": {
+        "hash": "h67",
+        "contract": "export function f0(x2);export function f1(x1)",
+        "exports": [
+          "export function f0(x2)",
+          "export function f1(x1)"
+        ]
+      }
+    },
+    "file:/r2/server/auth.ts": {
+      "/w/0": {
+        "hash": "h55",
+        "contract": "export function f0(x2);export function f1(x2)",
+        "exports": [
+          "export function f0(x2)",
+          "export function f1(x2)"
+        ]
+      },
+      "/w/2": {
+        "hash": "",
+        "contract": "export function f0(x1);export function f1(x2)",
+        "exports": [
+          "export function f0(x1)",
+          "export function f1(x2)"
+        ]
+      },
+      "/w/3": {
+        "hash": "h28",
+        "contract": "export function f0(x1);export function f1(x2)",
+        "exports": [
+          "export function f0(x1)",
+          "export function f1(x2)"
+        ]
+      }
+    },
+    "file:/r2/server/migrations/0001.sql": {
+      "/w/0": {
+        "hash": "h65",
+        "contract": "export function f0(x1);export function f1(x2)",
+        "exports": [
+          "export function f0(x1)",
+          "export function f1(x2)"
+        ]
+      },
+      "/w/2": {
+        "hash": "h67",
+        "contract": "export function f0(x0);export function f1(x0)",
+        "exports": [
+          "export function f0(x0)",
+          "export function f1(x0)"
+        ]
+      },
+      "/w/3": {
+        "hash": "h43",
+        "contract": "export function f0(x2);export function f1(x1)",
+        "exports": [
+          "export function f0(x2)",
+          "export function f1(x1)"
+        ]
+      }
+    },
+    "file:/r2/web/login.tsx": {
+      "/w/0": {
+        "hash": "h21",
+        "contract": "export function f0(x1);export function f1(x1)",
+        "exports": [
+          "export function f0(x1)",
+          "export function f1(x1)"
+        ]
+      },
+      "/w/2": {
+        "hash": "h6",
+        "contract": "export function f0(x0);export function f1(x2)",
+        "exports": [
+          "export function f0(x0)",
+          "export function f1(x2)"
+        ]
+      },
+      "/w/3": {
+        "hash": "h32",
+        "contract": "export function f0(x1)",
+        "exports": [
+          "export function f0(x1)"
+        ]
+      }
+    }
+  },
+  "notes": [
+    [
+      1798238111140,
+      "human",
+      "claude-08d8fe07b5",
+      "thanks"
+    ],
+    [
+      1798238111132,
+      "codex-08d8ff07b5",
+      "human",
+      "the login is done"
+    ],
+    [
+      1798238111131,
+      "claude-08d8fc07b5",
+      "claude-08d8fe07b5",
+      "ping 164"
+    ],
+    [
+      1798238111130,
+      "codex-08d8ff07b5",
+      "claude-08d8fe07b5",
+      "ping 161"
+    ],
+    [
+      1798238111129,
+      "codex-08d8ff07b5",
+      "claude-08d8fe07b5",
+      "ping 155"
+    ],
+    [
+      1798238111124,
+      "claude-08d8fc07b5",
+      "claude-08d8fe07b5",
+      "ping 137"
+    ],
+    [
+      1798238111116,
+      "claude-b2507f836a",
+      "claude-08d8fe07b5",
+      "ping 110"
+    ],
+    [
+      1798238111115,
+      "claude-b2507f836a",
+      "claude-08d8fe07b5",
+      "ping 106"
+    ],
+    [
+      1798238111112,
+      "claude-08d8fc07b5",
+      "claude-08d8fe07b5",
+      "ping 98"
+    ],
+    [
+      1798238111107,
+      "claude-08d8fe07b5",
+      "claude-08d8fe07b5",
+      "ping 80"
+    ],
+    [
+      1798238111096,
+      "claude-08d8fe07b5",
+      "claude-08d8fe07b5",
+      "ping 40"
+    ],
+    [
+      1798238111059,
+      "codex-08d8ff07b5",
+      "claude-08d8fe07b5",
+      "ping 21"
+    ],
+    [
+      1798238110952,
+      "claude-08d8fc07b5",
+      "claude-08d8fe07b5",
+      "ping 7"
+    ],
+    [
+      1798238110950,
+      "claude-08d8fc07b5",
+      "claude-08d8fe07b5",
+      "ping 2"
+    ]
+  ],
+  "questions": {
+    "321": {
+      "agent": "codex-08d8ff07b5",
+      "text": "the login is done",
+      "ts": 1798238111132,
+      "report": true
+    }
+  },
+  "contract_changes": {
+    "db:test": {
+      "agent": "claude-08d8fe07b5",
+      "worktree": "/w/0",
+      "ts": 1798238111129,
+      "seq": 303,
+      "removed": [
+        "export function f0(x0)"
+      ],
+      "added": [
+        "export function f0(x1)"
+      ],
+      "contract": "export function f0(x1)",
+      "exports": [
+        "export function f0(x1)"
+      ],
+      "notified": [
+        "codex-08d8ff07b5"
+      ],
+      "first": 78,
+      "branch": "",
+      "since": {
+        "export function f0(x0)": 78,
+        "export function f0(x1)": 303
+      },
+      "told": {
+        "codex-08d8ff07b5": 78
+      }
+    },
+    "file:/r2/lib/api.ts": {
+      "agent": "codex-08d8ff07b5",
+      "worktree": "/w/1",
+      "ts": 1798238111124,
+      "seq": 272,
+      "removed": [
+        "export function f0(x0)"
+      ],
+      "added": [
+        "export function f0(x2)"
+      ],
+      "contract": "export function f0(x2)",
+      "exports": [
+        "export function f0(x2)"
+      ],
+      "notified": [
+        "claude-08d8fc07b5",
+        "claude-08d8fe07b5"
+      ],
+      "first": 185,
+      "branch": "",
+      "since": {
+        "export function f0(x0)": 185,
+        "export function f0(x2)": 185
+      },
+      "told": {
+        "claude-08d8fc07b5": 272,
+        "claude-08d8fe07b5": 272
+      }
+    },
+    "file:/r2/server/auth.ts": {
+      "agent": "claude-08d8fc07b5",
+      "worktree": "/w/2",
+      "ts": 1798238111127,
+      "seq": 291,
+      "removed": [
+        "export function f0(x0)"
+      ],
+      "added": [
+        "export function f0(x1)",
+        "export function f1(x2)"
+      ],
+      "contract": "export function f0(x1);export function f1(x2)",
+      "exports": [
+        "export function f0(x1)",
+        "export function f1(x2)"
+      ],
+      "notified": [
+        "codex-08d8ff07b5"
+      ],
+      "first": 291,
+      "branch": "",
+      "since": {
+        "export function f0(x0)": 291,
+        "export function f0(x1)": 291,
+        "export function f1(x2)": 291
+      },
+      "told": {
+        "codex-08d8ff07b5": 291
+      }
+    },
+    "file:/r2/server/migrations/0001.sql": {
+      "agent": "claude-08d8fc07b5",
+      "worktree": "/w/2",
+      "ts": 1798238111126,
+      "seq": 288,
+      "removed": [
+        "export function f0(x0)"
+      ],
+      "added": [
+        "export function f0(x0)",
+        "export function f1(x0)"
+      ],
+      "contract": "export function f0(x0);export function f1(x0)",
+      "exports": [
+        "export function f0(x0)",
+        "export function f1(x0)"
+      ],
+      "notified": [],
+      "first": 288,
+      "branch": "",
+      "since": {
+        "export function f0(x0)": 288,
+        "export function f1(x0)": 288
+      },
+      "told": {}
+    }
+  },
+  "other_changes": {
+    "db:test": [
+      {
+        "agent": "claude-08d8fc07b5",
+        "worktree": "/w/2",
+        "ts": 1798238110991,
+        "seq": 33,
+        "removed": [],
+        "added": [],
+        "contract": "export function f0(x0)",
+        "exports": [],
+        "notified": [],
+        "first": 28,
+        "branch": "",
+        "since": {},
+        "undone": {
+          "export function f0(x0)": {
+            "from": 28,
+            "to": 33,
+            "back": false
+          }
+        },
+        "told": {}
+      },
+      {
+        "agent": "codex-08d8ff07b5",
+        "worktree": "/w/1",
+        "ts": 1798238111100,
+        "seq": 99,
+        "removed": [
+          "export function f0(x0)"
+        ],
+        "added": [
+          "export function f0(x1)",
+          "export function f1(x0)"
+        ],
+        "contract": "export function f0(x1);export function f1(x0)",
+        "exports": [],
+        "notified": [
+          "claude-08d8fe07b5",
+          "claude-b2507f836a"
+        ],
+        "first": 99,
+        "branch": "",
+        "since": {
+          "export function f0(x0)": 99,
+          "export function f0(x1)": 99,
+          "export function f1(x0)": 99
+        },
+        "told": {
+          "claude-08d8fe07b5": 99,
+          "claude-b2507f836a": 99
+        }
+      },
+      {
+        "agent": "claude-b2507f836a",
+        "worktree": "/w/3",
+        "ts": 1798238111128,
+        "seq": 295,
+        "removed": [
+          "export function f0(x0)"
+        ],
+        "added": [
+          "export function f0(x1)",
+          "export function f1(x0)"
+        ],
+        "contract": "export function f0(x1);export function f1(x0)",
+        "exports": [],
+        "notified": [],
+        "first": 242,
+        "branch": "",
+        "since": {
+          "export function f0(x0)": 242,
+          "export function f0(x1)": 242,
+          "export function f1(x0)": 295
+        },
+        "told": {}
+      }
+    ],
+    "file:/r2/server/auth.ts": [
+      {
+        "agent": "claude-b2507f836a",
+        "worktree": "/w/3",
+        "ts": 1798238111108,
+        "seq": 166,
+        "removed": [
+          "export function f0(x0)"
+        ],
+        "added": [
+          "export function f0(x0)",
+          "export function f1(x1)"
+        ],
+        "contract": "export function f0(x0);export function f1(x1)",
+        "exports": [],
+        "notified": [],
+        "first": 166,
+        "branch": "",
+        "since": {
+          "export function f0(x0)": 166,
+          "export function f1(x1)": 166
+        },
+        "told": {}
+      },
+      {
+        "agent": "claude-08d8fe07b5",
+        "worktree": "/w/0",
+        "ts": 1798238111115,
+        "seq": 212,
+        "removed": [
+          "export function f0(x0)"
+        ],
+        "added": [
+          "export function f0(x0)"
+        ],
+        "contract": "export function f0(x0)",
+        "exports": [],
+        "notified": [],
+        "first": 212,
+        "branch": "",
+        "since": {
+          "export function f0(x0)": 212
+        },
+        "told": {}
+      },
+      {
+        "agent": "codex-08d8ff07b5",
+        "worktree": "/w/1",
+        "ts": 1798238111116,
+        "seq": 213,
+        "removed": [
+          "export function f0(x0)"
+        ],
+        "added": [
+          "export function f0(x1)",
+          "export function f1(x2)"
+        ],
+        "contract": "export function f0(x1);export function f1(x2)",
+        "exports": [],
+        "notified": [
+          "claude-08d8fc07b5",
+          "claude-08d8fe07b5"
+        ],
+        "first": 213,
+        "branch": "",
+        "since": {
+          "export function f0(x0)": 213,
+          "export function f0(x1)": 213,
+          "export function f1(x2)": 213
+        },
+        "told": {
+          "claude-08d8fc07b5": 213,
+          "claude-08d8fe07b5": 213
+        }
+      }
+    ],
+    "file:/r2/server/migrations/0001.sql": [
+      {
+        "agent": "codex-08d8ff07b5",
+        "worktree": "/w/1",
+        "ts": 1798238111118,
+        "seq": 226,
+        "removed": [
+          "export function f0(x0)"
+        ],
+        "added": [
+          "export function f0(x2)",
+          "export function f1(x0)"
+        ],
+        "contract": "export function f0(x2);export function f1(x0)",
+        "exports": [],
+        "notified": [
+          "claude-08d8fc07b5",
+          "claude-08d8fe07b5",
+          "claude-b2507f836a"
+        ],
+        "first": 41,
+        "branch": "",
+        "since": {
+          "export function f0(x0)": 41,
+          "export function f0(x2)": 226,
+          "export function f1(x0)": 226
+        },
+        "undone": {
+          "export function f0(x0)": {
+            "from": 41,
+            "to": 226,
+            "back": false
+          }
+        },
+        "told": {
+          "claude-08d8fc07b5": 226,
+          "claude-08d8fe07b5": 226,
+          "claude-b2507f836a": 226
+        }
+      },
+      {
+        "agent": "claude-b2507f836a",
+        "worktree": "/w/3",
+        "ts": 1798238111126,
+        "seq": 283,
+        "removed": [
+          "export function f0(x0)"
+        ],
+        "added": [
+          "export function f0(x2)",
+          "export function f1(x1)"
+        ],
+        "contract": "export function f0(x2);export function f1(x1)",
+        "exports": [],
+        "notified": [
+          "claude-08d8fc07b5",
+          "codex-08d8ff07b5"
+        ],
+        "first": 283,
+        "branch": "",
+        "since": {
+          "export function f0(x0)": 283,
+          "export function f0(x2)": 283,
+          "export function f1(x1)": 283
+        },
+        "told": {
+          "claude-08d8fc07b5": 283,
+          "codex-08d8ff07b5": 283
+        }
+      }
+    ]
+  },
+  "recalls": {
+    "r1": {
+      "id": "r1",
+      "resource": "file:/r/server/auth.ts",
+      "name": "Store.get",
+      "line": 12,
+      "why": "it retries what must not be",
+      "by": "human",
+      "created": 1798238111132,
+      "print": {
+        "scheme": 1,
+        "tokens": 80,
+        "exact": "0a",
+        "shape": "0b",
+        "sketch": [
+          1,
+          2,
+          3
+        ]
+      },
+      "closed": {
+        "by": "human",
+        "at": 1798238111141,
+        "note": "repaired"
+      },
+      "told": {
+        "codex-08d8ff07b5": [
+          {
+            "recall": "r1",
+            "worktree": "/w/1",
+            "file": "file:/r/web/login.tsx",
+            "name": "submit",
+            "how": "uses",
+            "of": "Copy.get",
+            "shape": "0c"
+          }
+        ]
+      }
+    }
+  },
+  "snoozed": {
+    "x17": 1798241711132
+  },
+  "renamed": {
+    "/r": "/r2"
+  }
+}

@@ -15,6 +15,8 @@ const PAGES: &[(&str, &str, &str)] = &[
     ("pricing", "Start", include_str!("../docs/pricing.md")),
     ("agents", "Use", include_str!("../docs/agents.md")),
     ("operator", "Use", include_str!("../docs/operator.md")),
+    ("recall", "Use", include_str!("../docs/recall.md")),
+    ("land", "Use", include_str!("../docs/land.md")),
     ("dashboard", "Use", include_str!("../docs/dashboard.md")),
     ("use-case-four-agents", "Field tests", include_str!("../docs/use-case-four-agents.md")),
     ("case-fifty-agents", "Field tests", include_str!("../docs/case-fifty-agents.md")),
@@ -182,6 +184,17 @@ mod tests {
             for link in html.split("href=\"/docs/").skip(1) {
                 let page = link.split(['"', '#', '?']).next().unwrap_or("").trim_end_matches(".md");
                 assert!(PAGES.iter().any(|(slug, ..)| *slug == page), "{name} links to /docs/{page}");
+            }
+        }
+    }
+
+    /// A page that is not in `PAGES` is linked to on GitHub's main, where a new one is not before the release.
+    #[test]
+    fn every_page_of_the_docs_folder_is_served() {
+        for f in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/docs")).unwrap() {
+            let name = f.unwrap().file_name().into_string().unwrap();
+            if let Some(slug) = name.strip_suffix(".md") {
+                assert!(PAGES.iter().any(|(s, ..)| *s == slug), "docs/{name} is not in PAGES");
             }
         }
     }
