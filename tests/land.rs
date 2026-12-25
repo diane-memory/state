@@ -1,0 +1,261 @@
+//! `state land` with real git and real processes: no daemon runs here.
+#![cfg(unix)]
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+#[path = "../src/scratch.rs"]
+mod scratch;
+
+/// One repository whose `main` nobody has checked out, and a worktree for each of `who`.
+struct Shop(PathBuf);
+
+impl Shop {
+    fn new(name: &str, who: &[&str]) -> Shop {
+        let s = Shop(std::fs::canonicalize(scratch::dir(&format!("land-{name}"))).unwrap());
+        std::fs::create_dir_all(s.0.join("repo")).unwrap();
+        s.put("repo", "shop.py", "def grouper(items, n):\n    return items\n\n\ndef total(items):\n    return sum(items)\n");
+        s.put("repo", "more.py", "def other():\n    return 1\n");
+        s.sh("repo", "git init -q -b main && git add . && git commit -qm init && git checkout -q --detach");
+        for w in who {
+            s.sh("repo", &format!("git worktree add -q ../{w} -b {w} main"));
+        }
+        s
+    }
+
+    fn dir(&self, w: &str) -> PathBuf {
+        self.0.join(w)
+    }
+
+    fn put(&self, w: &str, file: &str, text: &str) {
+        std::fs::write(self.dir(w).join(file), text).unwrap();
+    }
+
+    fn env(&self, c: &mut Command, w: &str) {
+        c.current_dir(self.dir(w)).env_clear().env("PATH", "/usr/bin:/bin").env("HOME", &self.0);
+        c.envs([("GIT_AUTHOR_NAME", w), ("GIT_AUTHOR_EMAIL", "t@t"), ("GIT_COMMITTER_NAME", w), ("GIT_COMMITTER_EMAIL", "t@t")]);
+    }
+
+    fn sh(&self, w: &str, line: &str) -> String {
+        let mut c = Command::new("bash");
+        self.env(c.args(["-c", line]), w);
+        let out = c.output().unwrap();
+        assert!(out.status.success(), "{line}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn commit(&self, w: &str, file: &str, text: &str) {
+        self.put(w, file, text);
+        self.sh(w, &format!("git add -A && git commit -qm '{w}: {file}'"));
+    }
+
+    fn land(&self, w: &str, args: &[&str]) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_state"));
+        self.env(c.arg("land").args(args), w);
+        c.stdin(Stdio::null());
+        c
+    }
+
+    /// Whether it landed, and what it said.
+    fn lands(&self, w: &str, args: &[&str]) -> (bool, String) {
+        said(self.land(w, args).output().unwrap())
+    }
+
+    fn main(&self) -> String {
+        self.sh("repo", "git rev-parse main")
+    }
+}
+
+fn said(o: Output) -> (bool, String) {
+    (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)).trim().to_string())
+}
+
+const RUNS: &str = "echo ran >> ../runs; test ! -e fail";
+
+fn runs(s: &Shop) -> usize {
+    std::fs::read_to_string(s.0.join("runs")).unwrap_or_default().lines().count()
+}
+
+#[test]
+fn twenty_branches_land_at_once() {
+    let who: Vec<String> = (0..20).map(|i| format!("w{i}")).collect();
+    let s = Shop::new("twenty", &who.iter().map(String::as_str).collect::<Vec<_>>());
+    for (i, w) in who.iter().enumerate() {
+        // every fifth uses what the first one changes
+        let text = if i > 0 && i % 5 == 0 { format!("from shop import grouper\n\n\ndef use{i}(a):\n    return grouper(a, 1)\n") } else { format!("def new{i}(a):\n    return a\n") };
+        s.commit(w, &format!("f{i}.py"), &text);
+    }
+    s.commit("w0", "shop.py", "def grouper(items, n, strict):\n    return items\n\n\ndef total(items):\n    return sum(items)\n");
+    let running: Vec<_> = who.iter().map(|w| s.land(w, &["--check", RUNS]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()).collect();
+    for (w, p) in who.iter().zip(running) {
+        let (ok, text) = said(p.wait_with_output().unwrap());
+        assert!(ok && text.contains("Landed: main is now "), "{w}: {text}");
+    }
+    // nothing is lost, and each state of main has the one before it
+    for (i, w) in who.iter().enumerate() {
+        assert_eq!(s.sh("repo", &format!("git cat-file -t main:f{i}.py")), "blob");
+        s.sh("repo", &format!("git merge-base --is-ancestor {w} main"));
+    }
+    let states = s.sh("repo", "git reflog show --format=%H main");
+    let states: Vec<&str> = states.lines().collect();
+    assert_eq!(states.len(), 21, "one move each: {states:?}");
+    for two in states.windows(2) {
+        s.sh("repo", &format!("git merge-base --is-ancestor {} {}", two[1], two[0]));
+    }
+    // nobody had seen any of them pass: each was checked once, and again only who uses what w0 changed
+    assert!((20..=28).contains(&runs(&s)), "{} checks", runs(&s));
+}
+
+#[test]
+fn what_landed_decides_whether_it_is_checked_again() {
+    let s = Shop::new("light", &["ana", "ben", "cleo"]);
+    s.commit("ben", "report.py", "from shop import grouper\n\n\ndef columns(a):\n    return grouper(a, 3)\n");
+    // while ben's check runs, others land
+    s.commit("ana", "more.py", "def other():\n    return 2\n");
+    let state = env!("CARGO_BIN_EXE_state");
+    let (ok, text) = s.lands("ben", &["--check", &format!("{RUNS} && if [ ! -e ../once ]; then touch ../once; cd ../ana && {state} land --check true; fi")]);
+    assert!(ok && text.contains("State did not see this work of yours pass the check.") && text.ends_with("1 commit landed on main since your check. None of it alters what your branch changed or uses, so it was not checked again."), "{text}");
+    assert_eq!(runs(&s), 1);
+    // and one that concerns the next
+    s.commit("cleo", "sheet.py", "from shop import grouper\n\n\ndef rows(a):\n    return grouper(a, 5)\n");
+    s.commit("ana", "shop.py", "def grouper(items, n, strict):\n    return items\n\n\ndef total(items):\n    return sum(items)\n");
+    std::fs::remove_file(s.0.join("once")).unwrap();
+    let (ok, text) = s.lands("cleo", &["--check", &format!("{RUNS} && if [ ! -e ../once ]; then touch ../once; cd ../ana && {state} land --check true; fi")]);
+    assert!(ok && text.contains("\"ana: shop.py\") changed grouper(); your rows() uses it.") && text.ends_with("The check passed on the merged state."), "{text}");
+    assert_eq!(runs(&s), 3);
+    assert_eq!(s.lands("cleo", &[]), (false, "main has all of this branch already: there is nothing to land.".into()));
+}
+
+#[test]
+fn a_conflict_is_left_open_and_owes_a_check() {
+    let s = Shop::new("conflict", &["ana", "ben"]);
+    s.commit("ana", "more.py", "def other():\n    return 2\n");
+    s.commit("ben", "more.py", "def other():\n    return 3\n");
+    assert!(s.lands("ana", &["--check", "true"]).0);
+    let main = s.main();
+    let (ok, text) = s.lands("ben", &["--check", RUNS]);
+    assert!(!ok && text.contains("conflicts in more.py. The merge is open in this folder"), "{text}");
+    assert!(s.lands("ben", &[]).1.starts_with("A merge or a rebase is open here."));
+    s.commit("ben", "more.py", "def other():\n    return 5\n");
+    assert_eq!((s.main(), runs(&s)), (main, 0));
+    let (ok, text) = s.lands("ben", &[]);
+    assert!(!ok && text.contains("a conflict was solved by hand") && text.contains("State knows no check for it. Nothing was moved") && text.contains("git config state.check CMD"), "{text}");
+    s.sh("ben", &format!("git config state.check '{RUNS}'"));
+    let (ok, text) = s.lands("ben", &[]);
+    assert!(ok && text.contains("(from git config state.check)"), "{text}");
+    assert_eq!(runs(&s), 1);
+}
+
+#[test]
+fn a_check_that_fails_moves_nothing_and_is_owed() {
+    let s = Shop::new("fails", &["ben"]);
+    s.commit("ben", "report.py", "def report(a):\n    return a\n");
+    let main = s.main();
+    let (ok, text) = s.lands("ben", &["--check", "for i in $(seq 3000); do echo line $i; done; echo 'E: 1 failed' >&2; exit 3"]);
+    assert!(!ok && text.contains("Nothing was moved. Your branch has the merge: repair it, commit") && text.ends_with("line 3000\nE: 1 failed") && !text.contains("line 1000\n"), "{text}");
+    // without a check that anybody knows it would land; it owes one
+    let (ok, text) = s.lands("ben", &[]);
+    assert!(!ok && text.contains("it failed here before"), "{text}");
+    assert_eq!(s.main(), main);
+    s.commit("ben", "report.py", "def report(a):\n    return [a]\n");
+    let (ok, text) = s.lands("ben", &["--check", RUNS]);
+    assert!(ok, "{text}");
+    s.commit("ben", "report.py", "def report(a):\n    return [a, a]\n");
+    let (ok, text) = s.lands("ben", &[]);
+    assert!(ok && text.ends_with("Nothing else had landed since your branch began. State knows of no check here (--check, or git config state.check)."), "{text}");
+}
+
+/// Who dies while it holds the lock, or while its check runs, is in nobody's way.
+#[test]
+fn a_killed_process_leaves_no_lock() {
+    let s = Shop::new("killed", &["ana", "ben"]);
+    s.commit("ana", "a.py", "def a():\n    return 1\n");
+    s.commit("ben", "b.py", "def b():\n    return 1\n");
+    // (a hook of git's holds the merge up, and so the lock)
+    s.sh("repo", "git commit -q --allow-empty -m on && git push -q . HEAD:main");
+    let hook = s.dir("repo").join(".git/hooks/pre-merge-commit");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\n[ -e ../held ] && exit 0\ntouch ../held\nexec sleep 5\n").unwrap();
+    s.sh("repo", "chmod +x .git/hooks/pre-merge-commit");
+    let mut held = s.land("ana", &["--check", "true"]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    wait(|| s.0.join("held").exists());
+    let mut waits = s.land("ben", &["--check", "true"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(waits.try_wait().unwrap().is_none(), "one at a time");
+    held.kill().unwrap();
+    held.wait().unwrap();
+    let (ok, text) = said(waits.wait_with_output().unwrap());
+    assert!(ok, "{text}");
+    s.sh("repo", "git merge-base --is-ancestor ben main");
+}
+
+fn wait(what: impl Fn() -> bool) {
+    let t = Instant::now();
+    while !what() {
+        assert!(t.elapsed() < Duration::from_secs(60), "it did not happen");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_target_that_is_checked_out_somewhere_is_not_moved_under_anybodys_feet() {
+    let s = Shop::new("checked-out", &["ben"]);
+    s.sh("repo", "git checkout -q main");
+    s.commit("ben", "b.py", "def b():\n    return 1\n");
+    let main = s.main();
+    let (ok, text) = s.lands("ben", &["--check", "true"]);
+    assert!(!ok && text.contains(&format!("main is checked out in {}", s.dir("repo").display())) && text.contains("checkout --detach") && text.contains("--update-folder"), "{text}");
+    s.put("repo", "more.py", "def other():\n    return 9\n");
+    let (ok, text) = s.lands("ben", &["--check", "true", "--update-folder"]);
+    assert!(!ok && text.contains("with changes that are not committed"), "{text}");
+    assert_eq!(s.main(), main);
+    s.sh("repo", "git checkout -q more.py");
+    let (ok, text) = s.lands("ben", &["--check", "true", "--update-folder"]);
+    assert!(ok, "{text}");
+    assert_eq!((s.main() == main, s.sh("repo", "git status --porcelain"), Path::new(&s.dir("repo").join("b.py")).exists()), (false, String::new(), true));
+}
+
+#[test]
+fn what_is_not_ready_is_refused() {
+    let s = Shop::new("not-ready", &["ben"]);
+    let no = |args: &[&str], why: &str| {
+        let (ok, text) = s.lands("ben", args);
+        assert!(!ok && text.contains(why), "{args:?}: {text}");
+    };
+    no(&[], "there is nothing to land");
+    s.put("ben", "more.py", "x = 1\n");
+    no(&[], "Not committed yet: more.py. Commit your work first");
+    s.sh("ben", "git commit -qam x");
+    no(&["--into", "ben"], "This folder is on ben itself");
+    no(&["--into", "dev"], "There is no branch dev here");
+    s.sh("ben", "git checkout -q --detach");
+    no(&[], "No branch is checked out here");
+}
+
+/// Two machines and a remote: whoever comes second fetches, looks at what came, and goes round again.
+#[test]
+fn two_clones_land_on_a_remote() {
+    let s = Shop::new("remote", &[]);
+    s.sh("repo", "git clone -q --bare . ../origin.git && git clone -q ../origin.git ../ana && git clone -q ../origin.git ../ben");
+    for w in ["ana", "ben"] {
+        s.sh(w, &format!("git checkout -q -b {w}"));
+        s.commit(w, &format!("{w}.py"), &format!("def {w}():\n    return 1\n"));
+    }
+    let (ok, text) = s.lands("ana", &["--check", RUNS, "--push"]);
+    assert!(ok && text.contains(", also at origin. "), "{text}");
+    // ben's clone knows nothing of that yet
+    let running: Vec<_> = ["ben"].iter().map(|w| s.land(w, &["--check", RUNS, "--push"]).output().unwrap()).collect();
+    assert!(running.into_iter().all(|o| said(o).0));
+    for w in ["ana", "ben"] {
+        s.sh("origin.git", &format!("git cat-file -e main:{w}.py"));
+    }
+    assert_eq!(s.sh("ben", "git rev-parse main"), s.sh("origin.git", "git rev-parse main"));
+    // without --push the way is not to land on a main that is behind
+    s.commit("ana", "two.py", "def two():\n    return 1\n");
+    s.sh("ana", "git fetch -q");
+    let (ok, text) = s.lands("ana", &["--check", RUNS]);
+    assert!(!ok && text.contains("To land there: add --push"), "{text}");
+    assert!(s.lands("ana", &["--check", RUNS, "--push"]).0);
+    assert_eq!(s.sh("ana", "git rev-parse main"), s.sh("origin.git", "git rev-parse main"));
+}

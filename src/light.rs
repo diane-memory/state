@@ -1,31 +1,32 @@
-//! The green light. An agent that brings its branch onto `main` checks the merged state, finds that main
-//! has moved meanwhile, and merges and checks again. What it lacks is the answer to one question: does
-//! what landed since its last check concern its work? When a step merged, pulled or rebased, or a push was
-//! refused, State holds what came from the others against what the branch has of its own (`judge.rs`) and
-//! says one line: which name meets, or that none does.
+//! What came in with a merge, and the way onto a branch that moves. Many agents bring their work onto one
+//! `main`: each checks the merged state, finds that main has moved meanwhile, and merges and checks again.
+//! What they lack is the answer to one question: does what landed since the last check concern my work?
+//! `judge.rs` answers it, by names. `state land` (`land.rs`) acts on it: agents told that they may leave
+//! out a check do not, but a command that decides that itself is used.
 //!
-//! Git has both sides on the machine where this happens, so nothing of it is recorded or sent. It runs
-//! beside the hook, which waits for it a moment (`WAIT`); later than that it goes with the next step.
+//! Here is what an agent hears of it with its steps: a name that meets when it brought others' work in, and
+//! at a refused push that there is `state land`. Git has all of this on the machine where it happens, so nothing
+//! of it is recorded or sent. It runs beside the hook, which waits for it a moment (`WAIT`); later than that
+//! it goes with the next step.
 
-mod judge;
+pub mod judge;
 mod kinds;
-mod moves;
-mod passed;
+pub mod moves;
+pub mod passed;
+pub mod tell;
 #[cfg(test)]
 mod tests;
 
 use crate::broken::Outcome;
 use crate::engine::Engine;
-use crate::git::{git, git_busy, short_sha};
+use crate::git::{base_branch, git, git_busy};
 use crate::model::*;
-use crate::overlap::ago;
 use crate::replies::{first, plural};
-use crate::words::{name, quote_to};
-use judge::{altered_by, judge, Change, How, Meeting, Verdict};
+use crate::words::name;
+use judge::{judge, Change, Verdict};
 use moves::{Line, Move, What};
-use passed::Passed;
+use passed::{Check, Known, Passed};
 use serde_json::Value;
-use std::collections::BTreeSet;
 use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -47,17 +48,17 @@ pub struct Seat {
     seen: Option<u64>,
     /// its checks that passed, the last one last
     passed: Vec<Passed>,
-    /// others' work came in from here (`main`, `origin/main`), and the branch is not on it yet
-    landing: Option<String>,
+    /// the widest check that passed here
+    check: Option<Check>,
 }
 
 /// `STATE_LIGHT=off` for a machine.
-fn off() -> bool {
+pub fn off() -> bool {
     std::env::var("STATE_LIGHT").is_ok_and(|v| matches!(v.to_ascii_lowercase().as_str(), "off" | "0" | "false" | "no"))
 }
 
 /// `git config state.light off` for a project.
-fn off_here(root: &str) -> bool {
+pub fn off_here(root: &str) -> bool {
     git(root, &["config", "--type=bool", "--get", "state.light"]).is_some_and(|v| v.trim() == "false")
 }
 
@@ -69,8 +70,10 @@ fn seat(engine: &Engine, place: &str) -> Arc<Mutex<Seat>> {
     live.lights.entry(place.to_string()).or_default().clone()
 }
 
-/// A command is about to run in these worktrees: what their reflogs say from here on is new.
-pub fn watch(engine: &Engine, places: &[String]) {
+/// A command is about to run in these worktrees: what their reflogs say from here on is new. When it is
+/// `state land`, it finds beside the reflog which checks State saw pass: its shell may not reach this
+/// daemon (many agents' shells have no network), and their files it does.
+pub fn watch(engine: &Engine, places: &[String], command: &str) {
     if engine.remote || off() {
         return;
     }
@@ -78,8 +81,12 @@ pub fn watch(engine: &Engine, places: &[String]) {
         let seat = seat(engine, place);
         // (busy: a look is under way there, and knows where it began)
         let Ok(mut seat) = seat.try_lock() else { continue };
+        let root = engine.real(place);
         if seat.seen.is_none() {
-            seat.seen = moves::length(&engine.real(place));
+            seat.seen = moves::length(&root);
+        }
+        if command.contains("land") && moves::lands(command) {
+            Known { check: seat.check.clone(), passed: seat.passed.clone() }.leave(&root, Known::SEEN);
         }
     }
 }
@@ -113,7 +120,7 @@ pub fn after(engine: &Arc<Engine>, step: &Step) {
         let checked = step.checked.filter(|o| o.at.toplevel == *place);
         let seat = seat(engine, place);
         // (busy: a look is under way there)
-        let (moved, landing) = seat.try_lock().map_or((true, true), |s| (s.seen.is_some_and(|was| was != length), s.landing.is_some()));
+        let moved = seat.try_lock().map_or(true, |s| s.seen.is_some_and(|was| was != length));
         let pushes = step.command.contains("push");
         if !moved && !pushes && checked.is_none() {
             continue;
@@ -133,7 +140,7 @@ pub fn after(engine: &Arc<Engine>, step: &Step) {
             }
             let _ = done.send(());
         });
-        if began.is_ok() && !step.hold && (moved || pushes || landing) {
+        if began.is_ok() && !step.hold && (moved || pushes) {
             waits.push(wait);
         }
     }
@@ -142,9 +149,6 @@ pub fn after(engine: &Arc<Engine>, step: &Step) {
         let _ = wait.recv_timeout(until.saturating_duration_since(std::time::Instant::now()));
     }
 }
-
-/// A commit and the files it changed.
-type Commit = (String, BTreeSet<String>);
 
 struct Job {
     engine: Arc<Engine>,
@@ -156,24 +160,12 @@ struct Job {
     checked: Option<Outcome>,
 }
 
-/// What came in, or is on the branch that a push goes to.
+/// What came in: the commit whose history was merged, what it is called (`main`), and whether the branch is
+/// on it already.
 struct Landed {
     tip: String,
-    /// what it is called: `main`
     of: String,
-    how: Landing,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Landing {
-    /// it is merged here, and not pushed yet
-    Merged,
-    /// a push was refused for it
-    Refused,
-    /// it came there while the branch, which had merged it before, was checked: a push would be refused
-    Moved,
-    /// the branch is on it already
-    Done,
+    done: bool,
 }
 
 impl Job {
@@ -193,102 +185,118 @@ impl Job {
         let came = moves::since(&self.root, began);
         let head = self.sha("HEAD")?;
         if let Some(o) = &self.checked {
-            if o.ok {
-                let p = passed::passed(&self.root, &o.here, o.ts, &self.line, &came, &head, began, length);
-                // (the same command once more takes the place of the one before)
-                seat.passed.retain(|q| p.is_none() || q.command != o.here);
-                seat.passed.extend(p);
-                let more = seat.passed.len().saturating_sub(KEPT);
-                seat.passed.drain(..more);
-            } else {
-                seat.passed.clear();
-            }
+            self.remember(o, seat, &came, &head, began, length);
         }
-        let others = came.iter().any(|m| matches!(m.what, What::Came { .. } | What::ByHand { .. }));
-        let checked = self.checked.as_ref().is_some_and(|o| o.ok) && seat.landing.is_some();
-        // (while a conflict is open nobody pushes)
-        if !others && !checked && self.line.pushes.is_empty() && !self.refused || git_busy(&self.root) || off_here(&self.root) {
+        // (`state land` said itself what there was to say; while a conflict is open nobody pushes)
+        if self.line.lands || git_busy(&self.root) {
             return None;
         }
-        let landed = self.landed(&came, &head, &mut seat.landing)?;
-        let check = passed::best(&self.root, &seat.passed);
+        let others = came.iter().any(|m| matches!(m.what, What::Came { .. } | What::ByHand { .. }));
+        if !others && self.line.pushes.is_empty() && !self.refused || off_here(&self.root) {
+            return None;
+        }
+        let (refused, done) = self.pushed(&head, seat.check.as_ref());
+        if refused.is_some() {
+            return refused.map(|line| ("high", line));
+        }
+        let landed = self.landed(&came, done)?;
         // what the branch has seen: at its last check, or before this step
-        let first = came.iter().find(|m| matches!(m.what, What::Came { .. } | What::ByHand { .. }));
-        let seen = check.map(|p| p.commit.as_str()).or(first.map(|m| m.from.as_str())).unwrap_or(&head);
-        let from = self.base(seen, &landed.tip)?;
+        let check = passed::seen(&self.root, &seat.passed);
+        let before = came.iter().find(|m| matches!(m.what, What::Came { .. } | What::ByHand { .. }))?.from.as_str();
+        let from = self.base(check.as_deref().unwrap_or(before), &landed.tip)?;
         if from == landed.tip {
             return None;
         }
         let mine_from = self.base(&head, &landed.tip)?;
-        let to = (landed.how != Landing::Merged).then_some(head.as_str());
-        let mine = Change { from: &mine_from, to };
+        let mine = Change { from: &mine_from, to: landed.done.then_some(head.as_str()) };
         // (a branch without work of its own has nothing that could meet)
         if judge::raw(&self.root, mine)?.is_empty() {
             return None;
         }
         let verdict = judge(&self.root, Change { from: &from, to: Some(&landed.tip) }, mine);
-        let by_hand = came.iter().any(|m| matches!(m.what, What::ByHand { .. }));
-        if verdict == Verdict::Clear && (by_hand && check.is_none() || landed.how == Landing::Done) || verdict == Verdict::Unsure(None) {
+        if verdict == Verdict::Unsure(None) {
             return None;
         }
+        let commits = tell::commits(&self.root, &from, &landed.tip);
+        let why = tell::concern(&self.root, &verdict, &commits, |sha| self.branch(sha, &landed.of))?;
         // (what came before this step was told then)
-        let new = self.base(first.map(|m| m.from.as_str()).unwrap_or(&head), &landed.tip)?;
-        let commits = self.commits(&from, &landed.tip);
-        let new = if new == from { commits.clone() } else { self.commits(&new, &landed.tip) };
-        Some(self.say(&landed, &commits, &new, verdict, check))
+        let new = self.base(before, &landed.tip).filter(|new| *new != from).map(|new| tell::commits(&self.root, &new, &landed.tip)).unwrap_or(commits);
+        let run = if landed.done { "Your push went through: run the check on it now." } else { "Run the check on the merged state before you push." };
+        Some(("warn", format!("{} brought {}. {why} {run}", name(&landed.of, 60), self.count(&new, &landed.of))))
     }
 
-    /// What the step brought or ran into; None: nothing that is here. `landing`: where others' work came
-    /// from last, kept from step to step until the branch is there.
-    fn landed(&self, came: &[Move], head: &str, landing: &mut Option<String>) -> Option<Landed> {
-        let contains = |a: &str, b: &str| self.base(a, b).as_deref() == Some(b);
-        let base = || crate::git::base_branch(&self.root);
+    /// A check has run: which work passed it.
+    fn remember(&self, o: &Outcome, seat: &mut Seat, came: &[Move], head: &str, began: u64, length: u64) {
+        if !o.ok {
+            seat.passed.clear();
+            return;
+        }
+        let p = passed::passed(&self.root, &o.here, o.ts, &self.line, came, head, began, length);
+        // (the same command once more takes the place of the one before)
+        seat.passed.retain(|q| p.is_none() || q.command != o.here);
+        seat.passed.extend(p);
+        let more = seat.passed.len().saturating_sub(KEPT);
+        seat.passed.drain(..more);
+        if let Some(run) = o.run.clone().filter(|_| seat.check.as_ref().is_none_or(|c| crate::broken::wider(&c.command, &o.here) == o.here)) {
+            seat.check = Some(Check { command: o.here.clone(), run });
+        }
+    }
+
+    /// Whether the step pushed to the branch that all land on: what to say if that was refused because it
+    /// had moved, and whether it went through.
+    fn pushed(&self, head: &str, check: Option<&Check>) -> (Option<String>, bool) {
         let here = |p: &&moves::Push| crate::git::on_disk(&p.dir.to_string_lossy(), "").starts_with(&self.root);
         // the last push of the line; one that a script made shows only in what it printed
-        let push = self.line.pushes.iter().rfind(here).map(|p| (p.at.clone(), p.branch.clone()));
-        let push = push.or_else(|| self.refused.then(|| (base(), base())));
-        let mut done = false;
-        if let Some((at, branch)) = push {
-            if let Some(tip) = self.sha(&at) {
-                if contains(&tip, head) {
-                    done = true;
-                    *landing = None;
-                } else if !contains(head, &tip) {
-                    let of = if branch.is_empty() { base() } else { branch };
-                    return Some(Landed { tip, of, how: Landing::Refused });
-                }
-            }
+        let push = self.line.pushes.iter().rfind(here);
+        if push.is_none() && !self.refused {
+            return (None, false);
         }
-        let m = came.iter().rfind(|m| matches!(m.what, What::Came { .. } | What::ByHand { .. }));
-        let named = |of: &str| Some(of).filter(|o| !o.is_empty() && self.sha(o).is_some()).map(String::from).unwrap_or_else(base);
-        let short = |of: &str| of.strip_prefix("origin/").unwrap_or(of).to_string();
-        if let Some(Move { what: What::Came { of, .. } | What::ByHand { of }, .. }) = m.filter(|_| !done) {
-            *landing = Some(named(of));
+        let base = base_branch(&self.root);
+        let of = base.strip_prefix("origin/").unwrap_or(&base);
+        let at = push.map_or(base.as_str(), |p| p.at.as_str());
+        let Some(tip) = self.sha(at) else { return (None, false) };
+        let contains = |a: &str, b: &str| self.base(a, b).as_deref() == Some(b);
+        if contains(&tip, head) {
+            return (None, true);
         }
-        if let Some(of) = landing.as_ref().filter(|_| self.checked.as_ref().is_some_and(|o| o.ok)) {
-            if let Some(tip) = self.sha(of).filter(|tip| !contains(head, tip) && !contains(tip, head)) {
-                return Some(Landed { tip, of: short(of), how: Landing::Moved });
-            }
+        // (a remote that has moved since the last fetch: git says so, and nothing here does)
+        let moved = !contains(head, &tip);
+        let own = git(&self.root, &["symbolic-ref", "--quiet", "--short", "HEAD"]).unwrap_or_default();
+        let to_it = push.is_none_or(|p| p.branch == of || p.branch.is_empty() && at == base);
+        if !to_it || own.trim() == of || !moved && !self.refused {
+            return (None, false);
         }
-        let m = m?;
+        let new = self.base(head, &tip).filter(|_| moved).map(|from| format!(" by {}", self.count(&tell::commits(&self.root, &from, &tip), of))).unwrap_or_default();
+        let remote = if push.map_or(base != of, |p| !p.at.starts_with("refs/heads/")) { " --push" } else { "" };
+        let (which, unknown) = match check {
+            Some(c) => (format!(" ({})", crate::reactor::code(&c.run, 120)), ""),
+            None => (String::new(), " (State has not seen your check pass here: add --check 'its command'.)"),
+        };
+        (Some(format!("{} moved{new} meanwhile, so your push was refused. `{} land{remote}` does it in one step: it merges, checks again{which} only if what landed concerns your branch, and moves {0} at once.{unknown}", name(of, 60), program())), false)
+    }
+
+    fn count(&self, commits: &[tell::Commit], of: &str) -> String {
+        let mut branches: Vec<String> = Vec::new();
+        for (sha, _) in commits.iter().rev() {
+            branches.extend(self.branch(sha, of).filter(|b| !branches.contains(b)));
+        }
+        let from = if branches.is_empty() { String::new() } else { format!(" ({})", first(&branches, 5, ", ")) };
+        format!("{}{from}", plural(commits.len().max(1), "commit"))
+    }
+
+    /// What the step brought in; None: nothing that is here.
+    fn landed(&self, came: &[Move], done: bool) -> Option<Landed> {
+        let m = came.iter().rfind(|m| matches!(m.what, What::Came { .. } | What::ByHand { .. }))?;
         let (of, merge) = match &m.what {
-            What::Came { of, merge } => (of.clone(), *merge),
-            What::ByHand { of } => (of.clone(), true),
+            What::Came { of, merge } => (of, *merge),
+            What::ByHand { of } => (of, true),
             _ => return None,
         };
         // (a rebase that was solved by hand began with the commit it went to)
-        let tip = if merge { self.sha(&format!("{}^2", m.to)).or_else(|| came.iter().find(|m| matches!(m.what, What::Came { merge: false, .. })).map(|m| m.to.clone()))? } else { m.to.clone() };
-        Some(Landed { tip, of: short(&named(&of)), how: if done { Landing::Done } else { Landing::Merged } })
-    }
-
-    /// The commits between the two, the last one first, each with the files it changed.
-    fn commits(&self, from: &str, to: &str) -> Vec<Commit> {
-        let out = git(&self.root, &["log", "--no-merges", "--no-renames", "--format=%x1e%H", "--name-only", "-z", "-n", "200", &format!("{from}..{to}")]).unwrap_or_default();
-        out.split('\u{1e}').filter_map(|rec| {
-            let (sha, files) = rec.split_once('\0').unwrap_or((rec, ""));
-            let sha = sha.trim();
-            (!sha.is_empty()).then(|| (sha.to_string(), crate::git::names(files.trim_start_matches('\n')).collect()))
-        }).collect()
+        let onto = || came.iter().find(|m| matches!(m.what, What::Came { merge: false, .. })).map(|m| m.to.clone());
+        let tip = if merge { self.sha(&format!("{}^2", m.to)).or_else(onto)? } else { m.to.clone() };
+        let of = Some(of.clone()).filter(|o| !o.is_empty() && self.sha(o).is_some()).unwrap_or_else(|| base_branch(&self.root));
+        Some(Landed { tip, of: of.strip_prefix("origin/").unwrap_or(&of).to_string(), done })
     }
 
     /// The branch a commit was made on, as State knows it; None: it is not known, or is `of` itself. (One
@@ -296,64 +304,16 @@ impl Job {
     fn branch(&self, sha: &str, of: &str) -> Option<String> {
         self.engine.read(|s| s.commits.iter().find(|c| c.sha == sha && c.agent.is_some()).map(|c| c.branch.clone())).filter(|b| !b.is_empty() && b != of && !b.starts_with("HEAD")).map(|b| name(&b, 60))
     }
+}
 
-    /// `commits`: all that was held against the branch; `new`: those of this step.
-    fn say(&self, landed: &Landed, commits: &[Commit], new: &[Commit], verdict: Verdict, check: Option<&Passed>) -> (&'static str, String) {
-        let of = name(&landed.of, 60);
-        let mut branches: Vec<String> = Vec::new();
-        for (sha, _) in new.iter().rev() {
-            branches.extend(self.branch(sha, &landed.of).filter(|b| !branches.contains(b)));
-        }
-        let from = if branches.is_empty() { String::new() } else { format!(" ({})", first(&branches, 5, ", ")) };
-        let new = format!("{}{from}", plural(new.len().max(1), "commit"));
-        let came = match landed.how {
-            Landing::Refused => format!("{of} moved by {new}."),
-            Landing::Moved => format!("While you checked, {of} moved by {new}."),
-            _ => format!("{of} brought {new}."),
-        };
-        let run = match landed.how {
-            Landing::Refused | Landing::Moved => "Merge it, and run the check on the merged state before you push.",
-            Landing::Merged => "Run the check on the merged state before you push.",
-            Landing::Done => "Your push went through: run the check on it now.",
-        };
-        match verdict {
-            Verdict::Clear => {
-                let still = check.map(|p| format!(": your {} of {} still holds", quote_to(&p.command, 80).replace('"', "`"), ago(now_ms() - p.ts))).unwrap_or_default();
-                // (who checks between the merge and the push finds that it has moved again)
-                let then = match landed.how {
-                    Landing::Refused | Landing::Moved => format!("{still}. No second check is needed for them: merge and push in one command, before {of} moves again. If you want to check once more, do it after the push."),
-                    _ if still.is_empty() => ".".into(),
-                    _ => format!("{still}, so push now, before {of} moves again."),
-                };
-                ("info", format!("{came} None alters what your branch changed or uses{then}"))
-            }
-            Verdict::Meet(all) => {
-                let shown: Vec<String> = all.iter().take(3).map(|m| self.meets(m, commits, &landed.of)).collect();
-                let more = if all.len() > shown.len() { format!(" (And {} more such.)", all.len() - shown.len()) } else { String::new() };
-                ("warn", format!("{came} {}{more} {run}", shown.join(" ")))
-            }
-            Verdict::Unsure(Some((file, what, true))) => ("warn", format!("{came} Among it is {} ({what}), which can matter to any code. {run}", name(&file, 200))),
-            Verdict::Unsure(Some((file, what, false))) => ("warn", format!("{came} Your branch changes {} ({what}), which can matter to what came. {run}", name(&file, 200))),
-            Verdict::Unsure(None) => ("info", String::new()),
-        }
-    }
-
-    /// "grouper() came as m02a changed it; your columns() uses it."
-    fn meets(&self, m: &Meeting, commits: &[Commit], of: &str) -> String {
-        let theirs = if m.how == How::IAltered { &m.user_file } else { &m.file };
-        let touched = commits.iter().filter(|(_, files)| files.contains(theirs)).map(|(sha, _)| sha.as_str());
-        let sha = altered_by(&self.root, touched, m);
-        let who = sha.map(|sha| self.branch(sha, of).unwrap_or_else(|| short_sha(sha).to_string()));
-        let (what, user) = (name(&m.what, 100), if m.user.is_empty() { name(&m.user_file, 200) } else { name(&m.user, 100) });
-        let by = |verb: &str| who.as_ref().map(|w| format!("{w} {verb}"));
-        match m.how {
-            How::TheyAltered if m.gone => format!("{} {what}; your {user} uses it.", by("removed").unwrap_or("It no longer has".into())),
-            How::TheyAltered => format!("{} {what}; your {user} uses it.", by("changed").unwrap_or("It changes".into())),
-            How::IAltered => format!("{user}{} uses {what}, which you {}.", who.map(|w| format!(" of {w}")).unwrap_or_default(), if m.gone { "removed" } else { "changed" }),
-            How::Both => format!("{} {what}, and so did you.", by("changed").unwrap_or("It changes".into())),
-            How::BothNew => format!("{} {what} in {}, and so did you.", by("added").unwrap_or("It adds".into()), name(&m.file, 200)),
-        }
-    }
+/// This program, as an agent's shell finds it: `state` if that is what the PATH leads to, else where it is.
+fn program() -> String {
+    let Ok(exe) = std::env::current_exe() else { return "state".into() };
+    let found = std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join("state")).find(|f| f.is_file()));
+    let same = found.is_some_and(|f| std::fs::canonicalize(f).ok() == std::fs::canonicalize(&exe).ok());
+    // (one that was replaced while it ran: `/…/state (deleted)`)
+    let exe = exe.to_string_lossy().trim_end_matches(" (deleted)").to_string();
+    if same { "state".into() } else { crate::shell::quoted(&exe) }
 }
 
 /// A command that no list names: the lab holds changes against each other with it.

@@ -91,6 +91,7 @@ mod index;
 mod intake;
 mod keepjson;
 mod knowledge;
+mod land;
 mod landed;
 #[cfg(test)]
 mod landed_test;
@@ -375,6 +376,7 @@ fn main() {
         "hook" => hook(arg(0).unwrap_or("claude")),
         "mcp" => mcp::serve(arg(0).unwrap_or("agent")),
         "rpc" => rpc(arg(0).unwrap_or_else(|| usage::stop("rpc", "which method?")), arg(1).unwrap_or("{}")),
+        "land" => land::run(args),
         "recall" => recall_code(args),
         "watch" => watch(args),
         "value" => value(arg(0).map(|d| d.parse().unwrap_or_else(|_| usage::stop("value", &format!("not a number of days: {d}")))).unwrap_or(7.0)),

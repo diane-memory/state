@@ -480,7 +480,7 @@ fn a_run_that_ended_after_the_scan_looked_is_for_the_next_one() {
     let t = team("race", &["ana"]);
     t.push("ana", "one");
     let at = t.engine.git_info(&t.dir("ana")).unwrap();
-    let run = crate::broken::Outcome { agent: "claude-ana".into(), at: at.clone(), command: "cargo test".into(), here: "cargo test".into(), ok: false, error: "x".into(), ts: crate::model::now_ms() + 5_000 };
+    let run = crate::broken::Outcome { agent: "claude-ana".into(), at: at.clone(), command: "cargo test".into(), here: "cargo test".into(), run: None, ok: false, error: "x".into(), ts: crate::model::now_ms() + 5_000 };
     t.engine.live.lock().unwrap().checks.insert(at.toplevel.clone(), vec![run]);
     t.look("ana");
     assert!(t.engine.read(|s| s.worktrees.values().all(|w| w.runs.is_empty())));

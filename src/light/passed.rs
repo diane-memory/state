@@ -4,7 +4,6 @@
 
 use super::judge::{blobs, raw, Change};
 use super::moves::{Line, Move, What};
-use crate::broken::covers;
 use crate::git::{git, names};
 use crate::index::fnv64;
 use crate::model::Ms;
@@ -14,7 +13,41 @@ use std::path::{Path, PathBuf};
 /// A check that ran with more than this uncommitted is not kept.
 const MOST: usize = 300;
 
-#[derive(Clone, Debug, PartialEq)]
+/// A check: by what it is compared (`Outcome::here`), and as a shell runs it in the root of the worktree.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Check {
+    pub command: String,
+    pub run: String,
+}
+
+/// What `state land` finds beside a worktree's reflog: what the daemon saw there, and what itself did.
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct Known {
+    pub check: Option<Check>,
+    pub passed: Vec<Passed>,
+}
+
+impl Known {
+    /// What the daemon saw.
+    pub const SEEN: &str = "state-seen.json";
+    /// What `state land` checked itself.
+    pub const CHECKED: &str = "state-checked.json";
+
+    fn file(root: &str, which: &str) -> Option<PathBuf> {
+        Some(crate::git::git_dir(root)?.join(which))
+    }
+
+    pub fn leave(&self, root: &str, which: &str) {
+        let text = serde_json::to_vec(self).unwrap_or_default();
+        let _ = Known::file(root, which).map(|f| std::fs::write(f, text));
+    }
+
+    pub fn read(root: &str, which: &str) -> Known {
+        Known::file(root, which).and_then(|f| serde_json::from_slice(&std::fs::read(f).ok()?).ok()).unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Passed {
     pub command: String,
     pub ts: Ms,
@@ -46,6 +79,13 @@ pub fn passed(root: &str, command: &str, ts: Ms, line: &Line, came: &[Move], hea
     Some(Passed { command, ts, commit: commit?.clone(), dirty: BTreeMap::new(), at: began })
 }
 
+impl Passed {
+    /// This check passed now, on what HEAD has.
+    pub fn now(root: &str, command: &str, head: &str) -> Passed {
+        Passed { command: command.into(), ts: crate::model::now_ms(), commit: head.into(), dirty: BTreeMap::new(), at: super::moves::length(root).unwrap_or(0) }
+    }
+}
+
 fn dirty(root: &str) -> Option<BTreeMap<String, Option<u64>>> {
     let out = git(root, &["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"])?;
     let files: Vec<&str> = out.split('\0').filter(|l| l.len() > 3).map(|l| &l[3..]).collect();
@@ -53,8 +93,8 @@ fn dirty(root: &str) -> Option<BTreeMap<String, Option<u64>>> {
 }
 
 impl Passed {
-    /// Whether the branch's own work is still what passed.
-    pub fn holds(&self, root: &str) -> bool {
+    /// If the branch's own work is still what passed: the commit that has what was checked.
+    pub fn holds(&self, root: &str) -> Option<String> {
         let mut own = self.commit.as_str();
         let mut others = false;
         let moves = super::moves::since(root, self.at);
@@ -64,19 +104,23 @@ impl Passed {
                 _ if m.from == m.to => {}
                 What::Came { .. } => others = true,
                 What::Again if others => {}
-                What::Commit if !others => own = &m.to,
-                _ => return false,
+                // (also of a merge with conflicts, when it was checked before it was committed)
+                What::Commit | What::ByHand { .. } if !others => own = &m.to,
+                _ => return None,
             }
         }
         if own == self.commit {
-            return self.dirty.keys().all(|f| self.left_out(root, f));
+            return self.dirty.keys().all(|f| self.left_out(root, f)).then(|| own.to_string());
         }
-        let Some(changed) = raw(root, Change { from: &self.commit, to: Some(own) }) else { return false };
+        let mut changed = raw(root, Change { from: &self.commit, to: Some(own) })?;
+        // (a word in the README after the check is no reason for another)
+        changed.retain(|c| super::kinds::kind(&c.0) != super::kinds::Kind::Harmless);
         let ids: BTreeSet<&str> = changed.iter().map(|(_, _, new)| new.as_str()).filter(|i| !i.is_empty()).collect();
-        let Some(texts) = blobs(root, ids) else { return false };
+        let texts = blobs(root, ids)?;
         let same = |path: &str, id: &str| self.dirty.get(path).is_some_and(|was| *was == texts.get(id).map(|t| fnv64(t.as_bytes())));
         let committed: BTreeSet<&str> = changed.iter().map(|c| c.0.as_str()).collect();
-        changed.iter().all(|(path, _, new)| same(path, new)) && self.dirty.keys().filter(|f| !committed.contains(f.as_str())).all(|f| self.left_out(root, f))
+        let all = changed.iter().all(|(path, _, new)| same(path, new)) && self.dirty.keys().filter(|f| !committed.contains(f.as_str())).all(|f| self.left_out(root, f));
+        all.then(|| own.to_string())
     }
 
     /// Of a file that was there for the check and is not committed: whether that changes nothing. (An
@@ -87,11 +131,11 @@ impl Passed {
     }
 }
 
-/// Of the checks that still hold the one to name: tests before other checks, the widest of them, the last.
-pub fn best<'a>(root: &str, all: &'a [Passed]) -> Option<&'a Passed> {
-    let holding: Vec<&Passed> = all.iter().filter(|p| p.holds(root)).collect();
-    let weight = |p: &Passed| (p.command.contains("test"), holding.iter().filter(|o| covers(&p.command, &o.command)).count(), p.ts);
-    holding.iter().copied().max_by_key(|p| weight(p))
+/// Of the checks that still speak for the branch, tests before others, the last one: up to which commit.
+pub fn seen(root: &str, all: &[Passed]) -> Option<String> {
+    let mut all: Vec<&Passed> = all.iter().collect();
+    all.sort_by_key(|p| (p.command.contains("test"), p.ts));
+    all.iter().rev().find_map(|p| p.holds(root))
 }
 
 #[cfg(test)]
@@ -135,10 +179,10 @@ mod tests {
         r.put("b.py", "def b(): return 1\n");
         r.put("out.log", "3 passed\n");
         let p = r.check();
-        assert!(!p.holds(&r.0), "b.py is not committed: nobody else has it");
+        assert!(p.holds(&r.0).is_none(), "b.py is not committed: nobody else has it");
         r.git(&["add", "b.py"]);
         r.git(&["commit", "-qm", "b"]);
-        assert!(p.holds(&r.0), "committed as it was");
+        assert!(p.holds(&r.0).is_some(), "committed as it was");
         // others' work comes in, twice
         for f in ["c.py", "d.py"] {
             r.git(&["checkout", "-q", "main"]);
@@ -149,14 +193,14 @@ mod tests {
         }
         let p = r.check();
         r.git(&["merge", "-q", "--no-edit", "main"]);
-        assert!(p.holds(&r.0), "a merge that git made alone");
+        assert!(p.holds(&r.0).is_some(), "a merge that git made alone");
         r.put("b.py", "def b(): return 2\n");
         r.git(&["commit", "-qam", "more"]);
-        assert!(!p.holds(&r.0), "a commit after it");
+        assert!(p.holds(&r.0).is_none(), "a commit after it");
         let p = r.check();
         r.put("b.py", "def b(): return 3\n");
         r.git(&["commit", "-qam", "more"]);
-        assert!(!p.holds(&r.0));
+        assert!(p.holds(&r.0).is_none());
     }
 
     #[test]
@@ -170,7 +214,7 @@ mod tests {
         let is_check = |c: &crate::shell::Command| c.program() == "pytest";
         let of = |text: &str| passed(&r.0, "pytest", 1, &moves::line(text, &r.0, is_check), &moves::since(&r.0, began), &r.head(), began, moves::length(&r.0).unwrap());
         assert_eq!(of("pytest && git add . && git commit -qm b").unwrap().commit, r.head());
-        assert!(of("pytest && git add . && git commit -qm b").unwrap().holds(&r.0));
+        assert!(of("pytest && git add . && git commit -qm b").unwrap().holds(&r.0).is_some());
         assert!(of("git merge main; pytest; git commit -qam b").is_none(), "it cannot be told what it ran on");
         assert_eq!(of("git commit -qam b; pytest").unwrap().commit, r.head());
     }

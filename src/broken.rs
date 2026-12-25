@@ -26,8 +26,10 @@ pub struct Outcome {
     /// where it ran
     pub at: GitInfo,
     pub command: String,
-    /// the same as it was written: it does not leave the machine
+    /// the same without fingerprints: it does not leave the machine
     pub here: String,
+    /// and as a shell in the worktree's root would run it again, if that can be told
+    pub run: Option<String>,
     pub ok: bool,
     pub error: String,
     pub ts: Ms,
@@ -49,6 +51,37 @@ pub fn check(command: &Command) -> Option<String> {
     let inline = words.windows(2).any(|w| runs(w[0]) && matches!(w[1], "-c" | "-e" | "-" | "-p"));
     let fetches = matches!(words.get(1), Some(&("install" | "i" | "add" | "pip")));
     (!inline && !fetches && words.iter().any(says)).then(|| crate::secrets::redact(&words.join(" ")))
+}
+
+/// A command as a line of shell. None: what is in it is not all there is (a variable, a pattern that the
+/// shell filled in, a secret).
+fn as_line(command: &Command) -> Option<String> {
+    const BEFORE: &[&str] = &["if", "elif", "then", "else", "while", "until", "do", "!", "{"];
+    let words = || command.words.iter().skip_while(|w| BEFORE.contains(&w.as_str()));
+    if words().any(|w| w.contains(['$', '`', '*', '?'])) {
+        return None;
+    }
+    // (`A="b c"` is an assignment only with its name outside the quotes)
+    let mut front = true;
+    let line: Vec<String> = words().map(|w| {
+        let name = w.split_once('=').filter(|(n, _)| front && !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+        front &= name.is_some();
+        name.map_or_else(|| crate::shell::quoted(w), |(n, v)| format!("{n}={}", if v.is_empty() { String::new() } else { crate::shell::quoted(v) }))
+    }).collect();
+    let line = line.join(" ");
+    (crate::secrets::redact(&line) == line).then_some(line)
+}
+
+/// What a line of shell checks, as `Outcome::here` has it; the line itself, when it is no check that State
+/// knows, or several.
+pub fn as_check(line: &str) -> String {
+    let all = crate::shell::commands(line);
+    let mut checks = all.iter().filter_map(|c| Some((c, check(c)?)));
+    match (checks.next(), checks.next()) {
+        (Some((c, what)), None) if c.dir.as_os_str().is_empty() => what,
+        (Some((c, what)), None) => format!("cd {} && {what}", crate::shell::quoted(&c.dir.to_string_lossy())),
+        _ => line.trim().to_string(),
+    }
 }
 
 /// Whether a command after a check may have put back the code that was checked, or moved HEAD.
@@ -153,10 +186,12 @@ pub fn outcome(engine: &Engine, agent: &str, cmd: &str, cwd: &str, input: &Value
     if !ok && not_installed(Path::new(&at.root), dir, &out) {
         return None;
     }
-    let here = clip(&command, 200);
+    let from_root = |c: &str| if below.is_empty() { c.to_string() } else { format!("cd {} && {c}", crate::shell::quoted(&below)) };
+    let here = from_root(&clip(&command, 200));
+    let run = as_line(&ran[i].1).map(|c| from_root(&c));
     let (command, error) = if engine.edge.is_some() { sealed(&command, &error) } else { (command, error) };
     let command = if below.is_empty() { command } else { format!("cd {below} && {command}") };
-    Some(Outcome { agent: agent.into(), at, command: clip(&command, 200), here, ok, error, ts: now_ms() })
+    Some(Outcome { agent: agent.into(), at, command: clip(&command, 200), here, run, ok, error, ts: now_ms() })
 }
 
 /// Whether a check failed for a package that this copy has not installed: a new worktree or clone has
@@ -216,7 +251,20 @@ pub fn covers(passed: &str, failed: &str) -> bool {
     let (ours, theirs) = (args(passed), args(failed));
     let more = theirs.iter().any(|w| WIDER.contains(&w.split('=').next().unwrap_or(w)) && !ours.contains(w));
     let built = matches!(program(failed).rsplit(' ').next(), Some("cargo" | "go" | "swift" | "zig" | "dotnet")) && theirs.iter().any(|w| w == "build" || w == "check");
-    !more && ours.iter().all(|w| theirs.contains(w) || QUIET.contains(&w.as_str()) || built && w == "test")
+    // (`tests` has `tests/cart.py::test_total`)
+    let below = |w: &str| theirs.iter().any(|t| t.strip_prefix(w.trim_end_matches('/')).is_some_and(|r| r.starts_with('/')) && !w.starts_with('-'));
+    !more && ours.iter().all(|w| theirs.contains(w) || QUIET.contains(&w.as_str()) || built && w == "test" || below(w))
+}
+
+/// Which of two checks says more: the one that has the other in it; tests before others; one of everything
+/// before one that names a file.
+pub fn wider<'a>(a: &'a str, b: &'a str) -> &'a str {
+    if covers(a, b) {
+        return a;
+    }
+    let part = |c: &str| c.split(' ').any(|w| w.contains("::") || w.rsplit('/').next().is_some_and(|f| !w.starts_with('-') && f.contains('.') && f.len() > 2));
+    let rank = |c: &str| (c.contains("test"), !part(c));
+    if covers(b, a) || rank(b) >= rank(a) { b } else { a }
 }
 
 fn known<'a>(s: &'a State, repo: &'a str) -> impl Iterator<Item = (&'a Worktree, &'a Run)> {

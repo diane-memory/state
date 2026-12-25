@@ -109,6 +109,8 @@ pub struct Line {
     /// the check, each with the folder it works in
     pub before: Vec<(PathBuf, String)>,
     pub after: Vec<(PathBuf, String)>,
+    /// `state land` is in it
+    pub lands: bool,
 }
 
 /// `is_check`: whether a command tests or builds the code.
@@ -120,6 +122,10 @@ pub fn line(text: &str, cwd: &str, is_check: impl Fn(&crate::shell::Command) -> 
             checked = true;
             continue;
         }
+        if is_land(&c.words) {
+            out.lands = true;
+            continue;
+        }
         let Some((dir, verb, args)) = verb(&dir, run(&c.words)) else { continue };
         if verb == "push" {
             out.pushes.extend(push(dir, &args));
@@ -128,6 +134,16 @@ pub fn line(text: &str, cwd: &str, is_check: impl Fn(&crate::shell::Command) -> 
         }
     }
     out
+}
+
+/// `state land`, also by its path.
+fn is_land(words: &[String]) -> bool {
+    matches!(run(words), [program, verb, ..] if base(program) == "state" && verb == "land")
+}
+
+/// Whether a command line runs `state land`.
+pub fn lands(text: &str) -> bool {
+    commands_in(text, "/").iter().any(|(_, c)| is_land(&c.words))
 }
 
 /// The folder, the verb and the arguments of a git command.

@@ -235,8 +235,8 @@ impl Step<'_> {
         }
         if self.command.is_some() || self.paths.iter().any(|(_, write)| *write) {
             let places = self.places(&writes);
-            if self.command.is_some() {
-                crate::light::watch(self.engine, &places);
+            if let Some(c) = &self.command {
+                crate::light::watch(self.engine, &places, c);
             }
             self.engine.live.lock().unwrap().ran.begin(&self.agent, self.call_id(), places, self.command.clone(), resources, now_ms());
         }

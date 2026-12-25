@@ -194,9 +194,9 @@ whoever begins to later ([Calling code back](recall.md)). `state_deps` with `pat
 
 ## Landing on a branch that moves
 
-After a merge, a pull or a rebase, and when a push is refused, the agent hears whether what came from the others concerns
-what its branch changed or uses. If it does not, and its last check still speaks for its work, no second check is needed for it
-([Does what landed concern my work?](green-light.md)).
+When a push to main is refused because main has moved, the agent hears of `state land`: it merges, checks again only if what
+landed concerns the branch, and moves main in the same step. After a merge, a pull or a rebase of its own the agent hears what
+came that concerns its branch, and nothing if nothing does ([Landing on a main that moves](land.md)).
 
 ## How a dependency conflict closes
 
