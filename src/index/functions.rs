@@ -6,7 +6,7 @@ use crate::analyze::FileInfo;
 use crate::contracts::PATCHED;
 use crate::imports::package_of;
 use crate::syntax::functions::{last_name, name_hash, Func};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 /// A version of a file and the worktrees that hold it.
@@ -32,6 +32,12 @@ impl Index {
     pub fn files_of(&self, repo: &str) -> Vec<String> {
         let prefix = file_res(repo, "");
         self.files.keys().filter(|r| r.starts_with(&prefix)).cloned().collect()
+    }
+
+    /// The files of a repository that the worktree `wt` has.
+    pub fn held_by<'a>(&'a self, repo: &str, wt: &'a str) -> impl Iterator<Item = (&'a String, &'a FileInfo)> + 'a {
+        let prefix = file_res(repo, "");
+        self.files.iter().filter(move |(r, _)| r.starts_with(&prefix)).filter_map(move |(r, by)| Some((r, &**by.get(wt)?)))
     }
 
     /// The versions of a file that the worktrees hold, each once, with their functions if anybody knows
@@ -88,17 +94,28 @@ impl Index {
     }
 
     /// A file has another version: the forms of functions in it that no worktree had.
-    pub(super) fn note_born(&mut self, res: &str, old: &FileInfo, new: &FileInfo) {
+    pub(super) fn note_born(&mut self, res: &str, wt: &str, old: &FileInfo, new: &FileInfo) {
         let (Some(was), Some(is)) = (old.functions(), new.functions()) else { return };
-        let new: Vec<u64> = is.iter().map(|f| f.shape).filter(|s| !was.iter().any(|w| w.shape == *s)).collect();
-        for shape in new {
-            let known = self.any_version(res).filter(|f| f.hash != old.hash).filter_map(|f| f.functions()).flatten().filter(|f| f.shape == shape).count() > 1;
-            if !known {
-                if self.born.len() > 50_000 {
-                    self.born.clear();
-                }
-                self.born.entry((res.to_string(), shape)).or_insert_with(crate::model::now_ms);
+        // (sets: a generated file has thousands of functions, and whoever writes the index waits for this)
+        let was: HashSet<u64> = was.iter().map(|f| f.shape).collect();
+        let mut new: HashSet<u64> = is.iter().map(|f| f.shape).filter(|s| !was.contains(s)).collect();
+        // (most worktrees hold the same version: each is looked at once)
+        let mut seen: HashSet<*const FileInfo> = HashSet::new();
+        for (_, f) in self.files.get(res).into_iter().flatten().filter(|(w, _)| *w != wt) {
+            if new.is_empty() {
+                return;
             }
+            if seen.insert(Arc::as_ptr(f)) {
+                for f in f.functions().unwrap_or_default() {
+                    new.remove(&f.shape);
+                }
+            }
+        }
+        for shape in new {
+            if self.born.len() > 50_000 {
+                self.born.clear();
+            }
+            self.born.entry((res.to_string(), shape)).or_insert_with(crate::model::now_ms);
         }
     }
 
@@ -210,6 +227,29 @@ mod tests {
             ("own.ts", "function retry() {}\nexport const one = () => retry();\n"),
         ];
         assert_eq!(users("ts", &files, "net.ts", "retry"), ["net.ts: get", "a.ts: one", "alias.ts", "all.ts: one", "barrel.ts", "callback.ts: one"]);
+    }
+
+    /// A generated file with thousands of functions, another text of it in each of many worktrees.
+    #[test]
+    fn a_file_of_very_many_functions_does_not_hold_the_index_up() {
+        let text = |v: usize, n: usize| (0..n).map(|i| format!("export function f{i}(a) {{ return call{v}(a + {i}, x{i}) }}\n")).collect::<String>();
+        let put = |n: usize| {
+            let all: Vec<_> = (0..8).map(|v| Arc::new(crate::observe::analyze_text(std::path::Path::new("/none"), "gen.ts", &text(v, n)))).collect();
+            let mut idx = Index::default();
+            (0..8).for_each(|w| drop(idx.put("file:shop/gen.ts".into(), &format!("/w{w}"), all[w].clone())));
+            idx.put("file:shop/gen.ts".into(), "/w9", all[0].clone());
+            let shape = all[3].functions().unwrap()[5].shape;
+            idx.forget("/w3");
+            let began = std::time::Instant::now();
+            idx.put("file:shop/gen.ts".into(), "/w9", all[3].clone());
+            assert!(idx.born("file:shop/gen.ts", shape).is_some());
+            // (what other worktrees have is not new)
+            idx.put("file:shop/gen.ts".into(), "/w9", all[4].clone());
+            assert_eq!(idx.born("file:shop/gen.ts", all[4].functions().unwrap()[5].shape), None);
+            began.elapsed()
+        };
+        let (few, many) = ((0..5).map(|_| put(300)).min().unwrap(), (0..3).map(|_| put(3000)).min().unwrap());
+        assert!(many < few * 40, "ten times as many took {many:?} after {few:?}");
     }
 
     #[test]

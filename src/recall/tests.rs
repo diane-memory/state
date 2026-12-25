@@ -1,8 +1,10 @@
 //! The whole way of a recall, on a real repository with a worktree for each session: whom it finds, whom it
 //! tells and when, and who hears nothing.
 
+use super::Part;
 use crate::e2e_test::{hook, sh};
 use crate::engine::Engine;
+use crate::model::{Body, Notification};
 use crate::rpc::call;
 use crate::sessions::agent_id;
 use serde_json::{json, Value};
@@ -92,6 +94,22 @@ impl Team {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, text).unwrap();
         self.hook(who, "PostToolUse", json!({"tool_name": "Write", "tool_input": {"file_path": p}}))
+    }
+
+    /// A command in its shell, as its hooks and the scan after it see it, and what it heard until the next step.
+    fn runs(&self, who: &str, command: &str) -> String {
+        let step = json!({"tool_name": "Bash", "tool_use_id": command, "tool_input": {"command": command}});
+        let said = self.hook(who, "PreToolUse", step.clone());
+        assert!(std::process::Command::new("sh").args(["-c", command]).current_dir(self.dir(who)).status().unwrap().success());
+        let said = said + &self.hook(who, "PostToolUse", step);
+        self.scan(who);
+        said + &self.steps(who)
+    }
+
+    /// Whom the look that State takes by itself tells.
+    fn looks_again(&self) -> Vec<String> {
+        let r = self.engine.read(|s| s.recalls.values().next().unwrap().clone());
+        super::tell(&self.engine, "system", &r.id, &super::survey(&self.engine, &r, true, super::ASK_LONG)).unwrap()
     }
 
     /// The next step, on nothing in particular.
@@ -256,7 +274,7 @@ fn a_copy_that_is_repaired_is_not_found_anew() {
     let now = t.show();
     assert!(names(&now).is_empty() && now["id"] == v["id"], "{}", now["text"]);
     let r = t.engine.read(|s| s.recalls.values().next().unwrap().clone());
-    assert!(super::tell(&t.engine, "system", &r.id, &super::survey(&t.engine, &r, true)).unwrap().is_empty());
+    assert!(super::tell(&t.engine, "system", &r.id, &super::survey(&t.engine, &r, true, super::ASK_LONG)).unwrap().is_empty());
 }
 
 #[test]
@@ -336,6 +354,115 @@ fn news_that_was_not_read_is_taken_back_when_it_is_closed() {
     assert_eq!(t.human("recall.list", json!({})).unwrap()["text"], "No recall is open.");
 }
 
+/// Who gives a file another name writes nothing in it: neither a caller's nor the function's own.
+#[test]
+fn a_file_that_got_another_name_is_nobodys_new_work() {
+    const CALLER: &str = "git mv src/user.ts src/account.ts";
+    const ITSELF: &str = "git mv src/net.ts src/http.ts && sed -i 's/net/http/' src/user.ts";
+    let t = Team::new("moved", &["before", "itself", "after", "anew", "writes"]);
+    t.runs("before", CALLER);
+    t.runs("itself", ITSELF);
+    let v = t.recall();
+    assert!(names(&v).is_empty(), "{}", v["text"]);
+    assert!(!t.runs("after", CALLER).contains("recalled"));
+    let said = t.runs("anew", ITSELF);
+    assert!(!said.contains("recalled"), "{said}");
+    // by hand, and with something of its own in it, which it does hear of
+    let user = std::fs::read_to_string(t.dir("shop").join("src/user.ts")).unwrap();
+    std::fs::remove_file(t.dir("writes").join("src/user.ts")).unwrap();
+    let said = t.writes("writes", "src/account.ts", &format!("{user}export const save = () => retryWithBackoff(() => fetch('/save'));\n"));
+    assert!(said.contains("In your work save in src/account.ts uses it."), "{said}");
+    assert!(t.looks_again().is_empty());
+}
+
+/// Changed and renamed where it is: that is how one repairs it.
+#[test]
+fn a_function_that_was_changed_under_another_name_is_clean() {
+    let t = Team::new("renamed", &["fixer", "copier"]);
+    t.reads("fixer", "src/net.ts");
+    t.reads("copier", "src/net.ts");
+    t.recall();
+    let fixed = NET.replace("retryWithBackoff", "retryReads").replace("const answer = await send();", "const answer = await send();\n    if (options.method !== 'GET') return answer;");
+    assert!(!t.writes("fixer", "src/net.ts", &fixed).contains("recalled"));
+    assert!(t.looks_again().is_empty() && names(&t.show()).is_empty(), "{}", t.show()["text"]);
+    // beside the function itself it is a changed copy as anywhere
+    let copy = &fixed[..fixed.find("export function sleep").unwrap()];
+    assert!(t.writes("copier", "src/net.ts", &format!("{NET}{copy}")).contains("retryReads in src/net.ts is a changed copy of it"));
+}
+
+/// A popular function in many copies: git says of each what was there before, and has only so much time.
+#[test]
+fn whom_git_had_no_time_to_judge_is_not_told() {
+    let t = Team::new("late", &["passerby", "caller"]);
+    // (no copy of the main branch says what was always there)
+    sh(&t.dir("shop"), &["checkout", "-q", "-b", "elsewhere"]);
+    t.scan("shop");
+    let user = std::fs::read_to_string(t.dir("shop").join("src/user.ts")).unwrap();
+    t.writes("passerby", "src/user.ts", &format!("{user}export const LIMIT = 5;\n"));
+    t.writes("caller", "src/order.ts", USE);
+    t.recall();
+    let r = t.engine.read(|s| s.recalls.values().next().unwrap().clone());
+    let found = super::survey(&t.engine, &r, false, std::time::Duration::ZERO);
+    assert!(found.concerned.is_empty() && found.left.is_empty() && found.others == 0, "{:?} {:?}", found.concerned, found.left);
+    assert_eq!(found.late.iter().cloned().collect::<Vec<_>>(), sorted(&["passerby", "caller"]));
+    // and with time enough
+    let found = super::survey(&t.engine, &r, true, super::ASK_LONG);
+    assert_eq!((found.concerned.keys().cloned().collect::<Vec<_>>(), found.late.len()), (sorted(&["caller"]), 0));
+}
+
+/// That one more worktree pulls this form makes it no younger: who read it before has read it.
+#[test]
+fn a_form_that_another_copy_had_is_not_new_when_it_is_pulled() {
+    let t = Team::new("form", &["reader", "puller"]);
+    t.writes("puller", "src/net.ts", &NET.replace("wait *= 2", "wait *= 3"));
+    t.reads("reader", "src/net.ts");
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    t.writes("puller", "src/net.ts", NET);
+    let v = t.show();
+    assert_eq!(v["readers"], json!([id("reader")]), "{}", v["text"]);
+}
+
+/// An idle agent whose folder was repaired meanwhile (somebody pulled) is not told that it still has it.
+#[test]
+fn news_that_is_true_no_more_is_taken_back() {
+    let t = Team::new("past", &["caller", "stays"]);
+    t.writes("caller", "src/order.ts", USE);
+    t.writes("stays", "src/order.ts", USE);
+    t.recall();
+    std::fs::write(t.dir("caller").join("src/order.ts"), "export const add = 1;\n").unwrap();
+    let info = t.engine.git_info(&t.dir("caller").to_string_lossy()).unwrap();
+    let seen = crate::observe::observe_write(&t.engine, None, &info, "src/order.ts", "git");
+    t.engine.commit("git", None, seen).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    assert!(t.looks_again().is_empty());
+    assert!(!t.steps("caller").contains("recalled"));
+    assert!(t.steps("stays").contains("In your work add in src/order.ts uses it."));
+    // it never read of it, so when it writes it in again this is news
+    let said = t.writes("caller", "src/order.ts", &format!("{USE}export const n = 1;\n"));
+    assert!(said.contains("In your work add in src/order.ts uses it."), "{said}");
+}
+
+/// Subagents of one session are its own business, so the answer has to say which of them have it.
+#[test]
+fn who_recalls_is_shown_which_of_its_own_have_it() {
+    let t = Team::new("own", &["one", "two"]);
+    let writes = |who: &str| {
+        let p = t.dir(who).join("src/order.ts");
+        std::fs::write(&p, USE).unwrap();
+        let step = json!({"hook_event_name": "PostToolUse", "agent_id": who, "agent_type": "worker", "tool_name": "Write", "tool_input": {"file_path": p}});
+        hook(&t.engine, "claude", "s-lead", &t.dir(who).to_string_lossy(), step);
+    };
+    hook(&t.engine, "claude", "s-lead", &t.dir("one").to_string_lossy(), json!({"hook_event_name": "SessionStart"}));
+    writes("one");
+    writes("two");
+    let v = call(&t.engine, "recall.open", &json!({"agent": agent_id("claude", "s-lead"), "cwd": t.dir("one"), "resource": "src/net.ts#retryWithBackoff", "text": WHY})).unwrap();
+    let text = v["text"].as_str().unwrap();
+    assert_eq!(v["told"], json!([]), "{text}");
+    for who in ["one", "two"] {
+        assert!(text.lines().any(|l| l.contains("worker") && l.contains(&format!("on {who}: add in src/order.ts uses it"))), "{who}: {text}");
+    }
+}
+
 #[test]
 fn sessions_in_one_folder_hear_of_their_own() {
     let t = Team::new("folder", &[]);
@@ -356,6 +483,31 @@ fn sessions_in_one_folder_hear_of_their_own() {
     assert_eq!(v["main"][0]["says"], "load in src/user.ts uses it", "{}", v["text"]);
     let said = step("s-two", "src/order.ts", &format!("{USE}export const two = 2;\n"));
     assert!(!said.contains("recalled"), "the use is the other's, who knows: {said}");
+    // the other takes it out, and it writes it in again itself
+    assert!(step("s-one", "src/order.ts", "export const two = 2;\n").contains("recalled"), "what it was told on the way");
+    let said = step("s-two", "src/order.ts", USE);
+    assert!(said.contains("In your work add in src/order.ts uses it."), "{said}");
+}
+
+/// A scan reads the file between the edit and its hook, and cannot say whose the edit is (several in one folder).
+#[test]
+fn an_edit_that_a_scan_saw_first_is_told_all_the_same() {
+    let t = Team::new("first", &["again", "new", "passerby"]);
+    t.recall();
+    t.writes("again", "src/order.ts", "export const add = 1;\n");
+    let user = std::fs::read_to_string(t.dir("shop").join("src/user.ts")).unwrap() + "export const LIMIT = 5;\n";
+    let scanned_first = |who: &str, rel: &str, text: &str| {
+        std::fs::write(t.dir(who).join(rel), text).unwrap();
+        let info = t.engine.git_info(&t.dir(who).to_string_lossy()).unwrap();
+        let seen = crate::observe::observe_write(&t.engine, None, &info, rel, "git");
+        t.engine.commit("git", None, seen).unwrap();
+        t.writes(who, rel, text)
+    };
+    for who in ["again", "new"] {
+        let said = scanned_first(who, "src/order.ts", USE);
+        assert!(said.contains("In your work add in src/order.ts uses it."), "{who}: {said}");
+    }
+    assert!(!scanned_first("passerby", "src/user.ts", &user).contains("recalled"));
 }
 
 #[test]
@@ -371,7 +523,7 @@ fn what_no_edit_told_is_found_later_and_a_restart_forgets_nothing() {
     crate::observe::observe_write(&t.engine, None, &t.engine.git_info(&t.dir("caller").to_string_lossy()).unwrap(), "src/order.ts", "git");
     assert!(!t.steps("caller").contains("recalled"));
     let r = t.engine.read(|s| s.recalls.values().next().unwrap().clone());
-    let told = super::tell(&t.engine, "system", &r.id, &super::survey(&t.engine, &r, true)).unwrap();
+    let told = super::tell(&t.engine, "system", &r.id, &super::survey(&t.engine, &r, true, super::ASK_LONG)).unwrap();
     assert_eq!(told, [id("caller")]);
     assert!(t.steps("caller").contains("add in src/order.ts uses it"));
     // the log alone holds it
@@ -418,6 +570,36 @@ fn an_agent_does_it_with_the_tools_it_has() {
     assert!(t.steps("caller").contains("codex · finder recalled retryWithBackoff"));
     let id = t.engine.read(|s| s.recalls.keys().next().unwrap().clone());
     assert!(tool("state_resolve", json!({"id": id})).contains("is closed"));
+}
+
+/// An edit is held against every open recall, and one of a popular function was told to many: that costs the edit nothing.
+#[test]
+fn whom_a_recall_was_told_does_not_slow_an_edit() {
+    let t = Team::new("told", &["other"]);
+    let r = super::Recall { why: WHY.into(), by: "human".into(), ..super::calls::target(&t.engine, &json!({"kind": "human", "cwd": t.dir("shop"), "resource": "src/net.ts#retryWithBackoff"})).unwrap() };
+    for k in 0..20 {
+        t.engine.commit("human", None, vec![Body::Recalled { recall: super::Recall { id: format!("r{k}"), ..r.clone() } }]).unwrap();
+    }
+    // the fastest of many: what else runs on this machine is not asked
+    let begins = || {
+        let (dir, res) = (t.dir("other").to_string_lossy().to_string(), r.resource.replace("net.ts", "page.ts"));
+        let file = crate::observe::analyze_text(&t.dir("other"), "src/page.ts", "export const title = () => 2;\n");
+        (0..200).map(|_| {
+            let began = std::time::Instant::now();
+            assert!(super::begins(&t.engine, &id("other"), &dir, &res, None, &file).is_empty());
+            began.elapsed()
+        }).min().unwrap()
+    };
+    let before = begins();
+    for k in 0..20 {
+        for a in 0..50 {
+            let part = |i| Part { recall: format!("r{k}"), worktree: format!("/work/{a}"), file: format!("file:shop/src/{i}.ts"), name: format!("f{i}"), how: "uses".into(), ..Default::default() };
+            let Body::Notified { n } = super::notify(&format!("codex-{a}"), super::KIND, "high", "x".into(), vec![format!("r{k}")], format!("{k}:{a}")) else { unreachable!() };
+            t.engine.commit("human", None, vec![Body::Notified { n: Notification { parts: (0..30).map(part).collect(), ..n } }]).unwrap();
+        }
+    }
+    let after = begins();
+    assert!(after < before * 10, "{before:?}, and {after:?} once they were told");
 }
 
 /// Python, Rust and Go: a caller, a copy under other names, and one who has nothing to do with it.
@@ -561,6 +743,9 @@ fn older_peers_go_on_without_it() {
     crate::intake::files(&team, "oldbox", &json!({"wt": wt, "repo": repo, "files": [old("src/net.ts", &NET.replace("wait *= 2", "wait *= 4"))]})).unwrap();
     let v = call(&a, "recall.show", &json!({"kind": "human", "cwd": here, "resource": "src/net.ts#retryWithBackoff"})).unwrap();
     assert_eq!(v["unknown"], json!([wt]), "{}", v["text"]);
+    let l = call(&a, "recall.list", &json!({"kind": "human", "cwd": here})).unwrap();
+    let r = &l["recalls"][0];
+    assert_eq!((&r["told"], &r["clean"], r["unknown"].as_array().map(Vec::len), &r["over"]), (&json!(1), &json!(0), Some(1), &json!(false)), "{}", l["text"]);
     // the machine is updated: the server asks for the files again, though it has their text
     let hash = crate::index::hash_hex(USE.as_bytes());
     let ask = |functions: Value| crate::intake::manifest(&team, "oldbox", &json!({"wt": wt, "repo": repo, "entries": [["src/order.ts", hash]], "functions": functions})).unwrap()["missing"].clone();

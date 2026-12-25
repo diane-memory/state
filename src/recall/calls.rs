@@ -51,7 +51,7 @@ pub fn named_here(engine: &Engine, p: &Value) -> Value {
 }
 
 /// The function that is meant, as a recall of it that nobody made yet.
-fn target(engine: &Engine, p: &Value) -> Result<Recall, String> {
+pub(super) fn target(engine: &Engine, p: &Value) -> Result<Recall, String> {
     let q = named_here(engine, p);
     let said = req(&q, "resource")?;
     let (res, func, branch) = read_target(said);
@@ -134,13 +134,13 @@ fn look_here(engine: &Engine, res: &str, at: &str) {
 /// `recall.show`: what a recall of a function would find, or how an open one (`r12`) stands.
 pub fn show(engine: &Arc<Engine>, p: &Value) -> R {
     if let Some(r) = ps(p, "resource").and_then(|id| engine.read(|s| s.recalls.get(id).cloned())) {
-        return Ok(answer(engine, &r, &survey(engine, &r, false), None));
+        return Ok(answer(engine, &r, &survey(engine, &r, false, ASK_GIT), None));
     }
     let r = target(engine, p)?;
     // (one that is open already is asked about as that)
     let open = engine.read(|s| s.open_recalls(&r.resource).find(|o| same_code(o, &r)).cloned());
     let r = open.unwrap_or(r);
-    Ok(answer(engine, &r, &survey(engine, &r, false), None))
+    Ok(answer(engine, &r, &survey(engine, &r, false, ASK_GIT), None))
 }
 
 fn same_code(a: &Recall, b: &Recall) -> bool {
@@ -168,7 +168,7 @@ pub fn open(engine: &Arc<Engine>, p: &Value) -> R {
     let new = events.into_iter().find_map(|e| if let Body::Recalled { recall } = e.body { Some(recall) } else { None });
     let r = standing.clone().or(new).ok_or("the recall was not recorded")?;
     // (each edit is held against it from here on, so nobody slips through while the rest is looked over)
-    let found = survey(engine, &r, false);
+    let found = survey(engine, &r, false, ASK_GIT);
     let told = tell(engine, &by, &r.id, &found)?;
     let r = engine.read(|s| s.recalls.get(&r.id).cloned()).unwrap_or(r);
     let mut out = answer(engine, &r, &found, Some(&told));
@@ -199,16 +199,26 @@ struct Progress {
     /// their work has it no more
     clean: Vec<String>,
     left: Vec<String>,
+    /// their machine does not say what is in their files now
+    unknown: Vec<String>,
     unread: Vec<String>,
 }
 
+impl Progress {
+    fn told(&self) -> usize {
+        self.clean.len() + self.left.len() + self.unknown.len()
+    }
+}
+
 fn progress(s: &State, r: &Recall, found: &Survey) -> Progress {
-    let mut out = Progress { clean: vec![], left: vec![], unread: vec![] };
+    let mut out = Progress { clean: vec![], left: vec![], unknown: vec![], unread: vec![] };
     for (a, parts) in r.told.iter().filter(|(a, _)| live(s, a)) {
         // (a changed copy is seen to once it was changed again)
         let stands = |p: &Part| found.all.iter().any(|f| f.is(p) && f.of == p.of && f.shape == p.shape);
         let label = s.agent_label(a);
-        if parts.iter().any(stands) { out.left.push(label.clone()) } else { out.clean.push(label.clone()) }
+        let hidden = |p: &Part| found.unknown.contains(&p.worktree);
+        let of = if parts.iter().any(stands) { &mut out.left } else if parts.iter().any(hidden) { &mut out.unknown } else { &mut out.clean };
+        of.push(label.clone());
         if !r.heard.contains(a) {
             out.unread.push(label);
         }
@@ -225,7 +235,7 @@ pub fn list(engine: &Arc<Engine>, p: &Value) -> R {
     // (each looks over the whole repository, mostly waiting for git)
     let looked: Vec<Survey> = std::thread::scope(|sc| {
         let part = open.len().div_ceil(4).max(1);
-        let all: Vec<_> = open.chunks(part).map(|some| sc.spawn(|| some.iter().map(|r| survey(engine, r, true)).collect::<Vec<_>>())).collect();
+        let all: Vec<_> = open.chunks(part).map(|some| sc.spawn(|| some.iter().map(|r| survey(engine, r, true, ASK_GIT)).collect::<Vec<_>>())).collect();
         all.into_iter().flat_map(|t| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
     });
     for (r, found) in open.iter().zip(looked) {
@@ -237,7 +247,10 @@ pub fn list(engine: &Arc<Engine>, p: &Value) -> R {
                 line.push_str("\n   made by another version of State, which read code in another way: recall it again");
                 return (line, json!({"id": r.id, "other_scheme": true}));
             }
-            line.push_str(&format!("\n   told {}, clean now {}, left {}{}", at.clean.len() + at.left.len(), at.clean.len(), at.left.len(), if at.left.is_empty() { String::new() } else { format!(" ({})", some(&at.left, 5)) }));
+            line.push_str(&format!("\n   told {}, clean now {}, left {}{}", at.told(), at.clean.len(), at.left.len(), if at.left.is_empty() { String::new() } else { format!(" ({})", some(&at.left, 5)) }));
+            if !at.unknown.is_empty() {
+                line.push_str(&format!(", not known {} ({}): a State older than recalls runs there, or its API is kept on its machine", at.unknown.len(), some(&at.unknown, 5)));
+            }
             if !at.unread.is_empty() {
                 line.push_str(&format!("\n   not read yet by {}: they hear it with their next step", some(&at.unread, 5)));
             }
@@ -245,11 +258,11 @@ pub fn list(engine: &Arc<Engine>, p: &Value) -> R {
             if !here.is_empty() {
                 line.push_str(&format!("\n   nobody is there to be told of this, so it is for the human:\n     {}", here.join("\n     ")));
             }
-            let over = at.left.is_empty() && here.is_empty() && found.concerned.is_empty() && !found.forms.values().any(|f| *f) && found.unknown.is_empty();
+            let over = at.left.is_empty() && here.is_empty() && found.concerned.is_empty() && !found.forms.values().any(|f| *f) && found.unknown.is_empty() && found.late.is_empty();
             if over {
                 line.push_str(&format!("\n   nothing of it is left that State sees. Close it: state recall --close {}", r.id));
             }
-            let v = json!({"id": r.id, "resource": r.resource, "name": r.name, "why": r.why, "by": r.by, "created": r.created, "told": at.clean.len() + at.left.len(), "clean": at.clean.len(), "left": at.left, "unread": at.unread, "ended": ended, "main": found.main.len(), "over": over});
+            let v = json!({"id": r.id, "resource": r.resource, "name": r.name, "why": r.why, "by": r.by, "created": r.created, "told": at.told(), "clean": at.clean.len(), "left": at.left, "unknown": at.unknown, "unread": at.unread, "ended": ended, "main": found.main.len(), "over": over});
             (line, v)
         });
         lines.push(line);
@@ -374,7 +387,11 @@ fn answer(engine: &Engine, r: &Recall, found: &Survey, told: Option<&[String]>) 
         if concerned.len() > 40 {
             t.push(format!("  … and {} more", concerned.len() - 40));
         }
-        t.extend(mine.iter().map(|(a, parts)| format!("Yours too:{}", row(a, parts).trim_start_matches(' ').split_once(": ").map(|x| format!(" {}", x.1)).unwrap_or_default())));
+        if !mine.is_empty() {
+            // (the caller's own session and its subagents: State leaves it to them to say so)
+            t.push("Yours too, and State tells none of these:".into());
+            t.extend(mine.iter().map(|(a, parts)| row(a, parts)));
+        }
         if !found.readers.is_empty() {
             let who: Vec<String> = found.readers.iter().map(label).collect();
             t.push(format!("Read it and has nothing of it: {}. Not told; State tells one when an edit of its begins to use or copy it.", some(&who, 6)));
@@ -388,10 +405,13 @@ fn answer(engine: &Engine, r: &Recall, found: &Survey, told: Option<&[String]>) 
             t.push(format!("Nobody is there to be told of this, so it is for the human:\n  {}", here.join("\n  ")));
         }
         if !found.behind.is_empty() {
-            t.push(format!("Still used on branches that are behind the main one, which has it no more: {}", some(&found.behind.iter().map(|w| found.branch(w)).collect::<Vec<_>>(), 6)));
+            t.push(format!("Still there from before on branches where the main one has it no more, or has it in another file: {}", some(&found.behind.iter().map(|w| found.branch(w)).collect::<Vec<_>>(), 6)));
         }
         if !found.unknown.is_empty() {
             t.push(format!("Not all is known of {}: a State older than recalls runs there, or its API is kept on its machine ({})", plural(found.unknown.len(), "folder"), some(&found.unknown.iter().map(|w| found.branch(w)).collect::<Vec<_>>(), 4)));
+        }
+        if !found.late.is_empty() {
+            t.push(format!("Not looked at in time: whether what {} has of it is its own work. State looks again within some minutes and tells who builds on it.", some(&found.late.iter().map(label).collect::<Vec<_>>(), 6)));
         }
         t.push(match found.others {
             0 => "No other agent works here.".into(),
@@ -415,6 +435,7 @@ fn answer(engine: &Engine, r: &Recall, found: &Survey, told: Option<&[String]>) 
             "same_on": same,
             "other_on": other,
             "unknown": found.unknown,
+            "late": found.late,
             "others": found.others,
         })
     })

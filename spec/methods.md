@@ -423,7 +423,8 @@ refused with the branches of each.
 Params: `resource` (or a recall's id), `worktree`. Result `{text, id: string|null, resource, name, line, concerned:
 [{agent, label, parts}], readers: [agent], alike, main, left, same_on: [branch], other_on: [branch], unknown: [worktree],
 others: n}`: whom a recall would be told, who read the function and has nothing of it, what only looks like it, what
-is on the base branch, what sessions left that are over, and how many agents it does not concern.
+is on the base branch, what sessions left that are over, and how many agents it does not concern. `late` (opt): agents
+that have some of it, where the server had no time to find out whether that is their own work; none of them is told by this call.
 - **[M-RECALL-1]** It tells nobody and appends no `recalled`.
 
 ### `recall.open` — caller. Durable.
@@ -441,7 +442,8 @@ open recalls.
 
 ### `recall.list`
 Result `{text, recalls: [{id, resource, name, why, by, created, told, clean, left: [label], unread: [label], ended, main, over}]}`:
-the open ones, with how many were told, how many of these have it no more, and who still has it. `over`: nothing
+the open ones, with how many were told, how many of these have it no more, and who still has it. `unknown` (opt) are those of
+whose files the server does not know the functions: they are not counted as `clean`. `over`: nothing
 of it is left that the server sees. A server MUST NOT close a recall by itself for that.
 
 ### `recall.close` — caller. Durable.
