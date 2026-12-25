@@ -1052,6 +1052,9 @@ function branchPage() {
   <h2>${esc(b.base)} recently</h2>${commits(b.base_recent) || `<div class="empty">—</div>`}`;
 }
 
+// a decision's history has "<time> active by <agent>" for each agent that said the same
+const confirms = d => (d.history || []).filter(h => /^\d+ active by (?!human|supervisor)/.test(h)).length;
+
 function knowledge() {
   const ds = S.decisions.filter(decInProj), ms = S.memories.filter(memInProj);
   return `
@@ -1059,7 +1062,7 @@ function knowledge() {
   <div class="sub">What the agents decided and learned, and who said it. A note about code is flagged when that code's public API changes, and dropped when the decision it rests on is replaced.</div>
   <h2>Decisions <span class="n">${ds.filter(d => d.status === "active").length} in force</span></h2>
   ${ds.length ? ds.map(d => `<div class="row">
-      <div class="main"><span class="title">${esc(d.title)}</span> <span class="tags">${d.status !== "active" ? st(d.status) : ""}${d.topic ? tag(d.topic, "purple") : ""}</span>
+      <div class="main"><span class="title">${esc(d.title)}</span> <span class="tags">${d.status !== "active" ? st(d.status) : ""}${d.topic ? tag(d.topic, "purple") : ""}${confirms(d) ? tag("confirmed by " + (confirms(d) + 1), "green") : ""}</span>
         ${d.choice ? `<div class="choice">${esc(d.choice)}</div>` : ""}
         ${d.rationale ? `<div class="muted ${clc("r:" + d.id)}" data-cl="r:${esc(d.id)}">${esc(d.rationale)}</div>` : ""}
         <div class="meta"><span><b>By</b> ${agentLink(d.by)}</span>${d.scope.length ? `<span><b>Applies to</b> ${d.scope.map(fileLink).join(", ")}</span>` : ""}${d.supersedes ? `<span><b>Replaces</b> ${esc((S.decisions.find(x => x.id === d.supersedes) || {}).title || d.supersedes)}</span>` : ""}</div>
@@ -1070,7 +1073,7 @@ function knowledge() {
   <h2>Notes <span class="n">${ms.length}${S.memories_archived ? ` · ${S.memories_archived} archived` : ""}</span></h2>
   ${S.memories_archived ? `<div class="faint small" style="margin:-4px 0 8px">Notes marked wrong leave after 14 days, outdated ones nobody re-confirmed after 30. Archived notes stay in the history; your assistant can find and restore them (state_recall with all).</div>` : ""}
   ${ms.length ? ms.map(m => `<div class="row">
-      <div class="main"><span class="title">${esc(m.title)}</span> <span class="tags">${m.status !== "active" ? st(m.status) : ""}${m.confirmations ? tag("confirmed by " + (m.confirmations + 1), "green") : ""}</span>
+      <div class="main"><span class="title">${esc(m.title)}</span> <span class="tags">${m.status !== "active" ? st(m.status) : ""}${m.confirmations ? tag("confirmed by " + (m.confirmations + 1), "green") : ""}${(S.met || {})[m.id] ? tag("met by " + S.met[m.id], "orange") : ""}</span>
         <div class="muted ${clc("m:" + m.id)}" data-cl="m:${esc(m.id)}">${esc(m.body)}</div>
         ${m.status_reason ? `<div class="small" style="color:var(--orange);margin-top:2px">${esc(m.status_reason)}</div>` : ""}
         <div class="meta"><span><b>From</b> ${m.provenance.map(agentLink).join(", ")}</span>${m.anchors.length ? `<span><b>About</b> ${m.anchors.map(a => fileLink(a.resource)).join(", ")}</span>` : ""}</div>
@@ -1396,7 +1399,7 @@ function bind(root) {
     if (a.method === "conflict.resolve" && !a.params.note) return ask(item.id, "How was it handled? (optional)", "Mark as handled", t => doAct("conflict.resolve", {agent: "human", id: a.params.id, note: t || "handled by you"}, "Marked as handled"), true);
     if (a.method === "ui.open") return go(a.params.page, a.params.arg);
     if (a.method === "agent.wake") return wakeAsk(item.id, a.params.id, a.params.text);
-    if (a.method === "attention.snooze") return doAct(a.method, a.params, "Hidden for 4 hours");
+    if (a.method === "attention.snooze") return doAct(a.method, a.params, a.params.hours > 24 ? "Hidden for two weeks" : "Hidden for 4 hours");
     doAct(a.method, Object.assign({agent: "human"}, a.params), a.label);
   });
   const runInline = () => { const i = document.getElementById("inline-input"); if (!i || !openInput) return; const t = i.value.trim(); if (!t && !openInput.allowEmpty) return; openInput.run(t); };

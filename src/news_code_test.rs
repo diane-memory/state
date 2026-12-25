@@ -544,7 +544,7 @@ fn after_an_upgrade_a_change_is_measured_by_what_was_there() {
             let resource = f.engine.read(|s| s.touches.keys().find(|r| r.ends_with("/src/page.ts")).unwrap().replace("page.ts", "user.ts"));
             let file = crate::model::FileVer { hash: crate::index::hash_hex(logged.as_bytes()), contract: Some("t2:0123456789ab".into()), exports: vec!["export const { load } = make(id)".into(), "export function save(id: string)".into()] };
             let top = f.engine.read(|s| s.agents[&agent].worktree.clone());
-            f.engine.commit(&agent, None, vec![crate::model::Body::Touched { agent: agent.clone(), resource, action: "write".into(), worktree: top.or(Some(wt.clone())), file: Some(file), via: "hook".into() }]).unwrap();
+            f.engine.commit(&agent, None, vec![crate::model::Body::Touched { agent: agent.clone(), resource, action: "write".into(), worktree: top.or(Some(wt.clone())), file: Some(file), via: "hook".into(), recalled: vec![] }]).unwrap();
         }
         edits.iter().for_each(|text| write(&f, "author", &f.a, "src/user.ts", text));
         asked(&f, at)
@@ -616,4 +616,34 @@ fn what_a_barrel_takes_from_another_file_did_not_go() {
     assert_ne!(told("barrel-2", &format!("{}{pill}", card.replace("string", "string, size: number")), page).len(), 0, "it takes more now");
     assert_ne!(told("barrel-3", pill, page).len(), 0, "it is gone");
     assert_ne!(told("barrel-4", card, "import { Card } from '../ui/old';\nCard('a');\n").len(), 0, "it is not where it is imported from");
+}
+
+/// A field that has another type: no text shows that a file was adapted to it, so the problem is open until
+/// the two are in one copy.
+#[test]
+fn a_field_of_another_type_on_another_branch_is_a_problem_until_the_two_meet() {
+    let user = |role: &str| format!("pub enum Role {{ Admin }}\npub struct RoleName(pub String);\npub struct User {{\n    pub id: u32,\n    pub role: {role},\n}}\n");
+    let page = "use crate::user::User;\npub fn admin(u: &User) -> bool { is_admin(&u.role) }\n";
+    let f = project("retyped", &[("src/main.rs", "mod user;\nmod page;\nmod idle;\nfn main() {}\n"), ("src/user.rs", &user("Role")), ("src/page.rs", page), ("src/idle.rs", "use crate::user::User;\npub fn id(u: &User) -> u32 { u.id }\n")]);
+    let head = || crate::git::git(&f.a, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+    sh(Path::new(&f.u), &["merge", "-q", "--ff-only", &head()]);
+    let look = || crate::scan::TestScanner::new().scan(&f.engine, &f.u);
+    look();
+    let open = || f.engine.read(|s| s.conflicts.values().filter(|c| c.status == "open" && c.kind == "dependency").map(|c| (c.severity.clone(), c.resources[1].clone())).collect::<Vec<_>>());
+    // (what does not name the field is asked nothing)
+    for rel in ["src/page.rs", "src/idle.rs"] {
+        let text = std::fs::read_to_string(Path::new(&f.u).join(rel)).unwrap();
+        write(&f, "far", &f.u, rel, &format!("{text}pub fn more() {{}}\n"));
+    }
+    write(&f, "author", &f.a, "src/user.rs", &user("RoleName"));
+    let found = open();
+    assert!(found.len() == 1 && found[0].0 == "high" && found[0].1.ends_with("src/page.rs"), "{found:?}");
+    // an edit that has nothing to do with it does not close it
+    write(&f, "far", &f.u, "src/page.rs", &format!("{page}pub fn most() {{}}\n"));
+    assert_eq!(open().len(), 1);
+    commit(&f.a);
+    commit(&f.u);
+    sh(Path::new(&f.u), &["-c", "user.email=t@t", "-c", "user.name=t", "merge", "-q", "--no-edit", &head()]);
+    look();
+    assert!(open().is_empty(), "{:?}", open());
 }

@@ -205,6 +205,9 @@ pub fn manifest(engine: &Engine, edge: &str, body: &Value) -> Result<Value, Stri
     if !crate::push::describes(&crate::identities::machine(edge), wt, repo) {
         return Err("an edge may only describe its own worktrees".into());
     }
+    // (it can tell more of a file now than when it sent it)
+    let functions = body["functions"].as_u64();
+    let stale = |f: &FileInfo| functions.is_some() && f.functions.as_ref().map(|f| f.scheme as u64) != functions;
     let mut missing = Vec::new();
     let mut idx = engine.index.write().unwrap();
     for e in body["entries"].as_array().into_iter().flatten() {
@@ -212,7 +215,7 @@ pub fn manifest(engine: &Engine, edge: &str, body: &Value) -> Result<Value, Stri
         let res = crate::index::file_res(repo, rel);
         // an edge's claims about content only ever stand for that edge
         let key = format!("{edge}|{res}#{hash}");
-        match idx.blobs.get(&key).cloned() {
+        match idx.blobs.get(&key).filter(|f| !stale(f)).cloned() {
             Some(f) => {
                 idx.put(res, wt, f);
             }

@@ -1339,3 +1339,28 @@ fn a_change_committed_at_once_is_told_as_committed() {
     let n = news(&f, "ua");
     assert!(n.len() == 1 && n[0].1.contains("See it: `git show a:src/api.ts`"), "{n:?}");
 }
+
+/// Whoever heard of a change hears only what came since, and of additions alone nothing: neither who
+/// uses the file nor who edits it too. Who has not heard yet gets one message with all of it.
+#[test]
+fn whoever_heard_of_a_change_hears_only_what_is_new_since() {
+    let f = shop("since");
+    edit(&f, "ua", &f.u, "src/api.ts", &format!("{BASE}// mine\n"));
+    edit(&f, "uo", &f.u, "src/use.ts", "import { login } from './api';\nlogin(2);\n");
+    let new = "export function login(a, b) {}\nexport function list() {}\n";
+    edit(&f, "ab", &f.a, "src/api.ts", new);
+    for sid in ["ua", "uo"] {
+        assert!(prompt(&f, sid, &f.u).contains("login(a, b)"));
+    }
+    edit(&f, "ab", &f.a, "src/api.ts", &format!("{new}export function log(x) {{}}\n"));
+    edit(&f, "ab", &f.a, "src/api.ts", &format!("{new}export function log(x) {{}}\nexport const SEP = 1;\n"));
+    commit(&f.a, "log");
+    crate::scan::TestScanner::new().scan(&f.engine, &f.a);
+    assert_eq!((news(&f, "ua"), news(&f, "uo")), (vec![], vec![]));
+    edit(&f, "ub", &f.u, "src/late.ts", "import { login } from './api';\nlogin(3);\n");
+    let late = told(&f, "ub");
+    assert!(late.len() == 1 && ["login(a, b)", "log(x)", "SEP"].iter().all(|w| late[0].1.contains(w)), "{late:?}");
+    edit(&f, "ab", &f.a, "src/api.ts", "export function login(a, b) {}\nexport function log(x) {}\nexport const SEP = 1;\n");
+    let n = news(&f, "ua");
+    assert!(n.len() == 1 && n[0].1.contains("removed `export function list()`") && !n[0].1.contains("login"), "{n:?}");
+}

@@ -529,6 +529,42 @@ fn a_freeze_from_the_terminal_is_the_humans_and_of_this_folder() {
 
 /// `state up` puts the operator server into the user's settings, where an agent State woke finds
 /// it as well: it must not get the human's key.
+/// `state recall` in the human's terminal is the human's; in an agent's shell it only looks.
+#[test]
+fn a_recall_from_the_terminal_is_the_humans() {
+    let h = Home::new("recall");
+    let shop = repository(&h, "shop");
+    std::fs::write(shop.join("net.ts"), "export function retry(send: Send, limit = 3) {\n  for (let n = 0; ; n++) {\n    const got = send();\n    if (got.ok || n >= limit) return got;\n    pause(2 ** n);\n  }\n}\n").unwrap();
+    std::fs::write(shop.join("order.ts"), "import { retry } from './net';\nexport const add = () => retry(post);\n").unwrap();
+    for args in [&["add", "."][..], &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "net"]] {
+        assert!(Command::new("git").args(args).current_dir(&shop).status().unwrap().success());
+    }
+    assert_eq!(h.run(&["up", "--no-service"]).0, 0);
+    let recall = |args: &[&str], agent: bool| {
+        let mut c = h.cmd(&[&["recall"], args].concat());
+        c.current_dir(&shop);
+        if agent {
+            c.env("CLAUDECODE", "1");
+        }
+        said(c.output().unwrap())
+    };
+    let (code, out, err) = recall(&["net.ts#retry", "it hides the \"real\" error"], false);
+    assert!(code == 0 && out.contains("add in order.ts uses it") && out.contains("Nobody was told") && out.contains("\"it hides the 'real' error\" --tell"), "{out}{err}");
+    let (_, out, _) = recall(&["net.ts#retry"], true);
+    assert!(out.contains("add in order.ts uses it"), "an agent's shell may look: {out}");
+    let (code, _, err) = recall(&["net.ts#retry", "wrong", "--tell"], true);
+    assert!(code == 1 && err.contains("state_tell"), "{err}");
+    let (code, out, err) = recall(&["net.ts#retry", "it hides the error", "--tell"], false);
+    assert!(code == 0 && out.contains("recalled by the human: \"it hides the error\"") && out.contains("No agent at work builds on it."), "{out}{err}");
+    let id = out.split(' ').next().unwrap().to_string();
+    assert!(recall(&[], false).1.starts_with(&format!("{id} retry in net.ts")));
+    let (code, out, _) = recall(&["--close", &id, "repaired"], false);
+    assert!(code == 0 && out.contains("is closed"), "{out}");
+    assert_eq!(recall(&[], false).1.trim(), "No recall is open.");
+    assert_eq!(recall(&["net.ts#retry", "--tell"], false).0, 2, "without a reason nobody is told");
+    assert!(recall(&["net.ts#nothing"], false).2.contains("no function nothing in net.ts"));
+}
+
 #[test]
 fn a_woken_agent_gets_no_operator_server() {
     let h = Home::new("woken");

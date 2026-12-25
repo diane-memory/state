@@ -61,7 +61,7 @@ fn seen(i: usize) -> Body {
 }
 
 fn touch(i: usize, file: &str, action: &str) -> Body {
-    Body::Touched { agent: format!("claude-{i}"), resource: format!("file:shop~1/{file}"), action: action.into(), worktree: Some(format!("/w{i}")), file: None, via: "hook".into() }
+    Body::Touched { agent: format!("claude-{i}"), resource: format!("file:shop~1/{file}"), action: action.into(), worktree: Some(format!("/w{i}")), file: None, via: "hook".into(), recalled: vec![] }
 }
 
 fn json(e: &Engine) -> serde_json::Value {
@@ -118,7 +118,7 @@ fn a_bug_in_the_reactor_does_not_lose_the_event() {
 }
 
 fn note(to: usize, n: usize, key: &str) -> Body {
-    Body::Notified { n: Notification { id: String::new(), agent: format!("claude-{to}"), kind: "note".into(), severity: "high".into(), text: format!("message <{n}>"), refs: vec![], created: now_ms(), acked: false, key: key.into(), from: None } }
+    Body::Notified { n: Notification { id: String::new(), agent: format!("claude-{to}"), kind: "note".into(), severity: "high".into(), text: format!("message <{n}>"), refs: vec![], created: now_ms(), acked: false, key: key.into(), from: None, parts: vec![] } }
 }
 
 /// What waits for an agent comes from the index, in the order a look at everything gives.

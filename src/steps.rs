@@ -88,6 +88,8 @@ impl Steps {
         self.best(place, second, second + 999, |s| match &s.command {
             Some(c) if only_looks(c) => 0,
             Some(c) if c.contains("git") && c.contains(verb) => 2 + (!subject.is_empty() && c.contains(subject)) as u8,
+            // (`state land` merges by itself)
+            Some(c) if verb == "merge" && crate::light::moves::lands(c) => 2,
             Some(_) => 1,
             None => 0,
         })
@@ -166,6 +168,15 @@ mod tests {
         // an edit tool writes only what it names
         s.begin("eva", "5", vec!["/v".into()], None, vec!["f".into()], 1000);
         assert_eq!((s.wrote("/v", "f", 1500), s.wrote("/v", "g", 1500)), (one("eva"), Who::Unknown));
+    }
+
+    #[test]
+    fn a_merge_is_the_landings_not_the_builds_beside_it() {
+        let mut s = Steps::default();
+        s.begin("ana", "1", vec!["/w".into()], Some("node gen.js".into()), vec![], 1000);
+        s.begin("ben", "2", vec!["/w".into()], Some("timeout 300 state land".into()), vec![], 1000);
+        assert_eq!(s.committed("/w", "", "merge", 2000), one("ben"));
+        assert_eq!(s.committed("/w", "", "commit", 2000), Who::Several(vec!["ana".into(), "ben".into()]));
     }
 
     #[test]

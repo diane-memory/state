@@ -56,6 +56,9 @@
     },
     "supersedes": {
      "type": "string"
+    },
+    "separate": {
+     "type": "boolean"
     }
    },
    "required": [
@@ -93,13 +96,49 @@
      "type": "object",
      "properties": {
       "id": {
-       "type": "string"
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ]
       },
       "duplicate": {
        "const": true
       },
       "superseded": {
        "type": "string"
+      },
+      "said": {
+       "type": "string"
+      },
+      "first": {
+       "type": "object",
+       "properties": {
+        "title": {
+         "type": "string"
+        },
+        "choice": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "by": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "title",
+        "choice",
+        "by"
+       ]
       }
      },
      "required": [

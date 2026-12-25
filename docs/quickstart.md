@@ -59,7 +59,7 @@ At session start the agent gets a short briefing in its context: who else is wor
 
 When an earlier session in the same folder is over, the briefing also says what it was on and what it left: its goal and your words, the steps left of its plan, its task with the last note, the files not committed. "Continue" is then enough for the next session. A subagent gets a few lines when it starts: the decisions in force and who else is at work.
 
-After that, news arrives with its next prompt, or with the first tool call it matters to. For example, if the Claude agent changes the public API of `server/auth.ts` and the Codex agent's `web/src/LoginForm.tsx` calls the route it serves, the Codex agent sees something like this when it next reads or edits one of the two files (or within ten minutes, in a digest):
+After that, news arrives with its next prompt, or with the first tool call it matters to. For example, if the Claude agent changes the public API of `server/auth.ts` and the Codex agent's `web/src/LoginForm.tsx` calls the route it serves, the Codex agent sees something like this when it next reads or edits one of the two files, runs its tests or commits (or within ten minutes, in a digest):
 
 ```text
 [check] claude · shop-auth changed the public API of server/auth.ts on branch claude/tenant-auth:

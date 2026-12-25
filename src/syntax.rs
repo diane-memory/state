@@ -11,8 +11,10 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use tree_sitter::{Language, Node, Parser, Tree};
 
+pub mod functions;
 mod go;
 mod js;
+pub mod parts;
 mod python;
 mod rust;
 
@@ -48,6 +50,7 @@ pub struct Facts {
     /// Rust: what a first path segment stands for here: `mod user;` → self::user, a `use`d name
     /// → its path
     pub local: BTreeMap<String, Vec<String>>,
+    pub functions: functions::Functions,
 }
 
 /// The types a route's handler names: of what it takes from a request, and of what it sends back.
@@ -118,7 +121,7 @@ type Members = HashMap<String, BTreeSet<String>>;
 /// A local name → the import it came from (index in `Facts::imports`) and its name there.
 type Locals = HashMap<String, (usize, String)>;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Lang {
     Ts,
     Tsx,
@@ -152,21 +155,145 @@ fn parse(l: Lang, src: &str) -> Option<Tree> {
     })
 }
 
-/// None: a language without a grammar here (the caller falls back to its own scan).
-pub fn facts(ext: &str, src: &str) -> Option<Facts> {
-    let (lang, code) = match ext {
+/// The grammar for a file's extension, and the text it reads: of a single-file component the
+/// `<script>` blocks, at their own offsets. None: a language without a grammar here.
+fn reads_as(ext: &str, src: &str) -> Option<(Lang, String)> {
+    Some(match ext {
         "ts" | "mts" | "cts" => (Lang::Ts, src.to_string()),
         "tsx" | "js" | "jsx" | "mjs" | "cjs" => (Lang::Tsx, src.to_string()),
-        // single-file components: the <script> blocks, at their own offsets
         "vue" | "svelte" => (Lang::Tsx, js::script_blocks(src)),
         "py" | "pyi" => (Lang::Py, src.to_string()),
         "rs" => (Lang::Rs, src.to_string()),
         "go" => (Lang::Go, src.to_string()),
         _ => return None,
-    };
+    })
+}
+
+/// None: a language without a grammar here (the caller falls back to its own scan).
+pub fn facts(ext: &str, src: &str) -> Option<Facts> {
+    let (lang, code) = reads_as(ext, src)?;
     let tree = parse(lang, &code)?;
+    let mut f = facts_of(tree.root_node(), code.as_bytes(), lang, ext);
+    // (a stub has no bodies)
+    if ext == "pyi" {
+        f.functions = Default::default();
+    }
+    Some(f)
+}
+
+/// Top-level definitions in `src` whose duplication in the same file is an error:
+/// `(namespace, name) -> count`, keeping distinct type (`'t'`) and value (`'v'`) namespaces in
+/// Rust and TypeScript (where `struct Foo { .. }` + `fn Foo` or `const Schema` + `type Schema` coexist;
+/// a unit or tuple struct, a class and an enum are in both), and skipping `#[cfg(...)]`-gated items,
+/// TS interfaces (which merge legally), and Go `init`.
+pub fn top_level_defs(ext: &str, src: &str) -> BTreeMap<(char, String), usize> {
+    let Some((lang, code)) = reads_as(ext, src) else { return BTreeMap::new() };
+    if matches!(lang, Lang::Py) {
+        return BTreeMap::new();
+    }
+    let Some(tree) = parse(lang, &code) else { return BTreeMap::new() };
     let root = tree.root_node();
+    if root.has_error() {
+        return BTreeMap::new();
+    }
     let b = code.as_bytes();
+    let mut out = BTreeMap::new();
+    let mut bump = |ns: char, name: &str| {
+        if !name.is_empty() && name != "_" {
+            *out.entry((ns, name.to_string())).or_insert(0) += 1;
+        }
+    };
+    match lang {
+        Lang::Rs => {
+            let mut gated = false;
+            for n in named(root) {
+                if n.kind() == "attribute_item" {
+                    let t = text(n, b);
+                    if t.contains("cfg(") || t.contains("cfg_attr(") {
+                        gated = true;
+                    }
+                    continue;
+                }
+                if is_comment(n.kind()) {
+                    continue;
+                }
+                if std::mem::take(&mut gated) {
+                    continue;
+                }
+                let ns = match n.kind() {
+                    "function_item" | "const_item" | "static_item" => Some('v'),
+                    "struct_item" | "enum_item" | "trait_item" | "type_item" | "union_item" | "mod_item" => Some('t'),
+                    _ => None,
+                };
+                if let (Some(ns), Some(id)) = (ns, field(n, "name")) {
+                    bump(ns, text(id, b));
+                    // (`struct Foo;` and `struct Foo(u8);` are values, too)
+                    if n.kind() == "struct_item" && field(n, "body").is_none_or(|x| x.kind() == "ordered_field_declaration_list") {
+                        bump('v', text(id, b));
+                    }
+                }
+            }
+        }
+        Lang::Go => {
+            for n in named(root) {
+                match n.kind() {
+                    "function_declaration" => {
+                        if let Some(id) = field(n, "name") {
+                            let name = text(id, b);
+                            if name != "init" {
+                                bump('v', name);
+                            }
+                        }
+                    }
+                    "type_declaration" => {
+                        for spec in named(n) {
+                            if matches!(spec.kind(), "type_spec" | "type_alias") {
+                                if let Some(id) = field(spec, "name") {
+                                    bump('v', text(id, b));
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Lang::Ts | Lang::Tsx => {
+            for n in named(root) {
+                let item = if n.kind() == "export_statement" { field(n, "declaration").unwrap_or(n) } else { n };
+                match item.kind() {
+                    "function_declaration" | "generator_function_declaration" | "class_declaration" | "enum_declaration" => {
+                        if let Some(id) = field(item, "name") {
+                            bump('v', text(id, b));
+                            if matches!(item.kind(), "class_declaration" | "enum_declaration") {
+                                bump('t', text(id, b));
+                            }
+                        }
+                    }
+                    "type_alias_declaration" => {
+                        if let Some(id) = field(item, "name") {
+                            bump('t', text(id, b));
+                        }
+                    }
+                    "lexical_declaration" => {
+                        for decl in named(item) {
+                            if decl.kind() == "variable_declarator" {
+                                if let Some(id) = field(decl, "name").filter(|x| x.kind() == "identifier") {
+                                    bump('v', text(id, b));
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Lang::Py => {}
+    }
+    out
+}
+
+fn facts_of(root: Node, b: &[u8], lang: Lang, ext: &str) -> Facts {
     let mut f = Facts { broken: root.has_error(), ..Default::default() };
     match lang {
         Lang::Ts | Lang::Tsx => js::read(root, b, ext == "vue", &mut f),
@@ -174,7 +301,8 @@ pub fn facts(ext: &str, src: &str) -> Option<Facts> {
         Lang::Rs => rust::read(root, b, &mut f),
         Lang::Go => go::read(root, b, &mut f),
     }
-    Some(f)
+    f.functions = functions::read(root, b, lang);
+    f
 }
 
 fn text<'a>(n: Node, b: &'a [u8]) -> &'a str {
@@ -342,30 +470,34 @@ fn built_string(a: Node, b: &[u8]) -> Option<String> {
 
 /// The source with the given node kinds replaced by spaces (newlines kept).
 fn blank(root: Node, b: &[u8], kinds: &[&str]) -> String {
+    let of = root.language();
+    let kinds: Vec<u16> = (0..of.node_kind_count() as u16).filter(|id| of.node_kind_for_id(*id).is_some_and(|k| kinds.contains(&k))).collect();
     let mut out = b.to_vec();
-    let mut stack = vec![root];
-    while let Some(n) = stack.pop() {
-        if kinds.contains(&n.kind()) {
+    each(root, |n| {
+        if kinds.contains(&n.kind_id()) {
             for x in &mut out[n.start_byte()..n.end_byte()] {
                 if *x != b'\n' {
                     *x = b' ';
                 }
             }
-            continue;
         }
-        stack.extend(kids(n));
-    }
+    });
     String::from_utf8_lossy(&out).to_string()
 }
 
 /// Every node of the tree, depth first.
 fn each<'t>(root: Node<'t>, mut f: impl FnMut(Node<'t>)) {
-    let mut stack = vec![root];
-    while let Some(n) = stack.pop() {
-        f(n);
-        let mut k = kids(n);
-        k.reverse();
-        stack.extend(k);
+    let mut c = root.walk();
+    loop {
+        f(c.node());
+        if c.goto_first_child() {
+            continue;
+        }
+        while !c.goto_next_sibling() {
+            if !c.goto_parent() {
+                return;
+            }
+        }
     }
 }
 

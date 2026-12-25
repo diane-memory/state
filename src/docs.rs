@@ -15,6 +15,8 @@ const PAGES: &[(&str, &str, &str)] = &[
     ("pricing", "Start", include_str!("../docs/pricing.md")),
     ("agents", "Use", include_str!("../docs/agents.md")),
     ("operator", "Use", include_str!("../docs/operator.md")),
+    ("recall", "Use", include_str!("../docs/recall.md")),
+    ("land", "Use", include_str!("../docs/land.md")),
     ("dashboard", "Use", include_str!("../docs/dashboard.md")),
     ("use-case-four-agents", "Field tests", include_str!("../docs/use-case-four-agents.md")),
     ("case-fifty-agents", "Field tests", include_str!("../docs/case-fifty-agents.md")),
@@ -26,6 +28,7 @@ const PAGES: &[(&str, &str, &str)] = &[
     ("guarantees", "Run and trust", include_str!("../docs/guarantees.md")),
     ("security", "Run and trust", include_str!("../docs/security.md")),
     ("architecture", "Run and trust", include_str!("../docs/architecture.md")),
+    ("roadmap", "Run and trust", include_str!("../docs/roadmap.md")),
 ];
 
 /// Pictures the pages show (docs/img/), served at /docs/img/<name>.
@@ -169,3 +172,30 @@ pub fn page(slug: &str) -> Response {
 
 /// The page around the text, in the landing page's style.
 pub(crate) const TEMPLATE: &str = include_str!("../web/docs.html");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The site's pages name no page of the documentation that is not served.
+    #[test]
+    fn every_link_of_the_site_into_the_docs_has_a_page() {
+        for (name, html) in [("landing", include_str!("../web/landing.html")), ("app", include_str!("../web/app.html")), ("index", include_str!("../web/index.html")), ("terms", include_str!("../web/terms.html"))] {
+            for link in html.split("href=\"/docs/").skip(1) {
+                let page = link.split(['"', '#', '?']).next().unwrap_or("").trim_end_matches(".md");
+                assert!(PAGES.iter().any(|(slug, ..)| *slug == page), "{name} links to /docs/{page}");
+            }
+        }
+    }
+
+    /// A page that is not in `PAGES` is linked to on GitHub's main, where a new one is not before the release.
+    #[test]
+    fn every_page_of_the_docs_folder_is_served() {
+        for f in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/docs")).unwrap() {
+            let name = f.unwrap().file_name().into_string().unwrap();
+            if let Some(slug) = name.strip_suffix(".md") {
+                assert!(PAGES.iter().any(|(s, ..)| *s == slug), "docs/{name} is not in PAGES");
+            }
+        }
+    }
+}

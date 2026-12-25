@@ -84,7 +84,9 @@ about other agents' branches. That led to the delivery policy State uses now
 
 - urgent news (a human's message, a lock taken away, a deadlock, an API change already in the
   agent's own copy) goes out on the next step, once per subject per quiet period;
-- news about a file goes out when the agent touches that file, once per file per quiet period;
+- news about a file goes out when the agent touches that file, once per file per quiet period; a
+  changed or removed API that its code uses, once per change, also when it runs or commits its work;
+- an agent's message to everyone waits two minutes at the most, with the others that came meanwhile;
 - the rest waits for a digest: the next prompt, `state_sync`, or every 10 minutes.
 
 | 100 simulated agents | Before | After |

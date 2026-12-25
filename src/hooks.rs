@@ -4,7 +4,7 @@
 //! call is refused. The story is told by `take_step` and the five steps after it.
 
 use crate::briefing::briefing;
-use crate::delivery::{deliver, deliver_for, quiet_ms};
+use crate::delivery::{deliver, deliver_for, deliver_with_work, quiet_ms, Work};
 use crate::dialects::{antigravity, grok};
 use crate::engine::{short, Engine, TraceRow};
 use crate::git::GitInfo;
@@ -92,6 +92,7 @@ struct Step<'a> {
     failure: Option<String>,
     /// this answer never reaches the model: news waits instead of being marked delivered
     hold: bool,
+    began: std::time::Instant,
 }
 
 /// From the payload of a hook to its answer: the step is recorded, and what matters to the agent now
@@ -136,7 +137,7 @@ pub fn take_step(engine: &Arc<Engine>, kind: &str, v: &Value, raw_len: usize) ->
     }
 
     let (tool, input) = (text(v, "tool_name"), &v["tool_input"]);
-    let step = Step { engine, payload: v, kind, session, agent, is_sub: sub.is_some(), cwd, place, hook, tool, input, command: shell_command(input), paths: tool_paths(tool, input), response, failure: tool_failed(response), hold: v["hold_news"] == true };
+    let step = Step { engine, payload: v, kind, session, agent, is_sub: sub.is_some(), cwd, place, hook, tool, input, command: shell_command(input), paths: tool_paths(tool, input), response, failure: tool_failed(response), hold: v["hold_news"] == true, began };
     step.trace(raw_len);
     let first = step.is_first(&bodies);
 
@@ -188,7 +189,7 @@ impl Step<'_> {
         crate::callers::bury(self.engine);
         crate::knowledge::forget(self.engine, &self.agent);
         let brief = briefing(self.engine, &self.agent, met.as_ref());
-        let broken = self.place.as_ref().filter(|_| !self.hold).and_then(|i| crate::broken::news(self.engine, &self.agent, i, None));
+        let broken = self.place.as_ref().filter(|_| !self.hold).and_then(|i| crate::broken::news(self.engine, &self.agent, i, None, false));
         match broken.or_else(|| self.unseen()) {
             Some(news) => format!("{brief}\n[state] {news}"),
             None => brief,
@@ -198,7 +199,7 @@ impl Step<'_> {
     fn prompt(&self, mut bodies: Vec<Body>) -> String {
         let prompt = text(self.payload, "prompt");
         if let Some(goal) = prompt_goal(prompt).map(|g| if self.engine.remote { g } else { goal_from_file(&g, &self.engine.real(self.cwd)) }) {
-            let resources = self.place.as_ref().map(|i| mentioned_resources(self.engine, i, prompt)).unwrap_or_default();
+            let resources = self.place.as_ref().map(|i| mentioned_resources(self.engine, i, self.cwd, prompt)).unwrap_or_default();
             let goal = clip(&crate::secrets::redact(&goal), 240);
             let words = crate::handover::asked(self.engine, &self.agent, &prompt_lines(prompt), &goal);
             bodies.push(Body::Intention { agent: self.agent.clone(), text: goal, resources, source: "prompt".into(), plan: vec![] });
@@ -235,12 +236,17 @@ impl Step<'_> {
         }
         if self.command.is_some() || self.paths.iter().any(|(_, write)| *write) {
             let places = self.places(&writes);
+            if let Some(c) = &self.command {
+                crate::light::watch(self.engine, &places, c);
+            }
             self.engine.live.lock().unwrap().ran.begin(&self.agent, self.call_id(), places, self.command.clone(), resources, now_ms());
         }
-        if !warn.is_empty() {
-            return Ok(format!("[state] {}", warn.join(" ")));
+        let warn = if warn.is_empty() { String::new() } else { format!("[state] {}", warn.join(" ")) };
+        // (after a warning, news waits for the end of the call; a commit is there by then)
+        if self.hold || !warn.is_empty() && !self.commits() {
+            return Ok(warn);
         }
-        Ok(if self.hold { String::new() } else { self.news() })
+        Ok([warn, self.news()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n"))
     }
 
     fn after_tool(&self, mut bodies: Vec<Body>, failed_call: bool) -> String {
@@ -271,7 +277,12 @@ impl Step<'_> {
         }
         // a command may write anything, a patch more than it names: the scan compares the folder
         if self.command.is_some() || self.tool == "apply_patch" {
-            self.places(&self.would_write()).iter().for_each(|at| engine.request_scan(at));
+            let places = self.places(&self.would_write());
+            places.iter().for_each(|at| engine.request_scan(at));
+            if let Some(command) = &self.command {
+                let step = crate::light::Step { agent: &self.agent, cwd: self.cwd, command, response: self.response, checked: checked.as_ref(), places: &places, hold: self.hold };
+                crate::light::after(engine, &step);
+            }
         }
         if self.failure.is_some() {
             // (a plan that was refused is no plan)
@@ -296,7 +307,11 @@ impl Step<'_> {
                 engine.request_scan(&i.toplevel);
             }
         }
-        if self.hold { String::new() } else { self.news_after(checked.as_ref()) }
+        if self.hold {
+            self.known(checked.as_ref(), || false);
+            return String::new();
+        }
+        self.news_after(checked.as_ref())
     }
 
     fn turn_ends(&self, mut bodies: Vec<Body>) -> String {
@@ -442,6 +457,13 @@ impl Step<'_> {
         self.engine.read(|s| crate::overlap::changed_since(s, &self.agent, since).map(|(r, _)| r.clone()).collect())
     }
 
+    /// Those of them that are not committed.
+    fn not_committed(&self) -> Vec<String> {
+        let (now, mut files) = (now_ms(), self.changed_lately());
+        self.engine.read(|s| files.retain(|r| crate::overlap::unsettled(s, &self.agent, r, now)));
+        files
+    }
+
     /// News that goes out with this step: what is urgent, and what is about the files it works on.
     /// The rest waits for a digest.
     fn news(&self) -> String {
@@ -453,11 +475,24 @@ impl Step<'_> {
         let mut focus: Vec<String> = paths.iter().filter_map(|p| self.file(p)).map(|(i, rel)| crate::index::file_res(&i.repo, &rel)).collect();
         // A commit is a step on all it changed, and an agent that turns to State looks up from its
         // work: often the last of either before it ends, so what waits about its files goes along.
-        let commits = || self.command.as_deref().and_then(|c| git_work(self.engine, c, self.cwd)).is_some_and(|(verb, _)| verb == "add" || verb == "commit");
-        if self.tool.starts_with("mcp__state__") || commits() {
+        let commits = self.commits();
+        if commits || self.tool.starts_with("mcp__state__") {
             focus.extend(self.changed_lately());
         }
+        if commits {
+            return deliver_with_work(self.engine, &self.agent, 4, &focus, Work::Commits);
+        }
+        // whoever runs the tests may commit next, in one go: what is broken goes with these
+        if self.command.as_deref().and_then(|c| code_run(self.engine, c, self.cwd)).is_some() {
+            return deliver_with_work(self.engine, &self.agent, 4, &focus, Work::Tries(&self.not_committed()));
+        }
         deliver_for(self.engine, &self.agent, 4, Some(&focus))
+    }
+
+    /// Whether the command commits, or makes ready to, or lands what was committed: often the last thing an
+    /// agent does.
+    fn commits(&self) -> bool {
+        self.command.as_deref().is_some_and(|c| git_verbs(c, self.cwd).iter().any(|(verb, _)| verb == "add" || verb == "commit") || crate::light::moves::lands(c))
     }
 
     /// Why nothing may be changed now: a pause from a human or supervisor is enforced, not just
@@ -522,8 +557,15 @@ impl Step<'_> {
     /// News after a tool call, and what this very command makes worth knowing.
     fn news_after(&self, checked: Option<&crate::broken::Outcome>) -> String {
         let engine = self.engine;
-        let news = self.news();
         let command = self.command.as_deref().unwrap_or("");
+        // a command may have moved HEAD to a commit that is broken, or found it broken
+        let at = checked.map(|o| &o.at).or(self.place.as_ref()).filter(|_| !command.is_empty());
+        let broken = std::cell::OnceCell::new();
+        let ask = |noted| broken.get_or_init(|| at.and_then(|i| crate::broken::news(engine, &self.agent, i, checked, noted)));
+        // (a failure is one line: the note that speaks of it, or else the commit, or else who met it)
+        let known = self.known(checked, || ask(false).is_some());
+        let broken = ask(known.is_some()).clone();
+        let news = self.news();
         let note = if let Some(at) = self.failure.as_ref().and_then(|_| code_run(engine, command, self.cwd)) {
             // tests that fail in a shared folder may fail for what the others have half done
             self.unfinished_note(&at, "failure").map(|n| format!("{n} They may be why this failed."))
@@ -531,11 +573,15 @@ impl Step<'_> {
             // (an agent whose CLI shows nothing before a call hears it here)
             git_work(engine, command, self.cwd).filter(|(verb, _)| verb == "status" || verb == "add").and_then(|(_, at)| self.commit_note(&at))
         };
-        // a command may have moved HEAD to a commit that is broken, or found it broken
-        let at = checked.map(|o| &o.at).or(self.place.as_ref()).filter(|_| !command.is_empty());
-        let broken = at.and_then(|i| crate::broken::news(engine, &self.agent, i, checked));
-        let notes = broken.into_iter().chain(note).map(|n| format!("[state] {n}"));
+        let notes = known.into_iter().chain(broken).chain(note).map(|n| format!("[state] {n}"));
         Some(news).filter(|n| !n.is_empty()).into_iter().chain(notes).collect::<Vec<_>>().join("\n")
+    }
+
+    /// What others know of what this command shows to have failed.
+    fn known(&self, checked: Option<&crate::broken::Outcome>, broken: impl FnOnce() -> bool) -> Option<String> {
+        let (at, command) = (self.place.as_ref()?, self.command.as_deref()?);
+        let failed = crate::failed::of(command, self.cwd, self.response, &at.root)?;
+        crate::known::step(self.engine, &self.agent, at, self.response, &failed, checked, broken, self.hold, self.began)
     }
 
     fn commit_note(&self, place: &str) -> Option<String> {
@@ -685,23 +731,15 @@ fn worktrees_entered(engine: &Engine, cmd: &str, cwd: &str) -> Vec<String> {
 /// The git command in a shell line that shows, takes or throws away what is changed in a folder:
 /// its verb and that folder (`cd ../shop && git commit`, `git -C ../shop commit`).
 fn git_work(engine: &Engine, cmd: &str, cwd: &str) -> Option<(String, String)> {
-    for (dir, c) in commands_in(cmd, cwd) {
-        let mut words = shell::run(&c.words).iter().map(|w| w.as_str());
-        if words.next() != Some("git") {
-            continue;
-        }
-        let mut at = dir;
-        while let Some(w) = words.next() {
-            match w {
-                "-C" => at = at.join(words.next()?),
-                "-c" => drop(words.next()),
-                "add" | "commit" | "status" | "stash" | "checkout" | "switch" | "restore" | "reset" | "clean" => return Some((w.into(), engine.git_info(&at.to_string_lossy())?.toplevel)),
-                w if w.starts_with('-') => {}
-                _ => break,
-            }
-        }
-    }
-    None
+    let (verb, at) = git_verbs(cmd, cwd).into_iter().next()?;
+    Some((verb, engine.git_info(&at.to_string_lossy())?.toplevel))
+}
+
+/// All such commands of the line, each with the folder it is called in.
+fn git_verbs(cmd: &str, cwd: &str) -> Vec<(String, std::path::PathBuf)> {
+    const VERBS: &[&str] = &["add", "commit", "status", "stash", "checkout", "switch", "restore", "reset", "clean"];
+    let calls = |(dir, c): (std::path::PathBuf, shell::Command)| shell::git_call(&dir, &c.words).filter(|(_, verb, _)| VERBS.contains(verb)).map(|(at, verb, _)| (verb.to_string(), at));
+    commands_in(cmd, cwd).into_iter().filter_map(calls).collect()
 }
 
 /// The folder where a command runs the project's code or checks it, so that it can fail for what

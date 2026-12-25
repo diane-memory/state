@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 const DURABLE: &[&str] = &[
     "claim.acquire", "claim.release", "task.create", "task.claim", "task.update", "decision.record", "decision.status", "memory.remember", "memory.status",
     "agent.control", "lock.freeze", "note.send", "conflict.resolve", "conflict.open", "edge.add", "edge.remove", "attention.snooze",
+    "recall.open", "recall.close",
 ];
 
 /// On an edge these are decided by the cloud (claims, tasks, interventions, shared knowledge);
@@ -34,13 +35,14 @@ const DURABLE: &[&str] = &[
 pub const FORWARD: &[&str] = &[
     "intent.set", "claim.acquire", "claim.release", "task.create", "task.claim", "task.update", "decision.record", "decision.status", "memory.remember", "memory.status",
     "edge.add", "edge.remove", "conflict.resolve", "conflict.open", "note.send", "state.report", "agent.control", "agent.wake", "attention.snooze", "lock.freeze",
+    "recall.open", "recall.close",
 ];
 
 /// On an edge the cloud is asked these: its log goes back to the start, and it has the code of every
 /// machine. An edge has what came since it took its copy of the state, and the files on its own disk.
 /// (The dashboard's timelines, asked for at every change, are answered here: `Engine::history_before`
 /// fetches what is missing once.)
-const ASK: &[&str] = &["state.changes", "events.search", "digest", "state.value", "deps.of", "view.file"];
+const ASK: &[&str] = &["state.changes", "events.search", "digest", "state.value", "deps.of", "view.file", "recall.show", "recall.list"];
 
 /// The answer of the cloud or, when that is silent, what is known here, which then says so.
 fn ask(engine: &Arc<Engine>, f: &crate::edge::Follower, method: &str, p: &Value) -> R {
@@ -70,6 +72,11 @@ fn ask(engine: &Arc<Engine>, f: &crate::edge::Follower, method: &str, p: &Value)
         ["cwd", "process", "ancestors", "tool_use"].iter().for_each(|k| drop(q.as_object_mut().and_then(|o| o.remove(*k))));
         f.ask(method, q)
     };
+    if let Err(e) = &said {
+        if method.starts_with("recall.") && !crate::edge::silent(e) {
+            return Err(no_recalls(e.clone()));
+        }
+    }
     let why = match said {
         Ok(mut out) => {
             // (what State itself says to the agents, it says to those here)
@@ -94,6 +101,14 @@ fn ask(engine: &Arc<Engine>, f: &crate::edge::Follower, method: &str, p: &Value)
         }
     }
     Ok(out)
+}
+
+/// What a server that is older than recalls says to one, in words that help.
+fn no_recalls(e: String) -> String {
+    if !e.starts_with("unknown method") {
+        return e;
+    }
+    "The team's State server is older than recalls, so it cannot make or show one. It has to be updated first; everything else goes on as before".into()
 }
 
 /// A file named by its path in full, as a resource id; any other name as it is.
@@ -209,6 +224,9 @@ pub fn call(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
     let p = &clean;
     if FORWARD.contains(&method) {
         let f = engine.follower.lock().unwrap().clone();
+        if let Some(f) = f.as_ref().filter(|_| method.starts_with("recall.")) {
+            return forward(engine, f, method, &crate::recall::named_here(engine, p)).map_err(no_recalls);
+        }
         if let Some(f) = f {
             // the cloud decides
             let held = engine.read(|s| s.tasks.get(ps(p, "id")?)?.left_by.clone());
@@ -229,6 +247,9 @@ pub fn call(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
     if ASK.contains(&method) || method == "state.overview" && ps(p, "about").is_some_and(|a| !a.trim().is_empty()) {
         let f = engine.follower.lock().unwrap().clone();
         if let Some(f) = f {
+            if method.starts_with("recall.") {
+                return ask(engine, &f, method, &crate::recall::named_here(engine, p));
+            }
             return ask(engine, &f, method, p);
         }
     }
@@ -309,6 +330,10 @@ fn call_inner(engine: &Arc<Engine>, method: &str, p: &Value) -> R {
         "memory.status" => knowledge::set_note_status(engine, p),
         "edge.add" | "edge.remove" => link(engine, p, method == "edge.remove"),
         "deps.of" => deps(engine, p),
+        "recall.show" => crate::recall::show(engine, p),
+        "recall.list" => crate::recall::list(engine, p),
+        "recall.open" => crate::recall::open(engine, p),
+        "recall.close" => crate::recall::close(engine, p),
         "conflict.open" => open_problem(engine, p),
         "conflict.resolve" => close_problem(engine, p),
         "note.send" => tell(engine, p),
@@ -527,9 +552,9 @@ fn tell(engine: &Engine, p: &Value) -> R {
     if long > MESSAGE {
         return Err(format!("the message has {long} characters and at most {MESSAGE} are delivered: send the point of it, and put the rest in a file or in a task's detail and name it"));
     }
-    let to = recipients(engine, p)?;
+    let to = recipients(engine, p, &actor)?;
     let sent_to = engine.read(|s| match &to[..] {
-        [None] => "every active agent".to_string(),
+        [None] => "every session at work".to_string(),
         [Some(one)] => match s.agents.get(one).filter(|a| a.status == "ended") {
             // who takes over does not read another's messages
             Some(a) => format!("{}, whose session ended {} min ago: it reads this only if it is resumed.{} What whoever continues must know belongs in a note on the task (state_task action=update) or in state_remember", s.agent_label(one), (now_ms() - a.last_seen).max(0) / 60_000, free_now(s, one)),
@@ -539,6 +564,9 @@ fn tell(engine: &Engine, p: &Value) -> R {
     });
     // one agent, asked by another: the sender may have nothing to do until it answers
     let answers = !is_operator(&actor) && matches!(&to[..], [Some(one)] if !is_operator(one) && engine.read(|s| s.session_open(one)));
+    // (a session between two turns hears it when somebody starts the next one: State starts none, but for a
+    // channel. And one in a long call, or without hooks, is only not seen for a while)
+    let idle = matches!(&to[..], [Some(one)] if engine.read(|s| s.agents.get(one).is_some_and(|a| a.status == "idle")));
     // only the sender knows whether it needs an answer, and what is not said to be a report is a
     // question. (So is what asks something, whatever it is called: a question must not be missed)
     let to_human = to.first().is_some_and(|t| t.as_deref() == Some("human")) && !is_operator(&actor);
@@ -553,8 +581,9 @@ fn tell(engine: &Engine, p: &Value) -> R {
             _ => "Sent to the human: it waits for their answer. (What needs none is sent with report=true.)",
         }}));
     }
+    let turn = if idle { format!(" It is idle: its turn is over, or State has seen no step of it for {} min. It reads this with its next step, which the message brings about only if it runs with a channel: if this cannot wait, tell your human, or reach it with a tool that wakes it.", crate::housekeeping::IDLE_AFTER / 60_000) } else { String::new() };
     let wait = if answers { " If you can only wait for its answer or its push: state_sync with wait_s=300 returns when it is there (a sleep does not)." } else { "" };
-    Ok(json!({"ok": true, "text": format!("Sent to {sent_to}.{wait}")}))
+    Ok(json!({"ok": true, "text": format!("Sent to {sent_to}.{turn}{wait}")}))
 }
 
 /// What an agent that is gone changed last and nobody at work is on: who waits for it to change that
@@ -591,8 +620,8 @@ fn speaker(engine: &Engine, p: &Value) -> Result<(String, String), String> {
     Ok((from, if is_operator(&who) { who } else { format!("human via {who}") }))
 }
 
-/// Whom a message is for; None: everyone.
-fn recipients(engine: &Engine, p: &Value) -> Result<Vec<Option<String>>, String> {
+/// Whom a message of `from` is for; None: everyone.
+fn recipients(engine: &Engine, p: &Value, from: &str) -> Result<Vec<Option<String>>, String> {
     let to = match ps(p, "to") {
         None | Some("all" | "everyone") => return Ok(vec![None]),
         Some(to) => to,
@@ -602,10 +631,17 @@ fn recipients(engine: &Engine, p: &Value) -> Result<Vec<Option<String>>, String>
     if ["human", "the human", "user", "the user", "operator"].contains(&to.to_lowercase().as_str()) {
         return Ok(vec![Some("human".into())]);
     }
+    // a name that fits an agent fits its subagents, and mostly the agent is meant: a subagent gets what
+    // is sent to its id, or by a name that fits no session (but the one that writes to its own)
     let mut found = resolve_agents(engine, to);
+    let sessions: Vec<String> = engine.read(|s| found.iter().filter(|a| s.agents.get(*a).is_some_and(|a| !a.is_subagent())).cloned().collect());
+    if sessions.iter().any(|a| a != from) {
+        found = sessions;
+    }
     if found.is_empty() {
         // it left: the message waits for it, and the sender hears what that means
-        found.push(one_agent(engine, to)?);
+        let session = engine.read(|s| ended(s, to, &|a| !a.is_subagent()));
+        found.push(session.map_or_else(|| one_agent(engine, to), Ok)?);
     }
     if found.len() > 1 && p["all_matching"] != true {
         let names: Vec<String> = engine.read(|s| found.iter().map(|a| format!("{a} ({})", s.agent_label(a))).collect());
@@ -786,9 +822,13 @@ pub(crate) fn resolve_agents(engine: &Engine, q: &str) -> Vec<String> {
 
 /// The agent that a question is about: by id, by the name of one at work, or of one that ended.
 pub(crate) fn one_agent(engine: &Engine, q: &str) -> Result<String, String> {
-    let fits = |s: &State, a: &crate::model::Agent| a.id == q || spoken(&s.agent_label(&a.id)).contains(&spoken(q)) || branch(s, a).to_lowercase().contains(&spoken(q));
-    let ended = |s: &State| s.agents.values().filter(|a| fits(s, a)).max_by_key(|a| a.last_seen).map(|a| a.id.clone());
-    resolve_agents(engine, q).into_iter().next().or_else(|| engine.read(ended)).ok_or_else(|| format!("no agent matches '{q}'. Working now: {}", working(engine)))
+    resolve_agents(engine, q).into_iter().next().or_else(|| engine.read(|s| ended(s, q, &|_| true))).ok_or_else(|| format!("no agent matches '{q}'. Working now: {}", working(engine)))
+}
+
+/// The agent seen last that `q` fits, of those that `may` be meant, also one that ended.
+fn ended(s: &State, q: &str, may: &dyn Fn(&crate::model::Agent) -> bool) -> Option<String> {
+    let fits = |a: &crate::model::Agent| a.id == q || spoken(&s.agent_label(&a.id)).contains(&spoken(q)) || branch(s, a).to_lowercase().contains(&spoken(q));
+    s.agents.values().filter(|a| may(a) && fits(a)).max_by_key(|a| a.last_seen).map(|a| a.id.clone())
 }
 
 /// The names an agent can be called by, for an answer to a name that fits none.
@@ -830,7 +870,7 @@ fn own_url() -> String {
 
 /// Who is intervening: the dashboard sends `by` ("human"), an assistant sends its kind+cwd and
 /// acts on the human's behalf. Every intervention is logged with this actor.
-fn operator(engine: &Engine, p: &Value) -> Result<String, String> {
+pub(crate) fn operator(engine: &Engine, p: &Value) -> Result<String, String> {
     if let Some(b) = ps(p, "by") {
         return Ok(b.to_string());
     }

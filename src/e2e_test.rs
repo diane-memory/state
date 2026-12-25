@@ -959,6 +959,12 @@ fn a_machine_can_keep_goals_plans_commits_and_api_to_itself() {
     let mut d = Body::ConflictChecked { id: "x1".into(), agent: "a".into(), verdict: "missing".into(), evidence: "calls `pay` with 1 argument, and it takes 2".into() };
     w.body(&mut d);
     assert!(matches!(&d, Body::ConflictChecked { verdict, evidence, .. } if verdict == "missing" && !evidence.contains("pay")), "{d:?}");
+    // of recalled code it says in which file, not which function, nor by what its text could be known
+    let part = crate::recall::Part { recall: "r1".into(), worktree: "/w".into(), file: "file:r/a.ts".into(), name: "pay".into(), how: "alike".into(), of: "charge".into(), shape: "0c".into() };
+    let mut e = Body::Touched { agent: "a".into(), resource: "file:r/a.ts".into(), action: "write".into(), worktree: Some("/w".into()), file: None, via: String::new(), recalled: vec![part.clone()] };
+    w.body(&mut e);
+    let Body::Touched { recalled, .. } = &e else { unreachable!() };
+    assert_eq!(recalled[0], crate::recall::Part { name: String::new(), of: String::new(), shape: String::new(), ..part });
     let all = crate::withhold::Withhold::parse("all");
     assert!(all.goals && all.plans && all.commits && all.api);
     assert!(!crate::withhold::Withhold::parse("").any());
@@ -970,7 +976,7 @@ fn news_is_urgent_once_and_otherwise_waits_for_the_step_it_concerns() {
     let f = fixture("nw");
     let a = codex_id();
     let n = |kind: &str, sev: &str, res: &str, key: &str| Body::Notified {
-        n: Notification { id: String::new(), agent: a.clone(), kind: kind.into(), severity: sev.into(), text: format!("{kind} about {res}"), refs: vec![res.into()], created: now_ms(), acked: false, key: key.into(), from: None },
+        n: Notification { id: String::new(), agent: a.clone(), kind: kind.into(), severity: sev.into(), text: format!("{kind} about {res}"), refs: vec![res.into()], created: now_ms(), acked: false, key: key.into(), from: None, parts: vec![] },
     };
     // a task boundary (session start) delivers whatever is pending and starts the quiet period
     crate::delivery::deliver(&f.engine, &a, 5);
@@ -986,13 +992,13 @@ fn news_is_urgent_once_and_otherwise_waits_for_the_step_it_concerns() {
     let out = crate::delivery::deliver_for(&f.engine, &a, 4, Some(&["file:r/x.ts".to_string()]));
     assert!(out.contains("overlap about file:r/x.ts") && !out.contains("decision"), "{out}");
     // more news on x.ts within the quiet period waits, even about something else: the agent
-    // knows x.ts is busy
-    f.engine.commit("test", None, vec![n("overlap", "warn", "file:r/x.ts", "c:x"), n("contract_changed", "warn", "file:r/x.ts", "cc:x:2")]).unwrap();
+    // knows x.ts is busy. Not so that what it uses of the file has changed
+    f.engine.commit("test", None, vec![n("overlap", "warn", "file:r/x.ts", "c:x"), n("left", "warn", "file:r/x.ts", "left:x"), n("contract_changed", "warn", "file:r/x.ts", "cc:x:2")]).unwrap();
     let out = crate::delivery::deliver_for(&f.engine, &a, 4, Some(&["file:r/x.ts".to_string()]));
-    assert!(out.is_empty(), "{out}");
+    assert!(out.contains("contract_changed") && out.lines().count() == 2, "{out}");
     // state_sync (or the next prompt) brings the rest
     let out = crate::delivery::deliver(&f.engine, &a, 10);
-    assert!(out.contains("decision") && out.contains("lock_lost") && out.contains("overlap") && out.contains("contract_changed"), "{out}");
+    assert!(out.contains("decision") && out.contains("lock_lost") && out.contains("overlap") && out.contains("left"), "{out}");
     // what asks for something now is not counted against the rest, which says how much of it waits
     let many = |kind: &str, sev: &str| (0..6).map(|i| n(kind, sev, &format!("file:r/{kind}{i}.ts"), &format!("{kind}{i}"))).collect::<Vec<_>>();
     f.engine.commit("test", None, [many("lock_free", "info"), many("check", "warn"), many("deadlock", "high")].concat()).unwrap();

@@ -166,7 +166,7 @@ fn state_tells_exactly_whom_the_statement_says() {
                             w.copy = Some((res.clone(), exports.clone()));
                             FileVer { hash: format!("h{}", rand(1000)), contract: Some(exports.join(";")), exports }
                         });
-                        engine.commit(a, None, vec![Body::Touched { agent: a.clone(), resource: r.clone(), action: if write { "edit".into() } else { "read".into() }, worktree: if file.is_some() { worktree_of(a) } else { None }, file, via: String::new() }]).unwrap();
+                        engine.commit(a, None, vec![Body::Touched { agent: a.clone(), resource: r.clone(), action: if write { "edit".into() } else { "read".into() }, worktree: if file.is_some() { worktree_of(a) } else { None }, file, via: String::new(), recalled: vec![] }]).unwrap();
                         if write { w.wrote.insert(r) } else { w.read.insert(r) };
                     }
                     2 | 3 => {
@@ -274,7 +274,7 @@ fn a_change_reaches_who_claims_or_edits_the_file_and_not_the_authors_family() {
     let reader = id("claude", "s5", "/w/e");
     let beside = id("claude", "s6", "/w/a");
     let planner = id("claude", "s7", "/w/f");
-    let touch = |a: &str, action: &str| engine.commit(a, None, vec![Body::Touched { agent: a.into(), resource: res.clone(), action: action.into(), worktree: None, file: None, via: String::new() }]).unwrap();
+    let touch = |a: &str, action: &str| engine.commit(a, None, vec![Body::Touched { agent: a.into(), resource: res.clone(), action: action.into(), worktree: None, file: None, via: String::new(), recalled: vec![] }]).unwrap();
     touch(&sub, "read");
     touch(&editor, "edit");
     touch(&here, "edit");

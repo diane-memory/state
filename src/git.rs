@@ -179,6 +179,16 @@ pub fn base_branch(dir: &str) -> String {
     String::new()
 }
 
+/// The commit that a name stands for.
+pub fn commit_of(root: &str, of: &str) -> Option<String> {
+    git(root, &["rev-parse", "--verify", "--quiet", &format!("{of}^{{commit}}")]).map(|s| s.trim().to_string())
+}
+
+/// The last commit that two have in common.
+pub fn common(root: &str, a: &str, b: &str) -> Option<String> {
+    git(root, &["merge-base", a, b]).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
 /// How many commits `base` and HEAD have that the other has not.
 pub fn apart(root: &str, base: &str) -> (u32, u32) {
     let counts = git(root, &["rev-list", "--left-right", "--count", &format!("{base}...HEAD")]).unwrap_or_default();

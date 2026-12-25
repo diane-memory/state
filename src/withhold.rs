@@ -50,7 +50,10 @@ impl Withhold {
                 commit.author.clear();
             }
             Body::WorktreeState { wt } if self.commits => wt.subject.clear(),
-            Body::Touched { file: Some(f), .. } if self.api => f.exports = f.exports.iter().map(|l| crate::analyze::api_line(l)).collect(),
+            Body::Touched { file, recalled, .. } if self.api => {
+                recalled.iter_mut().for_each(|p| (p.name, p.of, p.shape) = Default::default());
+                file.iter_mut().for_each(|f| f.exports = f.exports.iter().map(|l| crate::analyze::api_line(l)).collect());
+            }
             Body::ContractChanged { removed, added, exports, .. } if self.api => {
                 for v in [removed, added, exports] {
                     *v = v.iter().map(|l| crate::analyze::api_line(l)).collect();
@@ -68,6 +71,8 @@ impl Withhold {
             // names of the API too: without them the cloud links direct imports only
             f.uses.clear();
             f.passes.clear();
+            // (what its functions are called, and what they call)
+            f.functions = None;
         }
     }
 }

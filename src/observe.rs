@@ -211,7 +211,17 @@ fn contract_body(agent: Option<&str>, res: &str, wt: &str, old: &BTreeSet<String
 
 /// `agent` did this to a file, which is now as `file` says.
 pub fn touched(agent: &str, res: &str, info: &GitInfo, action: &str, file: Option<&FileInfo>, via: &str) -> Body {
-    Body::Touched { agent: agent.to_string(), resource: res.to_string(), action: action.to_string(), worktree: Some(info.toplevel.clone()), file: file.map(filever), via: via.to_string() }
+    Body::Touched { agent: agent.to_string(), resource: res.to_string(), action: action.to_string(), worktree: Some(info.toplevel.clone()), file: file.map(filever), via: via.to_string(), recalled: vec![] }
+}
+
+/// `touched` for an edit that made `new` out of `old`, with what of recalled code it began to use or copy.
+#[allow(clippy::too_many_arguments)]
+fn written(engine: &Engine, agent: &str, res: &str, info: &GitInfo, action: &str, old: Option<&FileInfo>, new: Option<&FileInfo>, via: &str) -> Body {
+    let mut body = touched(agent, res, info, action, new, via);
+    if let (Body::Touched { recalled, .. }, Some(n)) = (&mut body, new) {
+        *recalled = crate::recall::begins(engine, agent, &info.toplevel, res, old, n);
+    }
+    body
 }
 
 fn filever(f: &FileInfo) -> FileVer {
@@ -376,7 +386,7 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
         let listed = || engine.read(|s| s.worktrees.get(&info.toplevel).is_some_and(|w| w.dirty.iter().any(|d| d.path == rel)));
         let changed_since = || head_moved(&info.root).is_none_or(|t| changed_at(&info.root, rel) >= t);
         let unsaid = via == "hook" && logged.is_none() && new.is_some() && (listed() || changed_since()) && git(&info.root, &["status", "--porcelain", "--", rel]).is_some_and(|s| !s.is_empty());
-        out.extend(agent.filter(|_| unsaid).map(|a| touched(a, &res, info, wrote(), new.as_deref(), via)));
+        out.extend(agent.filter(|_| unsaid).map(|a| written(engine, a, &res, info, wrote(), indexed.as_deref(), new.as_deref(), via)));
         return out;
     }
     if via == "sync" {
@@ -393,10 +403,12 @@ pub fn observe_write(engine: &Engine, agent: Option<&str>, info: &GitInfo, rel: 
             let same_words = indexed.as_ref().zip(new.as_ref()).is_some_and(|(o, n)| o.hash != n.hash && (&o.names, &o.uses, &o.api_used, &o.api_methods) == (&n.names, &n.uses, &n.api_used, &n.api_methods));
             // (nor what an older State recorded: from this edit on the log has it in today's form)
             let as_now = logged.as_ref().zip(new.as_ref()).is_some_and(|(l, n)| comparable(&l.contract, &n.contract));
-            if as_now && !changed && said_already(engine, agent, &res, same_words) {
+            let body = written(engine, agent, &res, info, wrote(), indexed.as_deref(), new.as_deref(), via);
+            let begins = matches!(&body, Body::Touched { recalled, .. } if !recalled.is_empty());
+            if !begins && as_now && !changed && said_already(engine, agent, &res, same_words) {
                 engine.metrics.coalesced.fetch_add(1, Relaxed);
             } else {
-                out.push(touched(agent, &res, info, wrote(), new.as_deref(), via));
+                out.push(body);
             }
         }
         if changed {

@@ -26,6 +26,10 @@ pub struct Outcome {
     /// where it ran
     pub at: GitInfo,
     pub command: String,
+    /// the same without fingerprints: it does not leave the machine
+    pub here: String,
+    /// and as a shell in the worktree's root would run it again, if that can be told
+    pub run: Option<String>,
     pub ok: bool,
     pub error: String,
     pub ts: Ms,
@@ -38,8 +42,11 @@ const QUIET: &[&str] = &["-q", "--quiet", "-v", "--verbose", "--no-fail-fast"];
 /// Arguments that ask for more than the command does without them; others choose a part of it.
 const WIDER: &[&str] = &["--workspace", "--all", "--all-targets", "--all-features", "--features", "--release", "-race", "./..."];
 
+/// The machine's own trouble, which says nothing of the code.
+pub(crate) const OWN: &[&str] = &["Address already in use", "EADDRINUSE", "ECONNREFUSED", "Connection refused", "Permission denied", "command not found", ": not found", "Could not resolve host"];
+
 /// The command, if it tests or builds the code, without what does not change its result.
-fn check(command: &Command) -> Option<String> {
+pub fn check(command: &Command) -> Option<String> {
     let words: Vec<&str> = runs_code(&command.words)?.iter().map(String::as_str).collect();
     let says = |w: &&str| w.to_ascii_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).any(|t| CHECKS.contains(&t));
     // (code given on the command line is not the project's, nor is a package that is fetched)
@@ -47,6 +54,52 @@ fn check(command: &Command) -> Option<String> {
     let inline = words.windows(2).any(|w| runs(w[0]) && matches!(w[1], "-c" | "-e" | "-" | "-p"));
     let fetches = matches!(words.get(1), Some(&("install" | "i" | "add" | "pip")));
     (!inline && !fetches && words.iter().any(says)).then(|| crate::secrets::redact(&words.join(" ")))
+}
+
+/// Whether a command does more than to check, by its words (`npm publish --tag test`, `make test-and-deploy`,
+/// `pytest --snapshot-update`): whoever ran it wanted that once. (The name of a test file says nothing.)
+fn does_more(words: &[String]) -> bool {
+    const DOES: &[&str] = &["publish", "deploy", "push", "upload", "apply", "destroy", "delete", "drop", "flush", "reset", "migrate", "seed", "rollout", "ship", "send", "sync", "fix", "update"];
+    let file = |i: usize, w: &str| i > 0 && !w.starts_with('-') && (w.contains(['/', '.']) || w.contains("::"));
+    let tells = |w: &str| w.to_ascii_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).any(|t| DOES.contains(&t));
+    // (what stands behind `-k` is a test's name)
+    words.iter().enumerate().any(|(i, w)| !file(i, w) && tells(w) && !(i > 0 && matches!(words[i - 1].as_str(), "-k" | "-t" | "-run" | "--grep" | "-g")))
+}
+
+/// A command as a line of shell, for `state land` to run it again. None: what is in it is not all there is (a
+/// variable, a pattern that the shell filled in, a secret), or it does more than to check.
+fn as_line(command: &Command) -> Option<String> {
+    const BEFORE: &[&str] = &["if", "elif", "then", "else", "while", "until", "do", "!", "{"];
+    let words = || command.words.iter().skip_while(|w| BEFORE.contains(&w.as_str()));
+    if words().any(|w| w.contains(['$', '`', '*', '?'])) || does_more(&command.words) {
+        return None;
+    }
+    // (`A="b c"` is an assignment only with its name outside the quotes)
+    let mut front = true;
+    let line: Vec<String> = words().map(|w| {
+        let name = w.split_once('=').filter(|(n, _)| front && !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+        front &= name.is_some();
+        name.map_or_else(|| crate::shell::quoted(w), |(n, v)| format!("{n}={}", if v.is_empty() { String::new() } else { crate::shell::quoted(v) }))
+    }).collect();
+    let line = line.join(" ");
+    (crate::secrets::redact(&line) == line).then_some(line)
+}
+
+/// What a line of shell checks, as `Outcome::here` has it; the line itself, when it is no check that State
+/// knows, or several, or when more than the check decides how it ends (`pytest || true`, `SLOW=1 pytest`).
+pub fn as_check(line: &str) -> String {
+    let all = crate::shell::commands(line);
+    let plain = line.replace("&&", " ").replace(">&", " ").replace("&>", " ");
+    let set = |c: &Command| c.words.first().is_some_and(|w| w.split_once('=').is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')));
+    if plain.contains([';', '&', '\n', '!']) || plain.contains("||") || all.iter().any(set) {
+        return line.trim().to_string();
+    }
+    let mut checks = all.iter().filter_map(|c| Some((c, check(c)?)));
+    match (checks.next(), checks.next()) {
+        (Some((c, what)), None) if c.dir.as_os_str().is_empty() => what,
+        (Some((c, what)), None) => format!("cd {} && {what}", crate::shell::quoted(&c.dir.to_string_lossy())),
+        _ => line.trim().to_string(),
+    }
 }
 
 /// Whether a command after a check may have put back the code that was checked, or moved HEAD.
@@ -79,7 +132,7 @@ fn counts(l: &str, what: &[&str]) -> bool {
 }
 
 /// Whether a line sums a failed run up: many failures have the same.
-fn sums_up(l: &str) -> bool {
+pub(crate) fn sums_up(l: &str) -> bool {
     const FAILED: &[&str] = &["error: could not compile", "error: test failed", "test result: FAILED", "FAILED (", "npm ERR!", "npm error", "BUILD FAILED", "make: ***", "SyntaxError:"];
     FAILED.iter().any(|f| l.starts_with(f)) || counts(l, &["failed", "failure", "failures", "error", "errors"])
 }
@@ -117,10 +170,8 @@ pub fn outcome(engine: &Engine, agent: &str, cmd: &str, cwd: &str, input: &Value
         return None;
     }
     let text = |k: &str| resp[k].as_str().unwrap_or("");
-    let out = [resp.as_str().unwrap_or(""), text("error"), text("stdout"), text("stderr"), text("output")].join("\n");
-    let out = strip_colours(&out);
-    let said = ["exit_code", "exitCode"].iter().find_map(|k| resp[*k].as_i64().or(resp["metadata"][*k].as_i64()));
-    let exit = said.or_else(|| text("error").strip_prefix("Exit code ")?.lines().next()?.trim().parse().ok());
+    let out = output(resp);
+    let exit = exit_code(resp).or_else(|| text("error").strip_prefix("Exit code ")?.lines().next()?.trim().parse().ok());
     // (Claude Code tells of a command that failed in a hook of its own)
     let exit = exit.or((resp["stdout"].is_string() && resp["error"].is_null()).then_some(0));
     let last = i + 1 == ran.len();
@@ -142,8 +193,7 @@ pub fn outcome(engine: &Engine, agent: &str, cmd: &str, cwd: &str, input: &Value
     }
     let command = command.replace(&format!("{}/", at.root), "");
     let error = if ok { String::new() } else { error_line(&out, &at.root) };
-    // the machine's own trouble, and a command that asks for what is not there
-    const OWN: &[&str] = &["Address already in use", "EADDRINUSE", "ECONNREFUSED", "Connection refused", "Permission denied", "command not found", ": not found", "Could not resolve host"];
+    // (and a command that asks for what is not there)
     const ASKED: &[&str] = &["no tests ran", "file or directory not found", "unexpected argument", "no test target", "did not match any packages", "Missing script"];
     if OWN.iter().chain(ASKED).any(|o| error.contains(o)) || error.contains(" deselected") && !fails(&error) || !ok && ["No space left on device", "signal: 9"].iter().any(|o| out.contains(o)) {
         return None;
@@ -151,9 +201,12 @@ pub fn outcome(engine: &Engine, agent: &str, cmd: &str, cwd: &str, input: &Value
     if !ok && not_installed(Path::new(&at.root), dir, &out) {
         return None;
     }
+    let from_root = |c: &str| if below.is_empty() { c.to_string() } else { format!("cd {} && {c}", crate::shell::quoted(&below)) };
+    let here = from_root(&clip(&command, 200));
+    let run = as_line(&ran[i].1).map(|c| from_root(&c));
     let (command, error) = if engine.edge.is_some() { sealed(&command, &error) } else { (command, error) };
     let command = if below.is_empty() { command } else { format!("cd {below} && {command}") };
-    Some(Outcome { agent: agent.into(), at, command: clip(&command, 200), ok, error, ts: now_ms() })
+    Some(Outcome { agent: agent.into(), at, command: clip(&command, 200), here, run, ok, error, ts: now_ms() })
 }
 
 /// Whether a check failed for a package that this copy has not installed: a new worktree or clone has
@@ -183,10 +236,26 @@ fn not_installed(root: &Path, dir: &Path, out: &str) -> bool {
 /// machine (docs/security.md), so all but the program and the words State knows go as fingerprints,
 /// by which two reports of one failure are still known as one.
 fn sealed(command: &str, error: &str) -> (String, String) {
-    let print = |t: &str| format!("#{}", &crate::index::hash_hex(t.as_bytes())[..8]);
     let known = |w: &str| CHECKS.contains(&w) || QUIET.contains(&w) || WIDER.contains(&w) || w == "run";
     let words: Vec<String> = command.split(' ').enumerate().map(|(i, w)| if i == 0 { base(w).to_string() } else if known(w) { w.to_string() } else { print(w) }).collect();
     (words.join(" "), if error.is_empty() || sums_up(error) { String::new() } else { print(error) })
+}
+
+/// The exit status that a tool's answer names.
+pub(crate) fn exit_code(resp: &Value) -> Option<i64> {
+    ["exit_code", "exitCode"].iter().find_map(|k| resp[*k].as_i64().or(resp["metadata"][*k].as_i64()))
+}
+
+/// All that a command printed, as a tool's answer has it.
+pub(crate) fn output(resp: &Value) -> String {
+    let text = |k: &str| resp[k].as_str().unwrap_or("");
+    let all = [resp.as_str().unwrap_or(""), text("error"), text("stdout"), text("stderr"), text("output")].join("\n");
+    if all.contains('\u{1b}') { strip_colours(&all) } else { all }
+}
+
+/// What a text is known by on other machines.
+pub(crate) fn print(text: &str) -> String {
+    format!("#{}", &crate::index::hash_hex(text.as_bytes())[..8])
 }
 
 /// Terminal colours (`ESC [ … m`) would hide what a line starts with.
@@ -205,7 +274,7 @@ fn program(command: &str) -> &str {
 /// Whether `failed` passes too when `passed` does: the same command, or a wider one (`cargo test`
 /// for `cargo test cart`, not for `cargo test --workspace`). Tests of a compiled language that pass
 /// were built.
-fn covers(passed: &str, failed: &str) -> bool {
+pub(crate) fn covers(passed: &str, failed: &str) -> bool {
     if passed == failed || program(passed) != program(failed) {
         return passed == failed;
     }
@@ -213,7 +282,30 @@ fn covers(passed: &str, failed: &str) -> bool {
     let (ours, theirs) = (args(passed), args(failed));
     let more = theirs.iter().any(|w| WIDER.contains(&w.split('=').next().unwrap_or(w)) && !ours.contains(w));
     let built = matches!(program(failed).rsplit(' ').next(), Some("cargo" | "go" | "swift" | "zig" | "dotnet")) && theirs.iter().any(|w| w == "build" || w == "check");
-    !more && ours.iter().all(|w| theirs.contains(w) || QUIET.contains(&w.as_str()) || built && w == "test")
+    // (`tests` has `tests/cart.py::test_total`)
+    let below = |w: &str| theirs.iter().any(|t| t.strip_prefix(w.trim_end_matches('/')).is_some_and(|r| r.starts_with('/')) && !w.starts_with('-'));
+    !more && ours.iter().all(|w| theirs.contains(w) || QUIET.contains(&w.as_str()) || built && w == "test" || below(w))
+}
+
+/// Whether a check that passed stands for another one that was asked for, so that it need not run. That one
+/// may name a part of it, but have no option of its own: what those ask for (`clippy -- -D warnings`,
+/// `pytest --runslow`) nobody saw pass.
+pub fn speaks_for(passed: &str, asked: &str) -> bool {
+    let own = |w: &str| w.starts_with('-') && !QUIET.contains(&w) && !passed.split(' ').any(|p| p == w);
+    covers(passed, asked) && !asked.split(' ').any(own)
+}
+
+/// Which of two checks says more: the one that has the other in it; tests before others; one of everything
+/// before one that names a file or picks some (`-k cart`, `npm run test:unit`).
+pub fn wider<'a>(a: &'a str, b: &'a str) -> &'a str {
+    if covers(a, b) {
+        return a;
+    }
+    const PICKS: &[&str] = &["-k", "-t", "-p", "-g", "-run", "--package", "--lib", "--bin", "--bins", "--doc", "--test", "--grep", "--filter", "--lf", "--last-failed"];
+    let script = |w: &str| w.split_once(':').is_some_and(|(of, which)| of == "test" && !matches!(which, "all" | "ci" | "full"));
+    let part = |c: &str| c.split(' ').any(|w| PICKS.contains(&w.split('=').next().unwrap_or(w)) || script(w) || w.contains("::") || w.rsplit('/').next().is_some_and(|f| !w.starts_with('-') && f.contains('.') && f.len() > 2));
+    let rank = |c: &str| (c.contains("test"), !part(c));
+    if covers(b, a) || rank(b) >= rank(a) { b } else { a }
 }
 
 fn known<'a>(s: &'a State, repo: &'a str) -> impl Iterator<Item = (&'a Worktree, &'a Run)> {
@@ -243,7 +335,7 @@ fn mended<'a>(s: &'a State, repo: &'a str, f: &Run) -> Option<(&'a Worktree, &'a
 }
 
 /// Which of `commits` the history of `head` has. Asked of git once, HEAD's again when it moved.
-fn reached(engine: &Engine, root: &str, head: &str, commits: BTreeSet<&str>) -> BTreeSet<String> {
+pub(crate) fn reached(engine: &Engine, root: &str, head: &str, commits: BTreeSet<&str>) -> BTreeSet<String> {
     let (key, moved) = (format!("{root}\u{1}{head}"), if head == "HEAD" { head_moved(root) } else { Some(0) });
     let (_, mut known) = engine.live.lock().unwrap().reach.get(&key).filter(|(at, _)| Some(*at) == moved).cloned().unwrap_or_default();
     // (a commit's id comes from other machines, too)
@@ -438,8 +530,9 @@ impl Broken {
 
 /// What an agent whose folder is `at` has not heard yet of the broken commits its HEAD has: one
 /// line for a break, and one when it passed again if the agent met it itself. `ran`: the test or
-/// build that this step was.
-pub fn news(engine: &Engine, agent: &str, at: &GitInfo, ran: Option<&Outcome>) -> Option<String> {
+/// build that this step was. `noted`: the agent hears a note on what failed in it, and needs no second line
+/// on that.
+pub fn news(engine: &Engine, agent: &str, at: &GitInfo, ran: Option<&Outcome>, noted: bool) -> Option<String> {
     let failures: BTreeSet<String> = engine.read(|s| known(s, &at.repo).filter(|(_, r)| !r.ok).map(|(_, r)| r.commit.clone()).collect());
     let have = |commits: BTreeSet<&str>| if commits.is_empty() { BTreeSet::new() } else { reached(engine, &at.root, "HEAD", commits) };
     let broken = have(failures.iter().map(String::as_str).collect());
@@ -467,6 +560,16 @@ pub fn news(engine: &Engine, agent: &str, at: &GitInfo, ran: Option<&Outcome>) -
         // follow from it
         if open.iter().any(|o| program(&o.command) == program(&f.command) && !apart(o, f)) {
             continue;
+        }
+        // (it fails without this commit too: whoever meets it hears so then, `known.rs`. It still
+        // stands before what may follow from it)
+        if !b.mine && crate::known::elsewhere(engine, at, f) {
+            open.push(f);
+            continue;
+        }
+        let alike = |o: &&Outcome| program(&o.command) == program(&f.command) && (o.error.is_empty() || f.error.is_empty() || crate::failed::masked(&o.error) == crate::failed::masked(&f.error));
+        if noted && failed.as_ref().is_some_and(alike) {
+            heard.now("told", f);
         }
         if !b.mine && !heard.was("told", f) {
             if b.maybe.iter().any(|c| !reached(engine, &at.root, c, [f.commit.as_str()].into()).is_empty()) {

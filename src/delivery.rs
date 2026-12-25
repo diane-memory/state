@@ -17,6 +17,12 @@ pub fn quiet_ms() -> Ms {
     std::env::var("STATE_QUIET_MIN").ok().and_then(|v| v.parse::<f64>().ok()).map(|m| (m * 60_000.0) as Ms).unwrap_or(10 * 60_000)
 }
 
+/// How long what an agent tells everyone waits at most, so that several such messages come together.
+const FOR_EVERYONE: Ms = 2 * 60_000;
+
+/// How long an agent that heard of a change is left to adapt its file to it.
+const TO_ADAPT: Ms = 2 * 60_000;
+
 /// Pending notifications for an agent, rendered compactly, then marked delivered.
 pub fn deliver(engine: &Engine, agent: &str, max: usize) -> String {
     deliver_for(engine, agent, max, None)
@@ -27,13 +33,33 @@ pub fn deliver(engine: &Engine, agent: &str, max: usize) -> String {
 /// touches go out now; the rest waits for the agent's next digest. With many agents most news is
 /// about someone else's work: delivered on every step, it would crowd out the agent's own.
 pub fn deliver_for(engine: &Engine, agent: &str, max: usize, focus: Option<&[String]>) -> String {
-    deliver_within(engine, agent, max, NEWS_MAX, focus)
+    tell(engine, Listener::at_step(engine, agent, focus), max, NEWS_MAX)
+}
+
+/// What a step does with the agent's own work, besides the files it names.
+#[derive(Clone, Copy)]
+pub enum Work<'a> {
+    /// runs or checks these files, which it changed and has not committed: it may commit them next, so it
+    /// hears what is broken in them
+    Tries(&'a [String]),
+    /// commits, maybe as its last step: what is held about the files of the step and asks something goes
+    /// too, and what was told everyone
+    Commits,
+}
+
+/// The same for a step on the agent's `work`.
+pub fn deliver_with_work(engine: &Engine, agent: &str, max: usize, focus: &[String], work: Work) -> String {
+    tell(engine, Listener { work: Some(work), ..Listener::at_step(engine, agent, Some(focus)) }, max, NEWS_MAX)
 }
 
 /// `room`: how many characters of news fit in this answer. What does not fit stays pending; the
 /// first item always goes.
 pub fn deliver_within(engine: &Engine, agent: &str, max: usize, room: usize, focus: Option<&[String]>) -> String {
-    let to = Listener::at_step(engine, agent, focus);
+    tell(engine, Listener::at_step(engine, agent, focus), max, room)
+}
+
+fn tell(engine: &Engine, to: Listener, max: usize, room: usize) -> String {
+    let (agent, focus) = (to.agent, to.focus);
     let mut news = take(engine, &to, max, room);
     news.lines.extend(crate::company::arrived(engine, agent).map(|text| (false, format!("[fyi] {text}"))));
     // what the marks mean is said with the first news, and once per quiet period after that
@@ -82,16 +108,30 @@ fn asks(n: &Notification) -> bool {
     n.severity != "info"
 }
 
+/// What an agent tells everyone. (To one agent, or from the human, a message is urgent.)
+fn is_for_everyone(n: &Notification) -> bool {
+    n.kind == "directive" && !asks(n)
+}
+
+/// Whether it says that others are on a file too, and nothing more.
+fn is_company(n: &Notification) -> bool {
+    matches!(n.kind.as_str(), "intention" | "overlap" | "left") || n.kind == "contract_changed" && n.refs.first() == n.refs.get(1)
+}
+
 /// An agent at a step.
 struct Listener<'a> {
     agent: &'a str,
     now: Ms,
+    /// the same by the clock that dates the news: the cloud's, on a connected machine
+    news_now: Ms,
     quiet: Ms,
     /// the files the step works on; None: everything pending goes
     focus: Option<&'a [String]>,
     /// those of them it just edited, by this machine's own record (a connected machine has its own
     /// edit in the log only once the cloud had it)
     wrote: Vec<&'a String>,
+    /// what it does with the agent's work, if anything
+    work: Option<Work<'a>>,
     /// its digest is due: all that waited goes with this step
     due: bool,
     /// what it was told in the last quiet period
@@ -119,7 +159,7 @@ impl<'a> Listener<'a> {
         let live = engine.live.lock().unwrap();
         let due = focus.is_none() || live.digest.get(agent).is_none_or(|t| now - t >= quiet);
         let heard = live.heard.get(agent).into_iter().flatten().filter(|(_, t)| now - **t < quiet).map(|(what, _)| what.clone()).collect();
-        Listener { agent, now, quiet, focus, wrote, due, heard }
+        Listener { agent, now, news_now: engine.now(), quiet, focus, wrote, work: None, due, heard }
     }
 
     fn was_told(&self, n: &Notification, what: impl Fn(bool) -> Told) -> bool {
@@ -140,10 +180,52 @@ impl<'a> Listener<'a> {
         self.focus.is_some_and(|f| f.contains(resource))
     }
 
-    fn is_about_this_step(&self, n: &Notification) -> bool {
+    fn tries(&self, resource: &String) -> bool {
+        matches!(self.work, Some(Work::Tries(files)) if files.contains(resource))
+    }
+
+    fn commits(&self) -> bool {
+        matches!(self.work, Some(Work::Commits))
+    }
+
+    /// More than that a file is busy: what the agent's code uses was changed or taken away (an addition
+    /// breaks nothing), or its file still does not match that.
+    fn is_broken(&self, s: &State, n: &Notification) -> bool {
+        let Some(changed) = n.refs.first().filter(|_| asks(n)) else { return false };
+        match n.kind.as_str() {
+            "contract_changed" => s.changes_of(changed).find(|c| c.key(changed) == n.key).is_none_or(|c| !c.removed.is_empty() || !c.undone.is_empty()),
+            // (who has just heard of the change is at it, and may take the old and the new for a while)
+            "check" => {
+                let by = n.refs.get(2).and_then(|id| s.conflicts.get(id)).and_then(|c| c.agents.first());
+                let hears = |c: &ContractChange| c.heard_up_to(self.agent).is_some() || s.undelivered(self.agent, &c.key(changed)).is_some();
+                self.news_now - n.created >= TO_ADAPT || !s.changes_of(changed).any(|c| c.agent.as_ref() == by && hears(c))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the step commits and the agent never heard that others are on one of the files: its last
+    /// chance to. (Who knows that they are learns nothing from the next such line.)
+    fn learns_of_others(&self, s: &State) -> bool {
+        self.commits() && !s.notifications.values().any(|n| n.acked && n.agent == self.agent && is_company(n) && n.refs.first().is_some_and(|r| self.works_on(r)))
+    }
+
+    /// `last`: whether it `learns_of_others` now or not at all.
+    fn is_about_this_step(&self, s: &State, n: &Notification, last: bool) -> bool {
+        let named = n.refs.iter().any(|r| self.works_on(r));
+        if !named && !n.refs.iter().any(|r| self.tries(r)) {
+            return false;
+        }
+        // (a second notice of one change says what is new since the first)
+        let broken = self.is_broken(s, n);
+        if broken || n.kind == "check" {
+            return broken && (n.kind == "contract_changed" || self.is_fresh(n));
+        }
         // (that it is over is no second heads-up that the file is busy)
         let over = n.kind == crate::groundwork::FINISHED;
-        n.refs.iter().any(|r| self.works_on(r)) && self.is_fresh(n) && (over || !n.refs.iter().any(|r| self.was_told(n, |asks| Told::File { resource: r.clone(), asks })))
+        let busy = || n.refs.iter().any(|r| self.was_told(n, |asks| Told::File { resource: r.clone(), asks }));
+        let last = asks(n) && if is_company(n) { last } else { self.commits() };
+        named && (self.commits() && n.severity == "high" || self.is_fresh(n) && (over || last || !busy()))
     }
 
     fn just_edited(&self, s: &State, resource: &String) -> bool {
@@ -156,9 +238,13 @@ impl<'a> Listener<'a> {
         // files that others also change in copies of their own are one line, however many: one for
         // the copies of its own branch, which are pulled, and one for other branches, which are merged
         let (mut pulls, mut merges): (Vec<&Notification>, Vec<&Notification>) = Default::default();
-        for n in s.pending_for(self.agent).into_iter().filter(|n| !delivered.contains(&n.id)) {
-            let anyway = self.due || self.is_urgent(n);
-            if !anyway && !self.is_about_this_step(n) {
+        let pending: Vec<&Notification> = s.pending_for(self.agent).into_iter().filter(|n| !delivered.contains(&n.id)).collect();
+        // one that waited long enough takes the others along
+        let messages = self.commits() || pending.iter().any(|n| is_for_everyone(n) && self.news_now - n.created >= FOR_EVERYONE);
+        let last = self.learns_of_others(s);
+        for n in pending {
+            let anyway = self.due || self.is_urgent(n) || messages && is_for_everyone(n);
+            if !anyway && !self.is_about_this_step(s, n, last) {
                 continue;
             }
             let Some((file, others, _)) = apart(s, self.agent, n) else {
@@ -167,20 +253,23 @@ impl<'a> Listener<'a> {
             };
             // such a change is for the next pull or the merge: it goes with an edit of that file at
             // the most, and each file once per quiet period (a prompt and state_sync bring all of it)
-            let waits = !anyway && (!asks(n) || !self.just_edited(s, file));
+            let waits = !anyway && (!asks(n) || !last && !self.just_edited(s, file));
             if waits || self.focus.is_some() && self.heard.contains(&Told::Copies(file.clone())) {
                 continue;
             }
             if same_branch(s, self.agent, &others) { pulls.push(n) } else { merges.push(n) }
         }
-        // what needs an answer now is not counted: no message waits behind a list of changes
-        let acts = single.iter().take_while(|n| n.severity == "high" || n.from.is_some()).count();
-        let mut used = 0;
-        let fit = single.iter().take(acts + max).enumerate().take_while(|(i, n)| {
-            used += n.text.chars().count();
-            used <= room || *i == 0
+        // what needs an answer now is not counted: no message waits behind a list of changes. Nor is what
+        // was told everyone: the rest of it would interrupt the next step
+        let (mut used, mut counted) = (0, 0);
+        let (single, rest): (Vec<_>, Vec<_>) = single.into_iter().enumerate().partition(|(i, n)| {
+            let free = n.severity == "high" || n.from.is_some() || is_for_everyone(n);
+            counted += usize::from(!free);
+            let fits = free || counted <= max;
+            used += if fits { n.text.chars().count() } else { 0 };
+            fits && (used <= room || *i == 0)
         });
-        let rest = single.split_off(fit.count());
+        let [single, rest] = [single, rest].map(|all| all.into_iter().map(|(_, n)| n).collect::<Vec<_>>());
 
         let shown: Vec<&Notification> = single.iter().chain(&merges).chain(&pulls).copied().collect();
         let mut told: Vec<Told> = merges.iter().chain(&pulls).filter_map(|n| n.refs.first()).cloned().map(Told::Copies).collect();
@@ -190,7 +279,7 @@ impl<'a> Listener<'a> {
             }
             // (that other code uses the file does not say that it is busy)
             if !self.due && n.severity != "high" && n.kind != crate::builton::KIND {
-                told.extend(n.refs.iter().filter(|r| self.works_on(r)).map(|r| Told::File { resource: r.clone(), asks: asks(n) }));
+                told.extend(n.refs.iter().filter(|r| self.works_on(r) || self.tries(r)).map(|r| Told::File { resource: r.clone(), asks: asks(n) && self.works_on(r) }));
             }
         }
         let mut lines: Vec<(bool, String)> = single.iter().map(|n| (n.from.is_some(), marked(n))).collect();
@@ -245,6 +334,21 @@ fn take(engine: &Engine, to: &Listener, max: usize, room: usize) -> News {
         });
     }
     news
+}
+
+/// The agent was just told of the note or decision `id` another way: the news that it was made says no more.
+pub fn said_already(engine: &Engine, agent: &str, id: &str) {
+    let ids: Vec<String> = engine.read(|s| s.pending_for(agent).into_iter().filter(|n| n.key == format!("memory:{id}") || n.key == format!("decision:{id}")).map(|n| n.id.clone()).collect());
+    if ids.is_empty() {
+        return;
+    }
+    let ack = vec![Body::Acked { agent: agent.into(), ids }];
+    let follower = engine.follower.lock().unwrap().clone();
+    match follower {
+        // (what is acked there is not delivered here again)
+        Some(f) => f.enqueue(agent, None, ack),
+        None => drop(engine.commit(agent, None, ack)),
+    }
 }
 
 /// The answer. The human's own words stand apart: only they are to be followed like a prompt.

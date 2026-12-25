@@ -57,7 +57,7 @@ Everything authoritative in a workspace is an **event** in its log. An event is 
 
 - **[LOG-1]** `seq` MUST start at 1 and increase by exactly 1 per event: the log has no gaps.
 - **[LOG-2]** Every event MUST validate against [`schemas/event.schema.json`](schemas/event.schema.json):
-  its `body.type` is one of the 33 kinds of [events.md](events.md) with the fields given there.
+  its `body.type` is one of the 35 kinds of [events.md](events.md) with the fields given there.
 - **[LOG-3]** `v` MUST be 1 for every event written under this version. A reader MUST skip (and
   SHOULD count and report) an event it cannot decode rather than stop reading the log.
 
@@ -107,6 +107,7 @@ prefix followed by the `seq` in base 36 (digits `0-9a-z`, no leading zeros).
 | `m` | memory | `memory_stored` |
 | `x` | conflict | `conflict_opened` |
 | `n` | notification | `notified` |
+| `r` | recall | `recalled` |
 
 - **[ID-1]** A server MUST assign these ids when it appends the event, as `prefix + base36(seq)`.
   A client MUST treat ids as opaque strings except for the prefix, which says what the id names
@@ -577,9 +578,9 @@ endpoint `POST /w/<ws>/mcp` (stateless JSON-RPC 2.0 over HTTP, one message per r
 | `state_overview` | `state.overview` | | `state_decide` | `decision.record` |
 | `state_report` | `state.report` (with `text`: `intent.set`) | | `state_remember` | `memory.remember` |
 | `state_digest` | `digest` (text) | | `state_recall` | `memory.recall` |
-| `state_tell` | `note.send` | | `state_deps` | `deps.of` |
+| `state_tell` | `note.send` (with `recall`: `recall.open`) | | `state_deps` | `deps.of` (`path#function`: `recall.show`) |
 | `state_intend` | `intent.set` | | `state_link` | `edge.add` |
-| `state_claim` | `claim.acquire` (`wait_s`: retries up to 600 s) | | `state_resolve` | by id prefix: `d` → `decision.status` for the operator, an explanation for an agent (MCP-6), `m` → `memory.status`, else `conflict.resolve` |
+| `state_claim` | `claim.acquire` (`wait_s`: retries up to 600 s) | | `state_resolve` | by id prefix: `d` → `decision.status` for the operator, an explanation for an agent (MCP-6), `m` → `memory.status`, `r` → `recall.close`, else `conflict.resolve` |
 | `state_release` | `claim.release` | | | |
 
 Operator tools: `state_attention` (`attention`), `state_search` (`events.search`), `state_branch`
@@ -685,10 +686,12 @@ agent news, or, for `PreToolUse`,
   or problem; the answer sets them apart from the rest); then by severity; within one
   severity the server's own news, newest first, before messages (`directive`), oldest first. An
   answer carries as many as fit in 10,000 characters; the rest stay pending. A limit on their number
-  MUST NOT count the operator's words and those of severity `high`. Several about files that others
+  MUST NOT count the operator's words and those of severity `high`, and MAY leave out messages to
+  everyone, which then come before the rest it holds back. Several about files that others
   change too in copies of their own MAY be one line that names the files. What a server holds back
   from the steps because the agent heard of that file lately MUST still come with the next prompt and
   with `state.sync` (without `resources`), which MUST NOT say that nothing is new while news waits.
+  It SHOULD NOT hold back in this way that an API which the agent's code uses was changed or removed.
 
 - **[HOOK-12]** `PostToolUseFailure` is how Claude Code reports a call that failed (`error` says
   why). It MUST NOT be recorded as an edit or a read, and its answer names it as `hookEventName`.
@@ -745,7 +748,28 @@ may work in one. `PreToolUse` and `PostToolUse` say when a session's command ran
   commit, before or after, nor when the exit status is a signal's, a timeout's or a missing
   program's, nor when the command ran on other code than the commit's: in another folder, or before
   the same command line put files back or moved HEAD. What an edge appends of such a run MUST NOT hold the command's arguments or its error,
-  only fingerprints of them.
+  only fingerprints of them. It SHOULD NOT tell of a commit when others met the same failure where
+  that commit is not in the history (HOOK-22): then the commit is not what is broken; nor when the agent hears a note
+  on that failure with the same step.
+- **[HOOK-21]** A server that sees the folder MAY tell an agent whose step brought in others' commits (a
+  merge, a pull, a rebase) what of them concerns its own branch: what one side altered and the other
+  uses, and a change of dependencies, of the build, of the configuration of tests, of a schema or a migration.
+  It holds against the branch what came since a check of it last passed, or else what this step
+  brought. When nothing meets it SHOULD say nothing: that a check may be left out is no advice for an agent, and it
+  MUST NOT give it for a change that it did not compare whole. When a push to the branch that all land on is
+  refused because that had moved, it MAY name the command that lands in one step, but not once
+  the server that has the branch refused a push to it by a rule. It refuses nothing and
+  appends no event for this, and an edge sends nothing of it.
+- **[HOOK-22]** What failed for an agent is read from the output of its shell step, whatever the exit
+  status: the names of the failed tests and the first error. A server SHOULD keep it (`fails` of the
+  worktree) and answer that very step with what others know of it: the text of a live note that
+  speaks of the failure, or else who else met it and what became of it for them. An agent gets a note once this
+  way, and one note for a failure; not its own, nor one it has just read. A server MUST NOT say that
+  others met a failure if theirs may come from the agent's own change: when they work in its folder
+  or its family, or their commit has one of its commits or cannot be compared. It SHOULD be silent on what is no news: a
+  program or package that is not installed, or a test in a project where many tests fail for many.
+  An edge MUST NOT append the name of a test, its file, the error or the command, only fingerprints of them;
+  so a note is matched where the command ran.
 
 ## 10. Edges
 
@@ -939,7 +963,8 @@ copy or in one without that export: its code may use it. A change that was stash
   resolve the conflict. It is `ok` when the file gives what the change asks (names the new field,
   calls the function with the arguments it takes) and no longer uses what is gone, when it uses
   nothing of what changed, when it no longer depends on the changed file, and, where the text cannot
-  show it, when its copy came to have the change.
+  show it, when its copy came to have the change. News that the file does not match, which the agent
+  has not seen when the conflict is resolved or a later check no longer says so, MUST be withdrawn.
 - **[G-ROUTE-9]** A file that takes a name from a file that re-exports it (`export … from`, an
   imported name exported again, a name a Python module imported, `pub use`) depends directly
   on the file that defines the name, however many re-exporting files are in between. It MUST NOT

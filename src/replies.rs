@@ -156,6 +156,13 @@ fn answer(tool: &str, args: &Value, v: &Value) -> Result<String, String> {
         "state_task" => return task(args, v),
         "state_decide" => {
             let id = str(v, "id");
+            if v["said"] == "human" {
+                return Ok("Nothing recorded: this is what your human said, and State told it to everybody it concerns. If you decide more than that, record it again with separate=true.".into());
+            }
+            if let (Some(_), "") = (v["first"].as_object(), str(v, "superseded")) {
+                let choice = given(str(&v["first"], "choice"), |c| format!(" ({})", quote(c)));
+                return Ok(format!("Already decided, as {id} by {}: {}{choice}. Yours counts as a confirmation of it and is not recorded beside it. If yours decides more, record it again with separate=true.", str(&v["first"], "by"), quote(str(&v["first"], "title"))));
+            }
             if v["duplicate"] == true {
                 return Ok(match str(v, "superseded") {
                     "" => format!("Already decided: this is {id}."),
@@ -167,6 +174,11 @@ fn answer(tool: &str, args: &Value, v: &Value) -> Result<String, String> {
                 true => format!("Recorded as {id}."),
                 false => format!("Recorded as {id}, but it disagrees with another decision: {}. Both stand until one of them is closed.", against.join("; ")),
             }
+        }
+        "state_remember" if v["first"].is_object() => {
+            let (first, id) = (&v["first"], str(v, "id"));
+            let text = [str(first, "title"), str(first, "body")].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(": ");
+            format!("Already known, as note {id} by {}: {} Yours counts as a confirmation of it and is not saved beside it. If yours says more, save it again with separate=true.", str(first, "by"), quote_to(&text, 600))
         }
         "state_remember" if v["merged"] == true => format!("Already known as {}: your confirmation was added to it.", str(v, "id")),
         "state_remember" => format!("Saved as {}.", str(v, "id")),

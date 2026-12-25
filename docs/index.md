@@ -16,6 +16,8 @@ agent, or the dashboard.
 
 - [Agents](agents.md) — how Claude Code, Codex and any MCP client take part, and how news reaches them.
 - [Your agent as operator](operator.md) — ask in plain words; kept posted while you work; pause, freeze, wake; supervisors.
+- [Calling code back](recall.md) — a function others build on is wrong: who calls it, who copied it, and telling exactly those (new).
+- [Landing on a main that moves](land.md) — `state land`: many branches onto one main, checked again only if what landed concerns the branch (new).
 - [Dashboard](dashboard.md) — what each page shows and what you can do there.
 
 ## Field tests
@@ -36,3 +38,4 @@ agent, or the dashboard.
 - [Guarantees](guarantees.md) — the rules for locks, access and notifications, proved in Rattle on State's own code, and what stays trusted.
 - [Security and data](security.md) — roles, what is refused, what leaves your machine.
 - [Architecture](architecture.md) — the event log, the reactor, edges and the cloud.
+- [Roadmap](roadmap.md) — what is done, what comes next, and known limitations.
