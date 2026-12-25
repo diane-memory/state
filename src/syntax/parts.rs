@@ -250,11 +250,13 @@ struct Walk<'t, 'p> {
     importing: usize,
     /// the token before, for what stands behind a dot
     last: &'t [u8],
+    /// each name once: a large file uses a few hundred of them many thousand times
+    names: HashMap<String, Arc<str>>,
 }
 
 fn walk(root: Node, b: &[u8], lang: Lang, p: &mut Parts) {
     let table = table(lang);
-    let mut w = Walk { b, lang, p, items: vec![], item: None, open: vec![], scopes: vec![], holders: vec![], function: None, rooms: vec![], importing: 0, last: b"" };
+    let mut w = Walk { b, lang, p, items: vec![], item: None, open: vec![], scopes: vec![], holders: vec![], function: None, rooms: vec![], importing: 0, last: b"", names: HashMap::new() };
     let mut c = root.walk();
     loop {
         let n = c.node();
@@ -386,7 +388,11 @@ impl<'t> Walk<'t, '_> {
     fn used(&mut self, name: &str, member: bool, line: u32) {
         let holder = self.holders.last().cloned().unwrap_or_default();
         let raised = self.open.iter().rev().take_while(|o| !o.function).any(|o| matches!(o.node.kind(), "raise_statement" | "throw_statement"));
-        self.p.uses.push(Use { name: name.into(), member, line, holder, raised, defines: false });
+        let name = match self.names.get(name) {
+            Some(known) => known.clone(),
+            None => self.names.entry(name.to_string()).or_insert_with(|| name.into()).clone(),
+        };
+        self.p.uses.push(Use { name, member, line, holder, raised, defines: false });
     }
 
     fn leaf(&mut self, n: Node<'t>, kind: u16, field_name: Option<&str>, binds: bool, string: bool) {

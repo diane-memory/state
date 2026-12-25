@@ -112,14 +112,15 @@ pub fn after(engine: &Arc<Engine>, step: &Step) {
         let Some(length) = moves::length(&root) else { continue };
         let checked = step.checked.filter(|o| o.at.toplevel == *place);
         let seat = seat(engine, place);
-        let moved = seat.try_lock().map_or(true, |s| s.seen.is_some_and(|was| was != length));
+        // (busy: a look is under way there)
+        let (moved, landing) = seat.try_lock().map_or((true, true), |s| (s.seen.is_some_and(|was| was != length), s.landing.is_some()));
         let pushes = step.command.contains("push");
         if !moved && !pushes && checked.is_none() {
             continue;
         }
         let line = line.get_or_insert_with(|| Arc::new(moves::line(step.command, step.cwd, |c| crate::broken::check(c).is_some())));
         let refused = pushes && step.response.to_string().contains("[rejected]");
-        let job = Job { engine: engine.clone(), agent: step.agent.into(), root, line: line.clone(), refused, checked: checked.cloned(), length };
+        let job = Job { engine: engine.clone(), agent: step.agent.into(), root, line: line.clone(), refused, checked: checked.cloned() };
         let (done, wait) = sync_channel(1);
         let began = std::thread::Builder::new().name("light".into()).spawn(move || {
             let t0 = std::time::Instant::now();
@@ -132,7 +133,7 @@ pub fn after(engine: &Arc<Engine>, step: &Step) {
             }
             let _ = done.send(());
         });
-        if began.is_ok() && !step.hold && (moved || pushes) {
+        if began.is_ok() && !step.hold && (moved || pushes || landing) {
             waits.push(wait);
         }
     }
@@ -153,8 +154,6 @@ struct Job {
     /// git said so in what the step printed
     refused: bool,
     checked: Option<Outcome>,
-    /// of the reflog when the step was over
-    length: u64,
 }
 
 /// What came in, or is on the branch that a push goes to.
@@ -188,12 +187,14 @@ impl Job {
 
     /// The severity and the line, if there is something to say.
     fn run(&self, seat: &mut Seat) -> Option<(&'static str, String)> {
-        let began = seat.seen.replace(self.length).unwrap_or(self.length);
+        let length = moves::length(&self.root)?;
+        // (git may have made it shorter)
+        let began = seat.seen.replace(length).unwrap_or(length).min(length);
         let came = moves::since(&self.root, began);
         let head = self.sha("HEAD")?;
         if let Some(o) = &self.checked {
             if o.ok {
-                let p = passed::passed(&self.root, &o.here, o.ts, &self.line, &came, &head, began, self.length);
+                let p = passed::passed(&self.root, &o.here, o.ts, &self.line, &came, &head, began, length);
                 // (the same command once more takes the place of the one before)
                 seat.passed.retain(|q| p.is_none() || q.command != o.here);
                 seat.passed.extend(p);

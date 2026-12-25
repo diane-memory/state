@@ -71,7 +71,7 @@ One in the folder of an example, a demo or a benchmark matters only to what is i
 
 State says nothing at all where it cannot tell: data files, scripts, a language whose functions it does not read (it reads
 TypeScript, JavaScript, Vue, Svelte, Python, Rust and Go), a file that does not parse where it was changed, one over 512 KB, or
-more than 400 changed code files on a side.
+more than 400 changed code files on a side or 6 MB of them.
 
 Texts, pictures and styles never stand in the way.
 

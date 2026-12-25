@@ -13,11 +13,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 /// More code than this in one change is not read: an agent does not wait for it.
 const MOST_FILES: usize = 400;
-const MOST_BYTES: usize = 12 * 1024 * 1024;
+const MOST_BYTES: usize = 6 * 1024 * 1024;
 
 /// Two states of a repository. `to`: None is what lies in the folder.
 #[derive(Clone, Copy, Debug)]
@@ -178,7 +178,7 @@ fn side(root: &str, files: Vec<Raw>, texts: &HashMap<String, String>) -> Side {
         }
     }
     // (an agent waits for the answer: many files are read by several threads)
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(4);
     let changed = |part: &[(Family, Raw)]| part.iter().map(|(family, f)| (*family, changed(root, f, texts))).collect::<Vec<_>>();
     let all: Vec<_> = if code.len() < 8 || threads == 1 {
         changed(&code)
@@ -289,8 +289,8 @@ fn altered<'a>(family: Family, c: &'a Changed) -> Vec<Altered<'a>> {
     let loose = |name: &'a String, member: bool, here_only: bool| Altered { name, member, here_only, path: name.clone(), call: false, gone: true, more: false, error: false, through: None, family, file: &c.path, parts: old };
     let mut more: Vec<Altered> = old.fields.difference(&new.fields).filter(|f| !have.contains(f.as_str())).map(|f| loose(f, true, false)).collect();
     more.extend(old.exported.difference(&new.exported).filter(|n| !have.contains(n.as_str())).map(|n| loose(n, false, false)));
-    // what catches an error by its name waits for one that no longer comes
-    // (`except Exception` catches what comes instead, too)
+    // what catches an error by its name waits for one that no longer comes (`except Exception` catches
+    // what comes instead, too)
     let errors = old.errors.iter().filter(|e| !matches!(e.1.as_str(), "Exception" | "BaseException" | "Error")).filter(|e| !new.errors.contains(e) && new.functions.contains_key(&e.0));
     more.extend(errors.map(|(of, error)| Altered { name: error, member: false, here_only: false, path: format!("{of} {error}"), call: false, gone: true, more: false, error: true, through: None, family, file: &c.path, parts: old }));
     let imports = |p: &'a Parts| p.imported.iter().map(|(n, _)| n).collect::<BTreeSet<&'a String>>();
@@ -348,9 +348,10 @@ fn through<'a>(all: &mut Vec<Altered<'a>>, new: &'a Parts) {
 
 /// A constant that a function of the file makes (`export const load = build(…)`) is altered with it.
 fn made_by<'a>(all: &mut Vec<Altered<'a>>, new: &'a Parts) {
-    for u in new.uses.iter().filter(|u| !u.member && !u.holder.is_empty()) {
+    let values: HashSet<&str> = new.others.keys().filter(|(k, _)| *k == Item::Value).map(|(_, p)| p.as_str()).collect();
+    for u in new.uses.iter().filter(|u| !u.member && values.contains(&*u.holder)) {
         let Some((name, family, file, parts)) = all.iter().find(|a| a.call && !a.member && a.name == &*u.name).map(|a| (a.name, a.family, a.file, a.parts)) else { continue };
-        if new.others.contains_key(&(Item::Value, u.holder.to_string())) && !all.iter().any(|a| a.path == *u.holder) {
+        if !all.iter().any(|a| a.path == *u.holder) {
             all.push(Altered { name: &u.holder, member: false, here_only: false, path: u.holder.to_string(), call: true, gone: false, more: false, error: false, through: Some(name), family, file, parts });
         }
     }
@@ -567,8 +568,32 @@ fn both_altered(mine: &[Altered], theirs: &[Altered]) -> Vec<Meeting> {
     mine.iter().filter_map(|a| same(&a).map(|t| (a, t))).map(|(a, t)| Meeting { how: How::Both, what: shown(a), name: a.name.into(), path: a.path.clone(), file: a.file.into(), gone: t.gone, user: a.path.clone(), user_file: a.file.into() }).collect()
 }
 
+/// Few at a time: each reads files whole, and what a hundred threads took at once a daemon keeps.
+struct Turn;
+
+static TURNS: (Mutex<usize>, Condvar) = (Mutex::new(3), Condvar::new());
+
+impl Turn {
+    fn take() -> Turn {
+        let mut free = TURNS.0.lock().unwrap_or_else(|e| e.into_inner());
+        while *free == 0 {
+            free = TURNS.1.wait(free).unwrap_or_else(|e| e.into_inner());
+        }
+        *free -= 1;
+        Turn
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        *TURNS.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        TURNS.1.notify_one();
+    }
+}
+
 /// Holds what landed against what a branch has of its own.
 pub fn judge(root: &str, theirs: Change, mine: Change) -> Verdict {
+    let _turn = Turn::take();
     let (Some(t), Some(m)) = (raw(root, theirs), raw(root, mine)) else { return Verdict::Unsure(None) };
     let is_code = |r: &&Raw| matches!(kind(&r.0), Kind::Code(_));
     // (one of them with nothing but texts and pictures: whatever the other did)
