@@ -4,6 +4,7 @@
 
 use crate::imports::{module_name, Configs, Importer};
 use crate::index::{fnv64, hash_hex};
+use crate::syntax::functions::Functions;
 use crate::syntax::{join_route, Facts, Import, Module, Mount, Speaks};
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
@@ -88,6 +89,10 @@ pub struct FileInfo {
     /// the file may be written later. Not sent anywhere.
     #[serde(skip)]
     pub missing: BTreeSet<String>,
+    /// its functions, by their prints. None: not known (the older scan by lines, or a machine whose
+    /// State is older than them), which is not that it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub functions: Option<Functions>,
 }
 
 fn name_hash(n: &str) -> u32 {
@@ -253,7 +258,7 @@ fn analyze_api(at: Importer, content: &str) -> FileInfo {
 }
 
 fn from_syntax(at: Importer, content: &str, fx: Facts) -> FileInfo {
-    let mut info = FileInfo { hash: hash_hex(content.as_bytes()), broken: fx.broken, ..Default::default() };
+    let mut info = FileInfo { hash: hash_hex(content.as_bytes()), broken: fx.broken, functions: Some(fx.functions.clone()), ..Default::default() };
     if at.rel.ends_with(".rs") {
         at.rust_imports(&fx, &mut info);
     }

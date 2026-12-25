@@ -11,6 +11,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use tree_sitter::{Language, Node, Parser, Tree};
 
+pub mod functions;
 mod go;
 mod js;
 mod python;
@@ -48,6 +49,7 @@ pub struct Facts {
     /// Rust: what a first path segment stands for here: `mod user;` → self::user, a `use`d name
     /// → its path
     pub local: BTreeMap<String, Vec<String>>,
+    pub functions: functions::Functions,
 }
 
 /// The types a route's handler names: of what it takes from a request, and of what it sends back.
@@ -174,6 +176,8 @@ pub fn facts(ext: &str, src: &str) -> Option<Facts> {
         Lang::Rs => rust::read(root, b, &mut f),
         Lang::Go => go::read(root, b, &mut f),
     }
+    // (a stub has no bodies)
+    f.functions = if ext == "pyi" { Default::default() } else { functions::read(root, b) };
     Some(f)
 }
 

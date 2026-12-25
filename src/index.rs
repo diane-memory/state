@@ -9,6 +9,7 @@ use crate::syntax::join_route;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
+pub mod functions;
 mod routes;
 
 pub fn fnv64(data: &[u8]) -> u64 {
@@ -52,6 +53,8 @@ pub struct Index {
     mounting: Links,
     /// a Go package (`package_of`) -> its files
     packages: Links,
+    /// a file and the shape of a function -> when it was first seen there (`Index::born`)
+    born: HashMap<(String, u64), crate::model::Ms>,
 }
 
 /// The languages whose imports name what they take, next to Rust.
@@ -203,6 +206,8 @@ impl Index {
         let old = self.files.entry(res.clone()).or_default().insert(wt.to_string(), info);
         if let Some(o) = &old {
             self.account(&res, o, false);
+            let new = self.files.get(&res).and_then(|m| m.get(wt)).filter(|n| n.hash != o.hash).cloned();
+            new.into_iter().for_each(|n| self.note_born(&res, o, &n));
         }
         old
     }

@@ -633,7 +633,9 @@ impl Follower {
         let w = crate::withhold::withhold();
         entries.iter_mut().for_each(|(_, f)| w.file(f));
         let manifest: Vec<Value> = entries.iter().map(|(rel, f)| json!([rel, f.hash])).collect();
-        let r = self.post("/v1/edge/manifest", &json!({"wt": info.toplevel, "repo": info.repo, "branch": info.branch, "entries": manifest}))?;
+        // (a server may hold these files from when this machine's State said nothing of functions yet)
+        let functions = entries.iter().find_map(|(_, f)| f.functions.as_ref()).map(|f| f.scheme);
+        let r = self.post("/v1/edge/manifest", &json!({"wt": info.toplevel, "repo": info.repo, "branch": info.branch, "entries": manifest, "functions": functions}))?;
         let missing: HashSet<String> = r["result"]["missing"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(|s| s.to_string())).collect();
         let files: Vec<Value> = entries.into_iter().filter(|(rel, _)| missing.contains(rel)).map(|(rel, f)| json!({"rel": rel, "info": f})).collect();
         for chunk in files.chunks(500) {
