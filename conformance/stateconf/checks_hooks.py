@@ -423,6 +423,61 @@ def a_broken_commit_is_told_once_to_who_has_it(srv):
         repo.close()
 
 
+@check("HOOK-21", profiles=("local",), needs=("shared_fs",))
+def what_landed_is_held_against_the_branch(srv):
+    repo = Repo(srv, ["a", "u"], {"server/price.ts": "export function price(n: number) { return n }\n"})
+    try:
+        A, B = repo.agent("claude", "a"), repo.agent("claude", "u")
+        me = "git -c user.email=conformance@example.invalid -c user.name=conformance"
+
+        def sh(agent, w, cmd, out=None):
+            """The line about what landed, if there is one: with this step or, from a slow server, the next."""
+            step = {"tool_name": "Bash", "tool_use_id": srv.uniq("sh"), "tool_input": {"command": cmd}}
+            agent.hook("PreToolUse", **step)
+            if out is None:
+                done = subprocess.run(cmd, shell=True, cwd=repo.wt[w], capture_output=True, text=True)
+                out = done.stdout + done.stderr
+            r = agent.hook("PostToolUse", **step, tool_response={"stdout": out, "stderr": "", "interrupted": False})
+            return "\n".join(l for l in answer(r).get("additionalContext", "").splitlines() if "main brought" in l or "main moved" in l)
+
+        def told(agent, w, cmd):
+            said = sh(agent, w, cmd)
+            for _ in range(10):
+                if said:
+                    break
+                time.sleep(0.5)
+                said = sh(agent, w, "ls", "")
+            return said
+
+        def lands(rel, text):
+            repo.write("a", rel, text)
+            sh(A, "a", f"git add -A && {me} commit -qm change && git push -q . HEAD:main")
+
+        subprocess.run(["git", "-C", repo.main, "checkout", "-q", "--detach"], check=True, capture_output=True)
+        repo.write("u", "web/src/total.ts", "import { price } from '../../server/price';\nexport const total = (n: number) => price(n);\n")
+        sh(B, "u", f"git add -A && {me} commit -qm total")
+        sh(B, "u", "npm test", "3 passed in 1 s")
+        lands("server/other.ts", "export const other = () => 1;\n")
+        said = told(B, "u", f"{me} merge -q --no-edit main")
+        if not said:
+            raise Skip("the server says nothing of what landed (it MAY)")
+        expect("[check]" not in said and "npm test" in said, f"nothing meets, and the check holds: {said!r}")
+        lands("server/price.ts", "export function price(n: number, currency: string) { return n }\n")
+        said = told(B, "u", "git push . HEAD:main")
+        expect("[check]" in said and "price" in said, f"it uses what landed: {said!r}")
+        sh(B, "u", f"{me} merge -q --no-edit main")
+        repo.write("u", "web/src/total.ts", "export const total = (n: number) => n;\n")
+        sh(B, "u", f"{me} commit -qam 'without price'")
+        lands("server/other.ts", "export const other = () => 2;\n")
+        said = told(B, "u", f"{me} merge -q --no-edit main")
+        expect("npm test" not in said, f"its own work changed after the check: {said!r}")
+        lands("package.json", "{}\n")
+        said = told(B, "u", f"{me} merge -q --no-edit main")
+        expect("[fyi]" not in said, f"dependencies are never harmless: {said!r}")
+    finally:
+        repo.close()
+
+
 @check("HOOK-14", "HOOK-15", "HOOK-16", "HOOK-17", profiles=("local",), needs=("shared_fs",))
 def work_belongs_to_who_did_it(srv):
     repo = Repo(srv, ["a", "u"])

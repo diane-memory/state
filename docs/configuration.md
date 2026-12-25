@@ -47,6 +47,7 @@ give the daemon one:
 | `STATE_ARCHIVE_INVALID_DAYS`, `STATE_ARCHIVE_STALE_DAYS` | local, cloud | `14`, `30` | A note marked wrong, or gone stale and not confirmed, is put away after this many days. |
 | `STATE_FEED_MIN` | local, edge | `10` | How often, at most, the human's own assistant hears what happened among the agents in the middle of its work; what piled up also goes out when the human next writes, and a message an agent wrote to the human goes out at once. See [Kept posted while you work](operator.md#kept-posted-while-you-work). |
 | `STATE_INDEX` | local, edge | tree-sitter | `regex` falls back to the old line-based contract extraction. |
+| `STATE_LIGHT` | local, edge | on | `off`: nothing is said after a merge or at a refused push about whether what landed concerns the branch ([Does what landed concern my work?](green-light.md)). For one repository: `git config state.light off`. |
 | `STATE_WITHHOLD` | edge | unset | Keep parts of what a connected machine sends to the cloud: `goals`, `plans`, `commits`, `api`, or `all`. See [Security and data](security.md#keeping-some-of-it-on-the-machine). |
 | `STATE_TOKEN_IDLE_DAYS` | cloud | `90` | A token unused this long stops working. |
 | `STATE_RATE_PER_S` | cloud | `200` | Requests a second per credential (burst ten times that). Unauthenticated requests, and those with a credential that was never good: 1 a second per address. |

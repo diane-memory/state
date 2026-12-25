@@ -749,6 +749,14 @@ may work in one. `PreToolUse` and `PostToolUse` say when a session's command ran
   program's, nor when the command ran on other code than the commit's: in another folder, or before
   the same command line put files back or moved HEAD. What an edge appends of such a run MUST NOT hold the command's arguments or its error,
   only fingerprints of them.
+- **[HOOK-21]** A server that sees the folder MAY tell an agent whose step brought in others' commits (a
+  merge, a pull, a rebase), or whose push was refused because the branch had moved, whether they concern
+  its own branch. If it does, the line is about what came since a check of this branch last passed, or
+  else what this step brought. It names what meets, or says that nothing does. It MUST NOT say that
+  nothing does when it did not compare all of what came: a changed file that it cannot read, a
+  change of dependencies, of the build, of the configuration of tests, of a schema or a migration.
+  It MUST NOT say that an earlier check still holds when the branch's own work changed after that check, or a conflict was solved by
+  hand. It refuses nothing. It appends no event for this, and an edge sends nothing of it.
 
 ## 10. Edges
 
