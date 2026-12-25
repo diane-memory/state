@@ -207,7 +207,7 @@ impl Index {
         if let Some(o) = &old {
             self.account(&res, o, false);
             let new = self.files.get(&res).and_then(|m| m.get(wt)).filter(|n| n.hash != o.hash).cloned();
-            new.into_iter().for_each(|n| self.note_born(&res, o, &n));
+            new.into_iter().for_each(|n| self.note_born(&res, wt, o, &n));
         }
         old
     }
